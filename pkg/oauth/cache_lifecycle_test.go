@@ -44,10 +44,10 @@ func (c *fakeClock) Advance(d time.Duration) {
 // refusal is the library's own ErrBudgetExhausted — and remembers every enclave
 // it handed out, so a test can prove each one was destroyed.
 type recordingAllocator struct {
-	alloc *enclave.Allocator
+	alloc enclave.Allocator
 
 	mu      sync.Mutex
-	created []*enclave.MemoryEnclave
+	created []enclave.ByteAccess
 }
 
 // newRecordingAllocator returns an allocator whose budget holds exactly pages
@@ -61,7 +61,7 @@ func newRecordingAllocator(t *testing.T, pages int64) *recordingAllocator {
 	return &recordingAllocator{alloc: alloc}
 }
 
-func (r *recordingAllocator) New(data []byte) (*enclave.MemoryEnclave, error) {
+func (r *recordingAllocator) New(data []byte) (enclave.ByteAccess, error) {
 	e, err := r.alloc.New(data)
 	if err != nil {
 		return nil, err

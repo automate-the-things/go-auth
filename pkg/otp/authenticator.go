@@ -83,11 +83,11 @@ type Config struct {
 	// DecodeSeed from a stored base32 seed.
 	//
 	// NewAuthenticator TAKES OWNERSHIP of the seed on every return path,
-	// success or failure, the same contract enclave.NewMemoryEnclave has for
+	// success or failure, the same contract enclave.NewMemory has for
 	// its input: on success the authenticator destroys it in Close, and on
 	// failure NewAuthenticator destroys it before returning. Two authenticators
 	// over the same key therefore need two enclaves.
-	Seed *enclave.MemoryEnclave
+	Seed enclave.ByteAccess
 	// Issuer is the name of the issuing organization (e.g., "MyApp").
 	Issuer string
 	// AccountName is the account identifier (e.g., "user@example.com").
@@ -143,7 +143,7 @@ func (c Config) validate() error {
 	if c.Seed == nil {
 		return fmt.Errorf("%w: seed must not be nil", ErrInvalidConfig)
 	}
-	if !c.Seed.IsAlive() {
+	if !credential.Alive(c.Seed) {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, enclave.ErrEnclaveDestroyed)
 	}
 
@@ -182,7 +182,7 @@ type Authenticator struct {
 	// seed is the shared key, owned by the authenticator. Every derivation
 	// borrows it through WithBytes for exactly as long as one HMAC takes; no
 	// plaintext copy is held anywhere in the type.
-	seed *enclave.MemoryEnclave
+	seed enclave.ByteAccess
 }
 
 // NewAuthenticator creates a new OTP authenticator.
@@ -228,7 +228,7 @@ func (a *Authenticator) Close() error {
 	if a == nil {
 		return ErrNilAuthenticator
 	}
-	return a.seed.Destroy()
+	return credential.Destroy(a.seed)
 }
 
 // Authenticate validates an OTP code.
@@ -238,7 +238,7 @@ func (a *Authenticator) Close() error {
 // The code is a credential for its validity window, so it arrives in an
 // enclave like every other credential. It is BORROWED: compared in constant
 // time from inside WithBytes, and never destroyed here.
-func (a *Authenticator) Authenticate(ctx context.Context, code *enclave.MemoryEnclave) error {
+func (a *Authenticator) Authenticate(ctx context.Context, code enclave.ByteAccess) error {
 	if a == nil {
 		return ErrNilAuthenticator
 	}
@@ -265,7 +265,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, code *enclave.MemoryEn
 // This method is only valid for HOTP authenticators.
 // The returned counter should be stored and used for the next validation.
 // The code is BORROWED, as in Authenticate.
-func (a *Authenticator) ValidateCounter(ctx context.Context, code *enclave.MemoryEnclave, counter uint64) (uint64, error) {
+func (a *Authenticator) ValidateCounter(ctx context.Context, code enclave.ByteAccess, counter uint64) (uint64, error) {
 	if a == nil {
 		return 0, ErrNilAuthenticator
 	}
@@ -313,7 +313,7 @@ func (a *Authenticator) Generate(counter ...uint64) (string, error) {
 // derive computes the code at counter from the borrowed seed.
 func (a *Authenticator) derive(counter uint64) (string, error) {
 	var code string
-	err := a.seed.WithBytes(func(key []byte) error {
+	err := credential.WithBytes(a.seed, func(key []byte) error {
 		derived, err := deriveCode(key, counter, a.cfg.Digits, a.cfg.Algorithm)
 		code = derived
 		return err
@@ -326,10 +326,10 @@ func (a *Authenticator) derive(counter uint64) (string, error) {
 
 // authenticateTOTP validates a TOTP code at now against the borrowed seed.
 // Both the submitted code and the seed are read only inside their borrows.
-func (a *Authenticator) authenticateTOTP(code *enclave.MemoryEnclave, now time.Time) error {
+func (a *Authenticator) authenticateTOTP(code enclave.ByteAccess, now time.Time) error {
 	var valid bool
-	err := code.WithBytes(func(submitted []byte) error {
-		return a.seed.WithBytes(func(key []byte) error {
+	err := credential.WithBytes(code, func(submitted []byte) error {
+		return credential.WithBytes(a.seed, func(key []byte) error {
 			var err error
 			valid, err = validateTOTP(key, submitted, now, a.cfg.Period, a.cfg.Skew, a.cfg.Digits, a.cfg.Algorithm)
 			return err
@@ -346,13 +346,13 @@ func (a *Authenticator) authenticateTOTP(code *enclave.MemoryEnclave, now time.T
 
 // authenticateHOTP validates an HOTP code at counter against the borrowed
 // seed, comparing in constant time.
-func (a *Authenticator) authenticateHOTP(code *enclave.MemoryEnclave, counter uint64) error {
+func (a *Authenticator) authenticateHOTP(code enclave.ByteAccess, counter uint64) error {
 	derived, err := a.derive(counter)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidCode, err)
 	}
 	var valid bool
-	if err := code.WithBytes(func(submitted []byte) error {
+	if err := credential.WithBytes(code, func(submitted []byte) error {
 		valid = codesMatch(derived, submitted)
 		return nil
 	}); err != nil {

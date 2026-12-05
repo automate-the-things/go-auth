@@ -14,6 +14,7 @@ import (
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
 )
 
@@ -55,7 +56,7 @@ func newTokenValidator(config *Config, httpClient HTTPClient) (*tokenValidator, 
 
 // validationMethods maps each validation method to the function that applies
 // it. The token is borrowed by every one of them.
-var validationMethods = map[ValidationMethod]func(v *tokenValidator, ctx context.Context, token *enclave.MemoryEnclave) (*TokenClaims, error){
+var validationMethods = map[ValidationMethod]func(v *tokenValidator, ctx context.Context, token enclave.ByteAccess) (*TokenClaims, error){
 	ValidationJWT:           (*tokenValidator).validateJWT,
 	ValidationIntrospection: (*tokenValidator).introspectToken,
 	ValidationHybrid:        (*tokenValidator).validateHybrid,
@@ -63,8 +64,8 @@ var validationMethods = map[ValidationMethod]func(v *tokenValidator, ctx context
 
 // validate validates a token using the configured method. The token is
 // borrowed, not destroyed.
-func (v *tokenValidator) validate(ctx context.Context, token *enclave.MemoryEnclave) (*TokenClaims, error) {
-	if !token.IsAlive() {
+func (v *tokenValidator) validate(ctx context.Context, token enclave.ByteAccess) (*TokenClaims, error) {
+	if !credential.Alive(token) {
 		return nil, ErrMissingToken
 	}
 
@@ -77,7 +78,7 @@ func (v *tokenValidator) validate(ctx context.Context, token *enclave.MemoryEncl
 
 // validateHybrid tries JWT validation first and falls back to introspection
 // when an introspection endpoint is configured.
-func (v *tokenValidator) validateHybrid(ctx context.Context, token *enclave.MemoryEnclave) (*TokenClaims, error) {
+func (v *tokenValidator) validateHybrid(ctx context.Context, token enclave.ByteAccess) (*TokenClaims, error) {
 	claims, err := v.validateJWT(ctx, token)
 	if err == nil {
 		return claims, nil
@@ -89,9 +90,9 @@ func (v *tokenValidator) validateHybrid(ctx context.Context, token *enclave.Memo
 }
 
 // validateJWT validates a JWT held in an enclave.
-func (v *tokenValidator) validateJWT(ctx context.Context, token *enclave.MemoryEnclave) (*TokenClaims, error) {
+func (v *tokenValidator) validateJWT(ctx context.Context, token enclave.ByteAccess) (*TokenClaims, error) {
 	var claims *TokenClaims
-	err := token.WithBytes(func(b []byte) error {
+	err := credential.WithBytes(token, func(b []byte) error {
 		// Residue (JWT parse boundary): golang-jwt parses only from a string.
 		var err error
 		claims, err = v.validateJWTString(ctx, string(b))
@@ -162,7 +163,7 @@ func (v *tokenValidator) validateJWTString(ctx context.Context, tokenString stri
 
 // introspectToken validates a token using OAuth introspection endpoint. The
 // token is form-escaped from its enclave into a locked request body.
-func (v *tokenValidator) introspectToken(ctx context.Context, token *enclave.MemoryEnclave) (*TokenClaims, error) {
+func (v *tokenValidator) introspectToken(ctx context.Context, token enclave.ByteAccess) (*TokenClaims, error) {
 	if v.config.Validation.IntrospectionURL == "" {
 		return nil, fmt.Errorf("%w: introspection url not configured", ErrInvalidConfiguration)
 	}
@@ -195,7 +196,7 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	}
 	defer reader.release()
 
-	if err := v.config.ClientSecret.WithBytes(func(clientSecret []byte) error {
+	if err := credential.WithBytes(v.config.ClientSecret, func(clientSecret []byte) error {
 		// Residue R5: net/http carries Basic credentials only as a header string.
 		req.SetBasicAuth(v.config.ClientID, string(clientSecret))
 		return nil

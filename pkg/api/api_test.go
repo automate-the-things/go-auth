@@ -12,14 +12,14 @@ import (
 // sealed returns s in an enclave, or nil for the empty string, which is the
 // "nothing supplied" case. The cleanup is a no-op for an enclave Login has
 // already destroyed.
-func sealed(t *testing.T, s string) *enclave.MemoryEnclave {
+func sealed(t *testing.T, s string) enclave.ByteAccess {
 	t.Helper()
 	if s == "" {
 		return nil
 	}
-	e, err := enclave.NewMemoryEnclave([]byte(s))
+	e, err := enclave.NewMemory([]byte(s))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := e.Destroy(); err != nil {
@@ -31,8 +31,8 @@ func sealed(t *testing.T, s string) *enclave.MemoryEnclave {
 
 // reveal copies an enclave's material out for an assertion, or "" when there
 // is none. Test-only: production code never does this.
-func reveal(e *enclave.MemoryEnclave) string {
-	if !e.IsAlive() {
+func reveal(e enclave.ByteAccess) string {
+	if e == nil || !e.IsAlive() {
 		return ""
 	}
 	var s string
@@ -57,7 +57,7 @@ type stubHandler struct {
 	aliveDuringCall bool
 }
 
-func (s *stubHandler) Authenticate(ctx context.Context, username string, password, otp *enclave.MemoryEnclave) error {
+func (s *stubHandler) Authenticate(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
 	s.calls++
 	s.username = username
 	s.password = reveal(password)
@@ -349,7 +349,7 @@ type fakePasswordAuthenticator struct {
 	password string
 }
 
-func (f *fakePasswordAuthenticator) Authenticate(ctx context.Context, username string, password *enclave.MemoryEnclave) error {
+func (f *fakePasswordAuthenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error {
 	f.username = username
 	f.password = reveal(password)
 	return nil
@@ -359,7 +359,7 @@ type fakePINAuthenticator struct {
 	pin string
 }
 
-func (f *fakePINAuthenticator) Authenticate(ctx context.Context, pin *enclave.MemoryEnclave) error {
+func (f *fakePINAuthenticator) Authenticate(ctx context.Context, pin enclave.ByteAccess) error {
 	f.pin = reveal(pin)
 	return nil
 }
@@ -368,7 +368,7 @@ type fakeOTPAuthenticator struct {
 	otp string
 }
 
-func (f *fakeOTPAuthenticator) Authenticate(ctx context.Context, otp *enclave.MemoryEnclave) error {
+func (f *fakeOTPAuthenticator) Authenticate(ctx context.Context, otp enclave.ByteAccess) error {
 	f.otp = reveal(otp)
 	return nil
 }

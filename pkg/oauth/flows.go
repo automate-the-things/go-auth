@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
 )
 
@@ -63,16 +64,16 @@ func (f *flowHandler) exchangeAuthorizationCode(ctx context.Context, code string
 // form-escaped from the enclave straight into the locked request body — see
 // withFormBody. Every character the check admits is unreserved, so the escape
 // is a copy.
-func (f *flowHandler) exchangeAuthorizationCodePKCE(ctx context.Context, code string, verifier *enclave.MemoryEnclave) (*Token, error) {
+func (f *flowHandler) exchangeAuthorizationCodePKCE(ctx context.Context, code string, verifier enclave.ByteAccess) (*Token, error) {
 	if strings.TrimSpace(code) == "" {
 		return nil, fmt.Errorf("%w: authorization code is required", ErrTokenExchangeFailed)
 	}
 
-	if verifier.Size() == 0 {
+	if verifier == nil || verifier.Size() == 0 {
 		return nil, fmt.Errorf("%w: code verifier is missing or already destroyed", ErrTokenExchangeFailed)
 	}
 
-	if err := verifier.WithBytes(validatePKCEVerifier); err != nil {
+	if err := credential.WithBytes(verifier, validatePKCEVerifier); err != nil {
 		return nil, errors.Join(ErrTokenExchangeFailed, err)
 	}
 
@@ -104,8 +105,8 @@ func (f *flowHandler) authenticateClientCredentials(ctx context.Context) (*Token
 
 // authenticatePassword performs the resource owner password credentials flow.
 // The password is borrowed, not destroyed.
-func (f *flowHandler) authenticatePassword(ctx context.Context, username string, password *enclave.MemoryEnclave) (*Token, error) {
-	if strings.TrimSpace(username) == "" || !password.IsAlive() {
+func (f *flowHandler) authenticatePassword(ctx context.Context, username string, password enclave.ByteAccess) (*Token, error) {
+	if strings.TrimSpace(username) == "" || !credential.Alive(password) {
 		return nil, fmt.Errorf("%w: username and password are required", ErrTokenExchangeFailed)
 	}
 
@@ -126,8 +127,8 @@ func (f *flowHandler) authenticatePassword(ctx context.Context, username string,
 
 // refreshToken uses a refresh token to obtain a new access token. The refresh
 // token is borrowed, not destroyed.
-func (f *flowHandler) refreshToken(ctx context.Context, refreshToken *enclave.MemoryEnclave) (*Token, error) {
-	if !refreshToken.IsAlive() {
+func (f *flowHandler) refreshToken(ctx context.Context, refreshToken enclave.ByteAccess) (*Token, error) {
+	if !credential.Alive(refreshToken) {
 		return nil, fmt.Errorf("%w: refresh token is required", ErrTokenExchangeFailed)
 	}
 
@@ -236,7 +237,7 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 
 	fields := []struct {
 		raw  json.RawMessage
-		dest **enclave.MemoryEnclave
+		dest *enclave.ByteAccess
 	}{
 		{tokenResp.AccessToken, &token.accessToken},
 		{tokenResp.RefreshToken, &token.refreshToken},

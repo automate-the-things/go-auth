@@ -1,4 +1,4 @@
-FROM golang:1.27.2-bookworm
+FROM golang:1.27.4-bookworm
 
 # Install swtpm (software TPM simulator) and dependencies
 RUN apt-get update \

@@ -30,7 +30,7 @@ type fakeSession struct {
 	lastPIN   string
 }
 
-func (f *fakeSession) Login(ctx context.Context, pin *enclave.MemoryEnclave) error {
+func (f *fakeSession) Login(ctx context.Context, pin enclave.ByteAccess) error {
 	f.logins++
 	// A copy taken during the call: the PIN is only borrowed.
 	var value string

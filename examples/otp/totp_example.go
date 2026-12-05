@@ -76,8 +76,8 @@ func main() {
 // sealCode puts a submitted code into locked memory, the way a server would
 // on receipt. Authenticate and ValidateCounter only borrow it; the caller
 // destroys it once it has been checked.
-func sealCode(code string) *enclave.MemoryEnclave {
-	e, err := enclave.NewMemoryEnclave([]byte(code))
+func sealCode(code string) enclave.ByteAccess {
+	e, err := enclave.NewMemory([]byte(code))
 	if err != nil {
 		log.Fatalf("Failed to seal code: %v", err)
 	}

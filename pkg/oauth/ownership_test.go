@@ -330,7 +330,7 @@ func TestValidateTokenRejectsAMissingToken(t *testing.T) {
 	destroyed := sealedForTest(t, "gone")
 	destroyed.Destroy()
 
-	for name, token := range map[string]*enclave.MemoryEnclave{
+	for name, token := range map[string]enclave.ByteAccess{
 		"nil":        nil,
 		"destroyed":  destroyed,
 		"whitespace": sealedForTest(t, " \t\n"),
@@ -347,7 +347,7 @@ func TestAuthenticateRefusesMissingToken(t *testing.T) {
 	auth := &Authenticator{config: &Config{}, cache: &noopCache{}}
 	destroyed := sealedForTest(t, "token")
 	destroyed.Destroy()
-	for name, token := range map[string]*enclave.MemoryEnclave{
+	for name, token := range map[string]enclave.ByteAccess{
 		"nil":       nil,
 		"destroyed": destroyed,
 		"blank":     sealedForTest(t, "   "),

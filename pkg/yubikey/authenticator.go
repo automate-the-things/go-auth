@@ -17,7 +17,7 @@ import (
 // An implementation reads them through WithBytes, must not retain the bytes,
 // and must not destroy either enclave.
 type OTPValidator interface {
-	Validate(ctx context.Context, clientID string, apiKey, otp *enclave.MemoryEnclave) error
+	Validate(ctx context.Context, clientID string, apiKey, otp enclave.ByteAccess) error
 }
 
 var (
@@ -43,12 +43,12 @@ var (
 type Config struct {
 	ClientID string
 	// APIKey is the base64 API key issued by Yubico, in locked memory. Build
-	// it with enclave.NewMemoryEnclave (which wipes the caller's slice) or,
-	// from a configuration string, enclave.NewMemoryEnclave([]byte(s)).
+	// it with enclave.NewMemory (which wipes the caller's slice) or,
+	// from a configuration string, enclave.NewMemory([]byte(s)).
 	//
 	// NewAuthenticator TAKES OWNERSHIP of it on every return path, and Close
 	// destroys it. Do not use or destroy it afterwards.
-	APIKey *enclave.MemoryEnclave
+	APIKey enclave.ByteAccess
 }
 
 func (c Config) validate() error {
@@ -122,7 +122,7 @@ func (a *Authenticator) Close() error {
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	a.closed = true
-	return a.cfg.APIKey.Destroy()
+	return credential.Destroy(a.cfg.APIKey)
 }
 
 // Authenticate validates the provided OTP.
@@ -130,7 +130,7 @@ func (a *Authenticator) Close() error {
 // A YubiKey OTP is a credential for as long as the validation service would
 // accept it, so it travels in an enclave like every other credential. It is
 // BORROWED: the caller still owns it and destroys it.
-func (a *Authenticator) Authenticate(ctx context.Context, otp *enclave.MemoryEnclave) error {
+func (a *Authenticator) Authenticate(ctx context.Context, otp enclave.ByteAccess) error {
 	if a == nil {
 		return ErrNilAuthenticator
 	}

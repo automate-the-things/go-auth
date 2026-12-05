@@ -101,7 +101,7 @@ func NewAuthenticator(config *Config) (auth *Authenticator, err error) {
 // It is opened only at the JWT parse boundary and, for introspection, copied
 // into a locked request body. Cached claims are keyed by the token's SHA-256
 // fingerprint and held in an enclave.
-func (a *Authenticator) ValidateToken(ctx context.Context, token *enclave.MemoryEnclave) (*TokenClaims, error) {
+func (a *Authenticator) ValidateToken(ctx context.Context, token enclave.ByteAccess) (*TokenClaims, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -110,7 +110,7 @@ func (a *Authenticator) ValidateToken(ctx context.Context, token *enclave.Memory
 		return nil, err
 	}
 
-	if err := token.WithBytes(func(b []byte) error {
+	if err := credential.WithBytes(token, func(b []byte) error {
 		if len(bytes.TrimSpace(b)) == 0 {
 			return ErrMissingToken
 		}
@@ -156,7 +156,7 @@ func (a *Authenticator) ValidateToken(ctx context.Context, token *enclave.Memory
 // AuthenticatePassword performs resource owner password credentials flow.
 // Returns a Token on successful authentication. The password is borrowed and
 // copied from its enclave into a locked request body; it is not destroyed.
-func (a *Authenticator) AuthenticatePassword(ctx context.Context, username string, password *enclave.MemoryEnclave) (*Token, error) {
+func (a *Authenticator) AuthenticatePassword(ctx context.Context, username string, password enclave.ByteAccess) (*Token, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -230,7 +230,7 @@ func (a *Authenticator) ExchangeAuthorizationCode(ctx context.Context, code stri
 // request body and is not destroyed, so a caller can pass token.RefreshToken()
 // straight through and destroy the old Token afterwards. The returned Token is
 // the caller's to Destroy.
-func (a *Authenticator) RefreshToken(ctx context.Context, refreshToken *enclave.MemoryEnclave) (*Token, error) {
+func (a *Authenticator) RefreshToken(ctx context.Context, refreshToken enclave.ByteAccess) (*Token, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -268,7 +268,7 @@ func (a *Authenticator) BuildAuthURL(state string, additionalParams map[string]s
 //
 // The token is BORROWED and never destroyed here; a nil, destroyed or blank
 // token fails with ErrMissingToken.
-func (a *Authenticator) Authenticate(ctx context.Context, _ string, token *enclave.MemoryEnclave) error {
+func (a *Authenticator) Authenticate(ctx context.Context, _ string, token enclave.ByteAccess) error {
 	_, err := a.ValidateToken(ctx, token)
 	return err
 }
@@ -300,7 +300,7 @@ func (a *Authenticator) Close() error {
 		a.oidcValidator.Close()
 	}
 
-	return errors.Join(append(errs, a.config.ClientSecret.Destroy())...)
+	return errors.Join(append(errs, credential.Destroy(a.config.ClientSecret))...)
 }
 
 // closeCache closes the LRU cache, if one is in use, destroying its entries.
@@ -318,7 +318,7 @@ func (a *Authenticator) closeCache() error {
 // accessToken is optional (nil) and used for at_hash validation if present.
 // Both tokens are borrowed, not destroyed; the ID token is opened only at the
 // JWT parse boundary and the access token is hashed inside its enclave.
-func (a *Authenticator) ValidateIDToken(ctx context.Context, idToken *enclave.MemoryEnclave, nonce string, accessToken *enclave.MemoryEnclave) (*IDTokenClaims, error) {
+func (a *Authenticator) ValidateIDToken(ctx context.Context, idToken enclave.ByteAccess, nonce string, accessToken enclave.ByteAccess) (*IDTokenClaims, error) {
 	if !a.isOIDCEnabled() {
 		return nil, ErrOIDCNotEnabled
 	}
@@ -329,7 +329,7 @@ func (a *Authenticator) ValidateIDToken(ctx context.Context, idToken *enclave.Me
 // GetUserInfo fetches user information from the OIDC UserInfo endpoint.
 // Requires an access token with the appropriate scopes (typically "openid" and "profile").
 // The access token is borrowed, not destroyed.
-func (a *Authenticator) GetUserInfo(ctx context.Context, accessToken *enclave.MemoryEnclave) (*UserInfo, error) {
+func (a *Authenticator) GetUserInfo(ctx context.Context, accessToken enclave.ByteAccess) (*UserInfo, error) {
 	if !a.isOIDCEnabled() {
 		return nil, ErrOIDCNotEnabled
 	}

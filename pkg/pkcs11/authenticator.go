@@ -15,7 +15,7 @@ import (
 // through WithBytes (or, where the binding only takes a string, through a
 // copy it wipes), must not retain it, and must not destroy it.
 type Session interface {
-	Login(ctx context.Context, pin *enclave.MemoryEnclave) error
+	Login(ctx context.Context, pin enclave.ByteAccess) error
 	Logout(ctx context.Context) error
 }
 
@@ -92,7 +92,7 @@ func NewAuthenticator(cfg Config, provider SessionProvider) (*Authenticator, err
 //
 // The PIN is BORROWED: it is lent to the session's Login and never destroyed
 // here; the caller still owns it.
-func (a *Authenticator) Authenticate(ctx context.Context, pin *enclave.MemoryEnclave) (err error) {
+func (a *Authenticator) Authenticate(ctx context.Context, pin enclave.ByteAccess) (err error) {
 	if a == nil {
 		return ErrNilAuthenticator
 	}

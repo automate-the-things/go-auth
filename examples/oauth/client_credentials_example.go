@@ -44,10 +44,10 @@ func keycloakExample() {
 	// Configure OAuth for Keycloak client credentials flow
 	// This is used for service-to-service authentication
 	// No user interaction is required
-	// The client secret lives in locked memory. NewMemoryEnclave wipes the
+	// The client secret lives in locked memory. NewMemory wipes the
 	// slice it is given, and the Authenticator owns the enclave from here on:
 	// Close destroys it.
-	clientSecret, err := enclave.NewMemoryEnclave([]byte("your-client-secret"))
+	clientSecret, err := enclave.NewMemory([]byte("your-client-secret"))
 	if err != nil {
 		log.Fatalf("Failed to seal client secret: %v", err)
 	}
@@ -127,7 +127,7 @@ func auth0Example() {
 
 	// Configure OAuth for Auth0 client credentials
 	// Auth0 uses audience parameter to specify the target API
-	clientSecret, err := enclave.NewMemoryEnclave([]byte("your-client-secret"))
+	clientSecret, err := enclave.NewMemory([]byte("your-client-secret"))
 	if err != nil {
 		log.Fatalf("Failed to seal client secret: %v", err)
 	}

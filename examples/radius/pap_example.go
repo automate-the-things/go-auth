@@ -32,9 +32,9 @@ func main() {
 	// The address must include both host and port (typically 1812 for authentication)
 	// The shared secret is used to encrypt the Access-Request packet
 	// The shared secret travels in go-enclave locked memory. In production
-	// build it with enclave.NewMemoryEnclave over a []byte read from a key
+	// build it with enclave.NewMemory over a []byte read from a key
 	// file or secrets manager, which wipes that slice.
-	sharedSecret, err := enclave.NewMemoryEnclave([]byte("shared-secret"))
+	sharedSecret, err := enclave.NewMemory([]byte("shared-secret"))
 	if err != nil {
 		log.Fatalf("Failed to seal the shared secret: %v", err)
 	}
@@ -57,7 +57,7 @@ func main() {
 
 	// Example credentials
 	username := "testuser"
-	password, err := enclave.NewMemoryEnclave([]byte("testpass"))
+	password, err := enclave.NewMemory([]byte("testpass"))
 	if err != nil {
 		log.Fatalf("Failed to seal the password: %v", err)
 	}

@@ -43,7 +43,7 @@ func defaultAlgorithm() otp.Algorithm {
 }
 
 // newSeed generates a fresh seed straight into locked memory.
-func newSeed(t *testing.T) *enclave.MemoryEnclave {
+func newSeed(t *testing.T) enclave.ByteAccess {
 	t.Helper()
 	seed, err := otp.GenerateProtectedSecret()
 	if err != nil {
@@ -60,13 +60,13 @@ func newSeed(t *testing.T) *enclave.MemoryEnclave {
 // seedCopies returns n independent enclaves over one generated key, the way an
 // application holds the same enrolled seed in several authenticators: each
 // authenticator owns its own enclave.
-func seedCopies(t *testing.T, n int) []*enclave.MemoryEnclave {
+func seedCopies(t *testing.T, n int) []enclave.ByteAccess {
 	t.Helper()
 	encoded, err := otp.EncodeSecret(newSeed(t))
 	if err != nil {
 		t.Fatalf("EncodeSecret: %v", err)
 	}
-	seeds := make([]*enclave.MemoryEnclave, n)
+	seeds := make([]enclave.ByteAccess, n)
 	for i := range seeds {
 		seeds[i], err = otp.DecodeSeed(encoded)
 		if err != nil {

@@ -17,7 +17,7 @@ type fakeValidator struct {
 	lastOTP    string
 }
 
-func (f *fakeValidator) Validate(_ context.Context, clientID string, apiKey, otp *enclave.MemoryEnclave) error {
+func (f *fakeValidator) Validate(_ context.Context, clientID string, apiKey, otp enclave.ByteAccess) error {
 	f.calls++
 	f.lastClient = clientID
 	var key string

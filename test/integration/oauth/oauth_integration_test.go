@@ -23,14 +23,14 @@ const (
 // sealForTest seals a fixture credential into a fresh enclave and destroys it
 // when the test ends. Each Config gets its own: NewAuthenticator takes
 // ownership of the client secret it is given. An empty s yields nil.
-func sealForTest(t *testing.T, s string) *enclave.MemoryEnclave {
+func sealForTest(t *testing.T, s string) enclave.ByteAccess {
 	t.Helper()
 	if s == "" {
 		return nil
 	}
-	e, err := enclave.NewMemoryEnclave([]byte(s))
+	e, err := enclave.NewMemory([]byte(s))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := e.Destroy(); err != nil {
@@ -42,7 +42,7 @@ func sealForTest(t *testing.T, s string) *enclave.MemoryEnclave {
 
 // openForTest copies a credential out of its enclave for an assertion or for a
 // string-only API under test.
-func openForTest(t *testing.T, e *enclave.MemoryEnclave) string {
+func openForTest(t *testing.T, e enclave.ByteAccess) string {
 	t.Helper()
 	var s string
 	err := e.WithBytes(func(b []byte) error {

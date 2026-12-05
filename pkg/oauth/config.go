@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
 )
 
@@ -96,7 +97,7 @@ type Config struct {
 	// Authenticator destroys it in Close, and NewAuthenticator destroys it
 	// itself before returning an error. Do not destroy it, read it, or hand it
 	// to a second Authenticator once it has been passed in.
-	ClientSecret *enclave.MemoryEnclave
+	ClientSecret enclave.ByteAccess
 
 	// Scopes are the OAuth scopes to request.
 	Scopes []string
@@ -200,7 +201,7 @@ func (c *Config) validateTokenValidation() error {
 		if strings.TrimSpace(c.Validation.IntrospectionURL) == "" {
 			return fmt.Errorf("%w: introspection_url required for introspection validation", ErrInvalidConfiguration)
 		}
-		if !c.ClientSecret.IsAlive() {
+		if !credential.Alive(c.ClientSecret) {
 			return fmt.Errorf("%w: client_secret required for introspection", ErrInvalidConfiguration)
 		}
 	case ValidationHybrid:
@@ -221,7 +222,7 @@ func (c *Config) validateTokenValidation() error {
 }
 
 func (c *Config) validateClientCredentials() error {
-	if !c.ClientSecret.IsAlive() {
+	if !credential.Alive(c.ClientSecret) {
 		return fmt.Errorf("%w: client_secret required for client credentials flow", ErrInvalidConfiguration)
 	}
 	if c.Provider.TokenURL() == "" {
@@ -231,7 +232,7 @@ func (c *Config) validateClientCredentials() error {
 }
 
 func (c *Config) validatePassword() error {
-	if !c.ClientSecret.IsAlive() {
+	if !credential.Alive(c.ClientSecret) {
 		return fmt.Errorf("%w: client_secret required for password flow", ErrInvalidConfiguration)
 	}
 	if c.Provider.TokenURL() == "" {

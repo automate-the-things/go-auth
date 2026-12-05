@@ -89,7 +89,7 @@ func (s *pamSession) conversation(style pam.Style, msg string) (string, error) {
 	return respond(s, msg)
 }
 
-func (s *pamSession) Authenticate(ctx context.Context, password *enclave.MemoryEnclave) error {
+func (s *pamSession) Authenticate(ctx context.Context, password enclave.ByteAccess) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err

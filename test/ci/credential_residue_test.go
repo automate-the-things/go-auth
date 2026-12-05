@@ -2,7 +2,7 @@ package ci_test
 
 // The credential-residue gate (go-auth#48, owner ruling on go-auth#3 §10.6).
 //
-// Every credential in this module lives in a go-enclave *enclave.MemoryEnclave,
+// Every credential in this module lives in a go-enclave enclave.ByteAccess,
 // and plaintext leaves locked memory only where a call opens it. This test
 // enumerates those calls in the module's non-test code under pkg/ and compares
 // them, as a multiset of path:function sites, with the reviewed list in
@@ -62,6 +62,7 @@ var plaintextMethods = map[string]int{
 // plaintextHelpers are package-qualified functions that lend plaintext.
 var plaintextHelpers = map[string]bool{
 	"credential.WithTransientString": true,
+	"credential.WithBytes":           true,
 }
 
 var residueIDPattern = regexp.MustCompile(`^(R[0-9]+|internal)$`)
