@@ -43,7 +43,7 @@ config := &oauth.Config{
 auth, _ := oauth.NewAuthenticator(config)
 defer auth.Close()
 
-bearer, _ := enclave.NewMemoryEnclave([]byte(tokenFromRequest))
+bearer, _ := enclave.NewMemory([]byte(tokenFromRequest))
 defer bearer.Destroy() // ValidateToken borrows it
 
 claims, err := auth.ValidateToken(ctx, bearer)
@@ -52,7 +52,7 @@ claims, err := auth.ValidateToken(ctx, bearer)
 ### Client Credentials Flow
 
 ```go
-clientSecret, _ := enclave.NewMemoryEnclave(secretBytes) // wipes secretBytes
+clientSecret, _ := enclave.NewMemory(secretBytes) // wipes secretBytes
 
 config := &oauth.Config{
     Provider:     oauth.Keycloak("https://keycloak.example.com", "master"),
@@ -79,7 +79,7 @@ config := &oauth.Config{
 }
 
 auth, _ := oauth.NewAuthenticator(config)
-password, _ := enclave.NewMemoryEnclave(passwordBytes) // borrowed below
+password, _ := enclave.NewMemory(passwordBytes) // borrowed below
 defer password.Destroy()
 
 token, err := auth.AuthenticatePassword(ctx, "user@example.com", password)
@@ -212,7 +212,7 @@ if err != nil {
 defer auth.Close()
 
 // Seal the bearer token as soon as it is read from the request.
-bearer, err := enclave.NewMemoryEnclave([]byte(accessToken))
+bearer, err := enclave.NewMemory([]byte(accessToken))
 if err != nil {
     return err
 }
@@ -236,7 +236,7 @@ config := &oauth.Config{
     Provider:     oauth.Keycloak("https://keycloak.example.com", "master"),
     Flow:         oauth.FlowClientCredentials,
     ClientID:     "service-account",
-    ClientSecret: clientSecret, // *enclave.MemoryEnclave, owned by the Authenticator
+    ClientSecret: clientSecret, // enclave.ByteAccess, owned by the Authenticator
     Scopes:       []string{"api.read", "api.write"},
 }
 
@@ -274,7 +274,7 @@ if err != nil {
 }
 defer auth.Close()
 
-password, err := enclave.NewMemoryEnclave(passwordBytes) // wipes passwordBytes
+password, err := enclave.NewMemory(passwordBytes) // wipes passwordBytes
 if err != nil {
     log.Fatal(err)
 }
@@ -335,7 +335,7 @@ which `net/http` has already parsed, and is redeemable exactly once.
 A PKCE code verifier is a bearer secret for the length of the flow: whoever
 holds it can redeem an intercepted authorization code, which is the whole attack
 PKCE exists to stop. `BuildAuthURLPKCE` generates it inside a go-enclave
-`MemoryEnclave` and derives the S256 challenge from there,
+memory enclave, frozen once filled, and derives the S256 challenge from there,
 so it has no plaintext form on the Go heap; `ExchangeAuthorizationCodePKCE`
 copies it into a locked request body and destroys it, since RFC 7636 gives a
 verifier exactly one authorization code to redeem.
@@ -365,7 +365,7 @@ endpoint with nothing pointing at the cause. Those keys are rejected.
 ### Credentials in locked memory
 
 Every OAuth credential the package handles lives in a go-enclave
-`*enclave.MemoryEnclave`, never in a plaintext `string` ([#47], owner ruling on
+`enclave.ByteAccess`, never in a plaintext `string` ([#47], owner ruling on
 [#3]).
 
 | Credential | Where it lives | Owner |
@@ -406,7 +406,7 @@ marked in the source:
   validated as a JWT (`ValidateToken`, `ValidateIDToken`) is copied into one
   for the parse.
 - **`pkg/api` adapter.** `Authenticator.Authenticate(ctx, username string,
-  token *enclave.MemoryEnclave)` borrows the bearer token `api.LoginRequest`
+  token enclave.ByteAccess)` borrows the bearer token `api.LoginRequest`
   carries in an enclave and validates it with `ValidateToken`; no string
   boundary remains ([#48]).
 
@@ -563,7 +563,7 @@ service, _ := api.NewService(api.Config{
 err := service.Login(ctx, api.LoginRequest{
     Backend:  api.BackendOAuth,
     Username: "oauth-user", // required by Login, ignored by OAuth
-    Password: bearer,       // *enclave.MemoryEnclave holding the token
+    Password: bearer,       // enclave.ByteAccess holding the token
 })
 ```
 
@@ -582,10 +582,10 @@ err := service.Login(ctx, api.LoginRequest{
 - `Validation.IntrospectionURL` and a live `ClientSecret` (required for `ValidationIntrospection`)
 
 **FlowClientCredentials:**
-- `ClientSecret` (a live `*enclave.MemoryEnclave`)
+- `ClientSecret` (a live `enclave.ByteAccess`)
 
 **FlowPassword:**
-- `ClientSecret` (a live `*enclave.MemoryEnclave`)
+- `ClientSecret` (a live `enclave.ByteAccess`)
 
 **FlowAuthorizationCode:**
 - `ClientSecret` (optional for public clients; nil for none)

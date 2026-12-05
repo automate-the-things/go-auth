@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-10-09
 > Conflicts with this document are defects. Fix them here first.
 
-go-auth holds every credential in a go-enclave `*enclave.MemoryEnclave`
+go-auth holds every credential in a go-enclave `enclave.ByteAccess`
 ([credentials.md](../credentials.md)). This register lists every place where
 plaintext must nevertheless leave locked memory because a dependency accepts
 it only as a `string`, keeps its own copy, or derives state from it. Owner
@@ -45,7 +45,7 @@ dependency's own copies, not go-auth's.
 | R5 | `pkg/yubikey/yubicloud_validator.go:HTTPValidator.Validate` | Yubico Validation Protocol 2.0 is an HTTP GET: the OTP is a query parameter, which `net/url` and `net/http` carry only as strings (the encoded query, the request URL, the request line). | go-auth's string: zeroed when the exchange returns. `net/url` / `net/http` copies: unwiped until collected. A YubiKey OTP is single-use and worthless once validated. | Inherent in the protocol's transport; a validation service with a POST body could use the R5 form-body path. |
 | R6 | `pkg/pam/pam_default_cgo.go:pamSession.Authenticate` | `github.com/msteinert/pam/v2` v2.1.0: the conversation callback must return a Go `string`, and the binding's `cbPAMConv` copies it with `C.CString` and hands the C buffer to the PAM module, which owns and frees it (Linux-PAM's `pam_get_authtok` overwrites it before `free`; other modules may not). The module stack keeps its own copies (`PAM_AUTHTOK`). | go-auth's string: zeroed when `pam_authenticate` / `pam_acct_mgmt` return. The C copy: the module's, until it frees it. | A binding whose conversation fills a `C.malloc`ed buffer from inside `WithBytes`; PAM's contract makes the module its owner, so go-auth can never wipe it after the call. |
 | R6 | `pkg/pkcs11/system_provider_pkcs11.go:nativeSession.Login` | `github.com/miekg/pkcs11` v1.1.2 `Ctx.Login(sh, userType, pin string)` does `C.CString(pin)` and `C.free` without wiping; the vendor module may keep its own copy. | go-auth's string: zeroed when `Login` returns. The freed C buffer: until `malloc` reuses it. | A binding that calls `C_Login` from a buffer go-auth `malloc`s, fills inside `WithBytes` and `explicit_bzero`s before `free`. |
-| R7 | Caller configuration — no `pkg/` call site; includes `pkg/otp/seed.go:DecodeSeed`'s input | Credentials that reach the program as strings — environment variables, YAML, flags, a stored base32 OTP seed — and are brought in with `enclave.NewMemoryEnclave([]byte(s))` or `otp.DecodeSeed(string)`. | The caller's string lives until it is collected; go-auth copies it into an enclave and keeps nothing else. | The consumer reads the secret into a `[]byte` (a file, a KMS response) and calls `enclave.NewMemoryEnclave`, which wipes it. |
+| R7 | Caller configuration — no `pkg/` call site; includes `pkg/otp/seed.go:DecodeSeed`'s input | Credentials that reach the program as strings — environment variables, YAML, flags, a stored base32 OTP seed — and are brought in with `enclave.NewMemory([]byte(s))` or `otp.DecodeSeed(string)`. | The caller's string lives until it is collected; go-auth copies it into an enclave and keeps nothing else. | The consumer reads the secret into a `[]byte` (a file, a KMS response) and calls `enclave.NewMemory`, which wipes it. |
 | R8 | `pkg/otp/seed.go:EncodeSecret` (and `Authenticator.ProvisioningURI`, which uses it) | Enrollment needs the seed as text: base32 for storage, an `otpauth://` URI for the QR code. The encoding is done in a locked scratch enclave, then returned as a string. | The returned string is the caller's to drop. | QR rendering from bytes, and a `ProvisioningURI` that returns an enclave. |
 | R8 | `pkg/otp/authenticator.go:Authenticator.derive` (used by `Generate` and HOTP validation) | An HOTP/TOTP code is rendered as a decimal string; `Generate` returns it, and HOTP validation compares against it in constant time. | A code is valid for one counter value or period; the heap string is unwiped until collected. | Deriving into a fixed locked buffer, and a `Generate` that returns an enclave. |
 
@@ -54,6 +54,6 @@ dependency's own copies, not go-auth's.
 `tpm2.TPMSession` implementations live in the consumer (go-auth ships none; the
 integration test has one over `github.com/google/go-tpm`). They are lent the
 authorization value through `WithBytes`, and should move the TPM's unseal
-response into an enclave with `enclave.NewMemoryEnclave`, which wipes the
+response into an enclave with `enclave.NewMemory`, which wipes the
 response buffer. go-tpm's command and response buffers are the provider's
 residue, outside this module.

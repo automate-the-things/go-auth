@@ -76,7 +76,7 @@ Comprehensive authentication library for Go with support for multiple authentica
 - **Use cases**: Two-factor authentication, MFA, passwordless login
 
 #### [Credentials](credentials.md)
-- One credential type across the library: go-enclave `*enclave.MemoryEnclave`
+- One credential type across the library: go-enclave `enclave.ByteAccess`
 - Passwords, PINs, OTPs, shared secrets, API keys, seeds and tokens — never Go strings
 - Ownership rules: constructors take ownership, `Close` destroys, per-call
   arguments are borrowed, `Service.Login` destroys its request's enclaves
@@ -115,7 +115,7 @@ Requirements:
 
 - **Go 1.27.1 or newer** (the module's `go` directive since v0.4.0-alpha).
 - **Locked memory.** Every credential — passwords, shared secrets, OTP seeds,
-  OAuth secrets and tokens — is held in a go-enclave `MemoryEnclave`, which
+  OAuth secrets and tokens — is held in a go-enclave memory enclave (`enclave.ByteAccess`), which
   `mlock`s its pages and **fails closed** with
   `enclave.ErrLockedMemoryUnavailable` rather than fall back to ordinary memory.
   Containers commonly start with a 64 KiB `RLIMIT_MEMLOCK`; raise it for
@@ -181,10 +181,10 @@ func main() {
     // Credentials travel in go-enclave locked memory, never as strings.
     // Login takes ownership of the request's enclaves and destroys them when
     // the attempt completes, so every request gets fresh ones. A real
-    // application builds them with enclave.NewMemoryEnclave from the bytes it
+    // application builds them with enclave.NewMemory from the bytes it
     // read, which wipes that slice.
-    seal := func(v string) *enclave.MemoryEnclave {
-        e, err := enclave.NewMemoryEnclave([]byte(v))
+    seal := func(v string) enclave.ByteAccess {
+        e, err := enclave.NewMemory([]byte(v))
         if err != nil {
             log.Fatal(err) // enclave.ErrLockedMemoryUnavailable: fail closed
         }
@@ -245,7 +245,7 @@ func main() {
 All modules follow consistent error handling:
 
 ```go
-// credential is a *enclave.MemoryEnclave the caller owns; Authenticate
+// credential is a enclave.ByteAccess the caller owns; Authenticate
 // borrows it and never destroys it.
 err := authenticator.Authenticate(ctx, username, credential)
 
@@ -298,7 +298,7 @@ type MockValidator struct {
 
 // Collaborators borrow the credentials they are handed: read them with
 // WithBytes, never destroy them.
-func (m *MockValidator) Validate(ctx context.Context, clientID string, apiKey, otp *enclave.MemoryEnclave) error {
+func (m *MockValidator) Validate(ctx context.Context, clientID string, apiKey, otp enclave.ByteAccess) error {
     return m.result
 }
 
@@ -337,7 +337,7 @@ signs with HMAC-SHA-1), and the OTP algorithm a FIPS deployment must provision.
 4. **Secure credential storage**
    - Leverage secret managers, or files read into a `[]byte`
    - Never commit secrets to version control
-   - Bring every credential into an enclave with `enclave.NewMemoryEnclave`,
+   - Bring every credential into an enclave with `enclave.NewMemory`,
      which wipes the source slice — see [Credentials](credentials.md); a value
      that only exists as a string (an environment variable) is residue R7
 

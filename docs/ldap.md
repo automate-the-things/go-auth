@@ -35,9 +35,9 @@ Common use cases:
 
 ## Quick Start
 
-Credentials are go-enclave `*enclave.MemoryEnclave` values, never strings
+Credentials are go-enclave `enclave.ByteAccess` values, never strings
 (see [Credentials](credentials.md)). In the snippets after the first,
-`password` is a `*enclave.MemoryEnclave` the caller owns: `Authenticate`
+`password` is a `enclave.ByteAccess` the caller owns: `Authenticate`
 borrows it and never destroys it. `servicePassword` is one handed to
 `WithServiceAccount`, which **takes ownership** — the authenticator destroys
 it in `Close`, or in `NewAuthenticator` if construction fails.
@@ -68,9 +68,9 @@ func main() {
     defer auth.Close()
 
     // The password travels in go-enclave locked memory. Build it with
-    // enclave.NewMemoryEnclave from the bytes you read (that wipes them);
-    // NewMemoryEnclave([]byte(s)) is for values that only exist as strings.
-    password, err := enclave.NewMemoryEnclave([]byte("password"))
+    // enclave.NewMemory from the bytes you read (that wipes them);
+    // NewMemory([]byte(s)) is for values that only exist as strings.
+    password, err := enclave.NewMemory([]byte("password"))
     if err != nil {
         log.Fatal(err) // enclave.ErrLockedMemoryUnavailable: fail closed
     }
@@ -130,7 +130,7 @@ auth, err := ldap.NewAuthenticator(
     ldap.WithUserDNTemplate("cn=%s,ou=users,dc=example,dc=com"),
     ldap.WithServiceAccount(
         "cn=service,dc=example,dc=com",
-        servicePassword, // *enclave.MemoryEnclave; the authenticator owns it
+        servicePassword, // enclave.ByteAccess; the authenticator owns it
     ),
 )
 if err != nil {
@@ -197,7 +197,7 @@ auth, err := ldap.NewAuthenticator(
     ldap.WithUserDNTemplate("cn=%s,ou=users,dc=example,dc=com"),
     ldap.WithServiceAccount(
         "cn=readonly,dc=example,dc=com",  // Service account DN
-        servicePassword, // *enclave.MemoryEnclave; the authenticator owns it
+        servicePassword, // enclave.ByteAccess; the authenticator owns it
     ),
 )
 ```
@@ -377,7 +377,7 @@ auth, err := ldap.NewAuthenticator(
     ldap.WithUserDNTemplate("cn=%s,cn=users,dc=example,dc=com"),
     ldap.WithServiceAccount(
         "cn=service,cn=users,dc=example,dc=com",
-        servicePassword, // *enclave.MemoryEnclave; the authenticator owns it
+        servicePassword, // enclave.ByteAccess; the authenticator owns it
     ),
 )
 ```
@@ -438,7 +438,7 @@ service, _ := api.NewService(api.Config{
 err := service.Login(ctx, api.LoginRequest{
     Backend:  api.BackendLDAP,
     Username: "user",
-    Password: password, // *enclave.MemoryEnclave
+    Password: password, // enclave.ByteAccess
 })
 ```
 
@@ -539,7 +539,7 @@ if errors.Is(err, context.DeadlineExceeded) {
 
 ## Credentials in Locked Memory
 
-Both passwords LDAP handles are go-enclave `*enclave.MemoryEnclave` values —
+Both passwords LDAP handles are go-enclave `enclave.ByteAccess` values —
 see [Credentials](credentials.md) for the model and the ownership rules.
 
 - The **service-account password** is long-lived. `WithServiceAccount` hands
@@ -554,7 +554,7 @@ raw, err := os.ReadFile("/run/secrets/ldap-service-password")
 if err != nil {
     log.Fatal(err)
 }
-servicePassword, err := enclave.NewMemoryEnclave(bytes.TrimSpace(raw)) // wipes raw's bytes
+servicePassword, err := enclave.NewMemory(bytes.TrimSpace(raw)) // wipes raw's bytes
 if err != nil {
     log.Fatal(err)
 }

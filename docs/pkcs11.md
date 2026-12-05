@@ -55,7 +55,7 @@ The module uses an interface-based design for testability:
 
 ## Quick Start
 
-The PIN is a go-enclave `*enclave.MemoryEnclave`, never a string (see
+The PIN is a go-enclave `enclave.ByteAccess`, never a string (see
 [Credentials](credentials.md)). `Authenticate` borrows it and never destroys
 it; in the snippets after the first, `pin` is such an enclave.
 
@@ -89,9 +89,9 @@ func main() {
     }
 
     // The PIN travels in go-enclave locked memory. Build it with
-    // enclave.NewMemoryEnclave from the bytes you read (that wipes them);
-    // NewMemoryEnclave([]byte(s)) is for values that only exist as strings.
-    pin, err := enclave.NewMemoryEnclave([]byte("1234"))
+    // enclave.NewMemory from the bytes you read (that wipes them);
+    // NewMemory([]byte(s)) is for values that only exist as strings.
+    pin, err := enclave.NewMemory([]byte("1234"))
     if err != nil {
         log.Fatal(err) // enclave.ErrLockedMemoryUnavailable: fail closed
     }
@@ -312,7 +312,7 @@ type MockSession struct {
     logoutErr error
 }
 
-func (m *MockSession) Login(ctx context.Context, pin *enclave.MemoryEnclave) error {
+func (m *MockSession) Login(ctx context.Context, pin enclave.ByteAccess) error {
     // Borrowed: read it with pin.WithBytes if needed, never destroy it.
     return m.loginErr
 }
@@ -410,7 +410,7 @@ service, _ := api.NewService(api.Config{
 err := service.Login(ctx, api.LoginRequest{
     Backend:  api.BackendPKCS11,
     Username: "token-user", // required by Login, ignored by PKCS#11
-    Password: pin,          // *enclave.MemoryEnclave holding the token PIN
+    Password: pin,          // enclave.ByteAccess holding the token PIN
 })
 ```
 
@@ -474,7 +474,7 @@ err := auth.Authenticate(ctx, pin)
 
 1. **PIN strength** - Enforce minimum length and complexity
 2. **PIN storage** - Never store PINs in plaintext; hold them in an enclave
-   (`enclave.NewMemoryEnclave` over the bytes you read wipes the source)
+   (`enclave.NewMemory` over the bytes you read wipes the source)
 3. **PIN transmission** - Use secure channels
 4. **Failed attempts** - Monitor and implement rate limiting
 5. **Token lockout** - Most tokens lock after 3-5 failed attempts

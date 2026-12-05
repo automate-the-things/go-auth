@@ -119,7 +119,7 @@ import (
 
 func main() {
     // 1. Create authenticator with configuration. A shared secret or API key
-    //    in the configuration is an *enclave.MemoryEnclave that the
+    //    in the configuration is an enclave.ByteAccess that the
     //    authenticator takes ownership of; Close destroys it.
     auth, err := <module>.NewAuthenticator(config)
     if err != nil {
@@ -133,7 +133,7 @@ func main() {
 
     // 3. Bring the credential into locked memory. The caller owns it and
     //    destroys it; Authenticate only borrows it.
-    password, err := enclave.NewMemoryEnclave([]byte("..."))
+    password, err := enclave.NewMemory([]byte("..."))
     if err != nil {
         log.Fatal(err)
     }
@@ -154,10 +154,10 @@ func main() {
 
 ### Security
 - **Never hardcode credentials** in production code
-- Every credential is a go-enclave `*enclave.MemoryEnclave` (see
+- Every credential is a go-enclave `enclave.ByteAccess` (see
   [docs/credentials.md](../docs/credentials.md)); read secrets into a
-  `[]byte` and use `enclave.NewMemoryEnclave`, which wipes it. The examples
-  use `NewMemoryEnclave([]byte("..."))` on literals only for brevity
+  `[]byte` and use `enclave.NewMemory`, which wipes it. The examples
+  use `NewMemory([]byte("..."))` on literals only for brevity
 - Enable TLS/encryption for network authentication (LDAP, RADIUS)
 - Validate certificates in production (disable `InsecureSkipVerify`)
 
