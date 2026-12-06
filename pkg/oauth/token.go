@@ -45,8 +45,8 @@ type Token struct {
 }
 
 // AccessToken lends the access token. The enclave belongs to the Token: do not
-// destroy it, and do not use it after Token.Destroy. A nil *Token lends nil,
-// which every enclave method treats as destroyed.
+// destroy it, and do not use it after Token.Destroy. A nil *Token lends a nil
+// enclave.ByteAccess; check it for nil before calling a method on it.
 func (t *Token) AccessToken() enclave.ByteAccess {
 	if t == nil {
 		return nil
@@ -56,7 +56,8 @@ func (t *Token) AccessToken() enclave.ByteAccess {
 
 // RefreshToken lends the refresh token, or nil when the provider issued none.
 // It can be passed straight to Authenticator.RefreshToken, which borrows it.
-// The enclave belongs to the Token, as with AccessToken.
+// The enclave belongs to the Token, as with AccessToken. A nil result is a nil
+// enclave.ByteAccess; check it for nil before calling a method on it.
 func (t *Token) RefreshToken() enclave.ByteAccess {
 	if t == nil {
 		return nil
@@ -65,7 +66,8 @@ func (t *Token) RefreshToken() enclave.ByteAccess {
 }
 
 // IDToken lends the OpenID Connect ID token, or nil when the provider issued
-// none. The enclave belongs to the Token, as with AccessToken.
+// none. The enclave belongs to the Token, as with AccessToken. A nil result is
+// a nil enclave.ByteAccess; check it for nil before calling a method on it.
 func (t *Token) IDToken() enclave.ByteAccess {
 	if t == nil {
 		return nil

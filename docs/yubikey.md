@@ -543,7 +543,12 @@ type User struct {
 
 // HasYubiKey checks the OTP's public ID — its first 12 modhex characters,
 // which identify the device and are not secret — read inside the borrow.
+// An absent OTP is a nil enclave.ByteAccess, and a method call on it panics,
+// so check for nil first.
 func (u *User) HasYubiKey(otp enclave.ByteAccess) bool {
+    if otp == nil {
+        return false
+    }
     var publicID string
     if err := otp.WithBytes(func(b []byte) error {
         if len(b) > 12 {

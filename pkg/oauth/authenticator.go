@@ -345,6 +345,11 @@ func (a *Authenticator) GetUserInfo(ctx context.Context, accessToken enclave.Byt
 // GetIdentityClaims retrieves complete identity information by merging ID token and UserInfo.
 // This is a convenience method that validates the ID token and optionally fetches UserInfo.
 // The token is borrowed, not destroyed.
+//
+// With OIDC.RequireIDToken off, a token without an ID token is accepted: the
+// subject then comes from UserInfo, and Issuer, IssuedAt and ExpiresAt stay
+// zero. If UserInfo is disabled or its fetch fails as well, the returned
+// claims carry no subject; a caller that needs an identity must check it.
 func (a *Authenticator) GetIdentityClaims(ctx context.Context, token *Token, nonce string) (*IdentityClaims, error) {
 	if !a.isOIDCEnabled() {
 		return nil, ErrOIDCNotEnabled
@@ -374,9 +379,10 @@ func (a *Authenticator) GetIdentityClaims(ctx context.Context, token *Token, non
 		var err error
 		userInfo, err = a.GetUserInfo(ctx, token.AccessToken())
 		if err != nil {
-			// A UserInfo fetch failure must not fail authentication: the ID
-			// token already carries the authenticated identity. Continue
-			// without the supplementary claims.
+			// A UserInfo fetch failure must not fail authentication: an ID
+			// token, when present, already carries the authenticated
+			// identity. Continue without the supplementary claims (without
+			// an ID token, the result then has no subject).
 			userInfo = nil
 		}
 	}

@@ -316,6 +316,10 @@ func (s *RealTPMSession) Unseal(ctx context.Context, handle tpm2auth.Handle, pas
     // Move the response straight into locked memory: NewMemory wipes
     // go-tpm's response buffer, so the plaintext never stays on the heap.
     //   return enclave.NewMemory(rsp.OutData.Buffer)
+    //
+    // With nothing to return, return a plain nil (an untyped nil), never a
+    // nil pointer of a concrete enclave type: the authenticator checks the
+    // result for nil, and a method call on a typed nil panics.
 }
 
 func (s *RealTPMSession) Close(ctx context.Context) error {
