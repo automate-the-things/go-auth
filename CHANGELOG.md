@@ -6,6 +6,8 @@ the release versioning of the company conventions (`release-versioning.md`).
 
 ## [Unreleased]
 
+## [0.5.3-alpha] - 2026-12-06
+
 ### Changed
 
 - **v0.5.3-alpha: breaking.** go-enclave v0.12.0-alpha and Go 1.27.4
