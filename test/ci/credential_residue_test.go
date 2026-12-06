@@ -106,6 +106,7 @@ type T struct{ e interface{} }
 func (t *T) Use(e enclaveLike) {
 	_ = e.WithBytes(func([]byte) error { return nil })
 	_ = credential.WithTransientString(e, nil)
+	_ = credential.WithBytes(e, func([]byte) error { return nil })
 	_, _ = provider.Open(ctx, cfg) // not a site: takes arguments
 	_, _ = e.EqualTo(nil)          // not a site: does not expose plaintext
 }
@@ -126,7 +127,7 @@ func Free(e enclaveLike) {
 		t.Fatalf("scan fixture: %v", err)
 	}
 	want := map[string]int{
-		filepath.ToSlash(filepath.Join(filepath.Base(dir), "fixture.go")) + ":T.Use": 2,
+		filepath.ToSlash(filepath.Join(filepath.Base(dir), "fixture.go")) + ":T.Use": 3,
 		filepath.ToSlash(filepath.Join(filepath.Base(dir), "fixture.go")) + ":Free":  1,
 	}
 	if diff := diffSiteCounts(want, got); diff != "" {
