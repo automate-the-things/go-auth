@@ -48,7 +48,7 @@ var ErrVerifierConsumed = errors.New("oauth: pkce code verifier already consumed
 // every method is safe to call on a nil *Verifier.
 type Verifier struct {
 	mu     sync.Mutex
-	sealed *enclave.MemoryEnclave
+	sealed enclave.ByteAccess
 }
 
 // NewVerifier wraps a code verifier the caller already holds in an enclave and
@@ -65,8 +65,8 @@ type Verifier struct {
 //
 // Prefer BuildAuthURLPKCE, which generates the verifier straight into protected
 // memory and never has any other form of it at all.
-func NewVerifier(codeVerifier *enclave.MemoryEnclave) (*Verifier, error) {
-	if err := codeVerifier.WithBytes(validatePKCEVerifier); err != nil {
+func NewVerifier(codeVerifier enclave.ByteAccess) (*Verifier, error) {
+	if err := credential.WithBytes(codeVerifier, validatePKCEVerifier); err != nil {
 		return nil, errors.Join(ErrInvalidConfiguration, credential.DestroyAll(err, codeVerifier))
 	}
 
@@ -76,7 +76,7 @@ func NewVerifier(codeVerifier *enclave.MemoryEnclave) (*Verifier, error) {
 // consume takes the sealed verifier out of v and hands ownership to the caller,
 // which must destroy it. It is the single-use gate: exactly one caller can win,
 // whatever the concurrency, and every later call reports ErrVerifierConsumed.
-func (v *Verifier) consume() (*enclave.MemoryEnclave, error) {
+func (v *Verifier) consume() (enclave.ByteAccess, error) {
 	if v == nil {
 		return nil, ErrVerifierConsumed
 	}
@@ -108,7 +108,7 @@ func (v *Verifier) open(fn func(codeVerifier []byte) error) error {
 	if v.sealed == nil {
 		return ErrVerifierConsumed
 	}
-	return v.sealed.WithBytes(fn)
+	return credential.WithBytes(v.sealed, fn)
 }
 
 // Size reports the length of the verifier in characters, and 0 once it has been
@@ -121,6 +121,9 @@ func (v *Verifier) Size() int {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	if v.sealed == nil {
+		return 0
+	}
 	return v.sealed.Size()
 }
 
@@ -134,7 +137,7 @@ func (v *Verifier) Destroy() error {
 	if err != nil {
 		return nil
 	}
-	return sealed.Destroy()
+	return credential.Destroy(sealed)
 }
 
 // String renders a redaction rather than a value, so a stray %v, %s or log field
@@ -226,7 +229,7 @@ func (a *Authenticator) ExchangeAuthorizationCodePKCE(ctx context.Context, code 
 		return nil, fmt.Errorf("%w: %w", ErrTokenExchangeFailed, err)
 	}
 	defer func() {
-		derr := sealed.Destroy()
+		derr := credential.Destroy(sealed)
 		if derr == nil {
 			return
 		}
@@ -274,28 +277,34 @@ func newVerifier() (*Verifier, string, error) {
 // straight into the locked pages of the verifier's own enclave, which is then
 // frozen, so neither the raw bytes nor their encoded form is ever written to
 // ordinary heap.
-func newPKCEVerifier() (*enclave.MemoryEnclave, string, error) {
-	raw, err := enclave.NewMemoryEnclaveSized(pkceVerifierBytes)
+func newPKCEVerifier() (enclave.ByteAccess, string, error) {
+	raw, err := enclave.NewMemorySized(pkceVerifierBytes)
 	if err != nil {
 		return nil, "", errors.Join(ErrInvalidConfiguration, err)
 	}
 
-	verifier, err := enclave.NewMemoryEnclaveSized(pkceVerifierLen)
+	verifier, err := enclave.NewMemorySized(pkceVerifierLen)
 	if err != nil {
 		return nil, "", errors.Join(ErrInvalidConfiguration, credential.DestroyAll(err, raw))
 	}
 
 	err = raw.WithBytes(func(r []byte) error {
-		if _, err := rand.Read(r); err != nil {
-			return err
-		}
-		return verifier.WithBytes(func(v []byte) error {
-			base64.RawURLEncoding.Encode(v, r)
-			return nil
-		})
+		_, err := rand.Read(r)
+		return err
 	})
 	if err == nil {
-		err = verifier.Freeze()
+		err = credential.Freeze(raw)
+	}
+	if err == nil {
+		err = raw.WithBytes(func(r []byte) error {
+			return credential.WithBytes(verifier, func(v []byte) error {
+				base64.RawURLEncoding.Encode(v, r)
+				return nil
+			})
+		})
+	}
+	if err == nil {
+		err = credential.Freeze(verifier)
 	}
 	if err != nil {
 		return nil, "", errors.Join(ErrInvalidConfiguration, credential.DestroyAll(err, raw, verifier))
@@ -321,9 +330,9 @@ func newPKCEVerifier() (*enclave.MemoryEnclave, string, error) {
 // The digest is taken over the locked pages of the enclave; only the challenge
 // leaves as a string, and a challenge is a public value that travels in the
 // authorization URL by design.
-func pkceChallenge(verifier *enclave.MemoryEnclave) (string, error) {
+func pkceChallenge(verifier enclave.ByteAccess) (string, error) {
 	var challenge string
-	err := verifier.WithBytes(func(v []byte) error {
+	err := credential.WithBytes(verifier, func(v []byte) error {
 		if err := validatePKCEVerifier(v); err != nil {
 			return err
 		}

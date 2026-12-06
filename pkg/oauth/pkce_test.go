@@ -247,7 +247,7 @@ func TestNewVerifierRejectsBadVerifiers(t *testing.T) {
 		}
 		// NewVerifier owns what it is given on every path, so a rejected
 		// verifier is destroyed rather than left with the caller.
-		if sealed.IsAlive() {
+		if sealed != nil && sealed.IsAlive() {
 			t.Errorf("NewVerifier(%d chars) rejected the verifier but left it alive", len(value))
 		}
 	}
@@ -302,9 +302,9 @@ func unvalidatedVerifier(value string) func(t *testing.T) *Verifier {
 	return func(t *testing.T) *Verifier {
 		t.Helper()
 
-		sealed, err := enclave.NewMemoryEnclave([]byte(value))
+		sealed, err := enclave.NewMemory([]byte(value))
 		if err != nil {
-			t.Fatalf("NewMemoryEnclave: %v", err)
+			t.Fatalf("NewMemory: %v", err)
 		}
 		return &Verifier{sealed: sealed}
 	}

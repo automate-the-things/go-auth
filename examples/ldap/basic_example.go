@@ -58,9 +58,9 @@ func basicExample() {
 	// Example credentials
 	username := "john.doe"
 	// The password travels in go-enclave locked memory. In production it
-	// comes from enclave.NewMemoryEnclave over a []byte the reader fills,
+	// comes from enclave.NewMemory over a []byte the reader fills,
 	// which wipes that slice; a string literal is only for the example.
-	password, err := enclave.NewMemoryEnclave([]byte("secret123"))
+	password, err := enclave.NewMemory([]byte("secret123"))
 	if err != nil {
 		log.Fatalf("Failed to seal the password: %v", err)
 	}
@@ -102,9 +102,9 @@ func startTLSExample() {
 
 	username := "jane.smith"
 	// The password travels in go-enclave locked memory. In production it
-	// comes from enclave.NewMemoryEnclave over a []byte the reader fills,
+	// comes from enclave.NewMemory over a []byte the reader fills,
 	// which wipes that slice; a string literal is only for the example.
-	password, err := enclave.NewMemoryEnclave([]byte("secret456"))
+	password, err := enclave.NewMemory([]byte("secret456"))
 	if err != nil {
 		log.Fatalf("Failed to seal the password: %v", err)
 	}

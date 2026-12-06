@@ -117,7 +117,7 @@ type stubYubiValidator struct {
 	err         error
 }
 
-func (v *stubYubiValidator) Validate(ctx context.Context, clientID string, apiKey, otp *enclave.MemoryEnclave) error {
+func (v *stubYubiValidator) Validate(ctx context.Context, clientID string, apiKey, otp enclave.ByteAccess) error {
 	v.calls++
 	if v.err != nil {
 		return v.err
@@ -134,11 +134,11 @@ func (v *stubYubiValidator) Validate(ctx context.Context, clientID string, apiKe
 
 // sealed returns s in an enclave; the cleanup is a no-op once Login or an
 // authenticator has destroyed it.
-func sealed(t *testing.T, s string) *enclave.MemoryEnclave {
+func sealed(t *testing.T, s string) enclave.ByteAccess {
 	t.Helper()
-	e, err := enclave.NewMemoryEnclave([]byte(s))
+	e, err := enclave.NewMemory([]byte(s))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := e.Destroy(); err != nil {

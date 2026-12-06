@@ -42,10 +42,10 @@ func (m *mockTPMProvider) Open(ctx context.Context, cfg Config) (TPMSession, err
 }
 
 // unsealed returns every enclave the provider's sessions handed back.
-func (m *mockTPMProvider) unsealed() []*enclave.MemoryEnclave {
+func (m *mockTPMProvider) unsealed() []enclave.ByteAccess {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []*enclave.MemoryEnclave
+	var out []enclave.ByteAccess
 	for _, s := range m.sessions {
 		out = append(out, s.returned...)
 	}
@@ -63,10 +63,10 @@ type mockTPMSession struct {
 	lastPassword string
 	// returned holds every enclave Unseal handed to the authenticator, so a
 	// test can prove the authenticator destroyed them.
-	returned []*enclave.MemoryEnclave
+	returned []enclave.ByteAccess
 }
 
-func (m *mockTPMSession) Unseal(ctx context.Context, handle Handle, password *enclave.MemoryEnclave) (*enclave.MemoryEnclave, error) {
+func (m *mockTPMSession) Unseal(ctx context.Context, handle Handle, password enclave.ByteAccess) (enclave.ByteAccess, error) {
 	m.unsealCount.Add(1)
 	var value string
 	err := password.WithBytes(func(b []byte) error {
@@ -84,7 +84,7 @@ func (m *mockTPMSession) Unseal(ctx context.Context, handle Handle, password *en
 	if len(data) == 0 {
 		data = []byte("unsealed-secret")
 	}
-	out, err := enclave.NewMemoryEnclaveCopy(data)
+	out, err := enclave.NewMemoryCopy(data)
 	if err != nil {
 		return nil, err
 	}
@@ -689,10 +689,10 @@ func TestAuthenticateRejectsDestroyedPassword(t *testing.T) {
 
 // leakySession returns unsealed material AND an error, which a careless
 // implementation might do; the authenticator must still destroy it.
-type leakySession struct{ returned *enclave.MemoryEnclave }
+type leakySession struct{ returned enclave.ByteAccess }
 
-func (l *leakySession) Unseal(context.Context, Handle, *enclave.MemoryEnclave) (*enclave.MemoryEnclave, error) {
-	e, err := enclave.NewMemoryEnclave([]byte("unsealed"))
+func (l *leakySession) Unseal(context.Context, Handle, enclave.ByteAccess) (enclave.ByteAccess, error) {
+	e, err := enclave.NewMemory([]byte("unsealed"))
 	if err != nil {
 		return nil, err
 	}

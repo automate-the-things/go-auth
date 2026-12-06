@@ -11,15 +11,15 @@ import (
 var errMissing = errors.New("test: credential required")
 
 func TestRequire(t *testing.T) {
-	live, err := enclave.NewMemoryEnclave([]byte("pw"))
+	live, err := enclave.NewMemory([]byte("pw"))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	defer live.Destroy()
 
-	dead, err := enclave.NewMemoryEnclave([]byte("pw"))
+	dead, err := enclave.NewMemory([]byte("pw"))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	dead.Destroy()
 
@@ -39,13 +39,13 @@ func TestRequire(t *testing.T) {
 // already-destroyed ones, and hands the caller's error back unchanged when no
 // Destroy fails, so == and errors.Is on a sentinel keep working.
 func TestDestroyAll(t *testing.T) {
-	first, err := enclave.NewMemoryEnclave([]byte("pw"))
+	first, err := enclave.NewMemory([]byte("pw"))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
-	second, err := enclave.NewMemoryEnclave([]byte("pw"))
+	second, err := enclave.NewMemory([]byte("pw"))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	if err := second.Destroy(); err != nil {
 		t.Fatalf("Destroy: %v", err)
@@ -69,9 +69,9 @@ func TestDestroyAll(t *testing.T) {
 // dependency forces is zeroed when the borrow ends: a reference retained past
 // fn reads zeros, not the credential.
 func TestWithTransientStringWipesTheCopy(t *testing.T) {
-	e, err := enclave.NewMemoryEnclave([]byte("hunter2"))
+	e, err := enclave.NewMemory([]byte("hunter2"))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	defer e.Destroy()
 
@@ -95,9 +95,9 @@ func TestWithTransientStringWipesTheCopy(t *testing.T) {
 }
 
 func TestWithTransientStringPropagatesErrors(t *testing.T) {
-	e, err := enclave.NewMemoryEnclave([]byte("pw"))
+	e, err := enclave.NewMemory([]byte("pw"))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	defer e.Destroy()
 

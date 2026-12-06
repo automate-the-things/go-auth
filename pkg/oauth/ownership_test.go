@@ -250,6 +250,113 @@ func TestParseTokenResponse(t *testing.T) {
 	}
 }
 
+// A response without id_token leaves IDToken() a nil enclave.ByteAccess.
+// GetIdentityClaims must answer ErrOIDCMissingIDToken when the ID token is
+// required and fall through to UserInfo when it is not, and never call a
+// method on the nil interface.
+func TestGetIdentityClaimsWithoutIDToken(t *testing.T) {
+	t.Run("required", func(t *testing.T) {
+		token, err := parseTokenResponse([]byte(`{"access_token":"at"}`))
+		if err != nil {
+			t.Fatalf("parseTokenResponse() failed: %v", err)
+		}
+		defer token.Destroy()
+		if token.IDToken() != nil {
+			t.Fatal("IDToken() is not nil for a response without id_token")
+		}
+
+		cfg := &Config{
+			Provider: &mockUserInfoProvider{},
+			OIDC:     &OIDCConfig{Enabled: true, RequireIDToken: true},
+		}
+		auth := &Authenticator{config: cfg, oidcValidator: newOIDCValidator(cfg, nil, nil)}
+
+		claims, err := auth.GetIdentityClaims(context.Background(), token, "")
+		if !errors.Is(err, ErrOIDCMissingIDToken) || claims != nil {
+			t.Errorf("GetIdentityClaims() = %v, %v; want nil, ErrOIDCMissingIDToken", claims, err)
+		}
+	})
+
+	t.Run("not required", func(t *testing.T) {
+		calls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if r.Header.Get("Authorization") != "Bearer at" {
+				t.Errorf("UserInfo Authorization = %q, want the access token", r.Header.Get("Authorization"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(&UserInfo{Subject: "user123"}); err != nil {
+				t.Error(err)
+			}
+		}))
+		defer server.Close()
+
+		token, err := parseTokenResponse([]byte(`{"access_token":"at"}`))
+		if err != nil {
+			t.Fatalf("parseTokenResponse() failed: %v", err)
+		}
+		defer token.Destroy()
+
+		cfg := &Config{
+			Provider: &mockUserInfoProvider{userInfoURL: server.URL},
+			OIDC: &OIDCConfig{
+				Enabled:  true,
+				UserInfo: UserInfoConfig{Enabled: true},
+			},
+		}
+		cfg.Validation.Issuer = "https://issuer.example"
+		auth := &Authenticator{
+			config:         cfg,
+			oidcValidator:  newOIDCValidator(cfg, nil, nil),
+			userInfoClient: newUserInfoClient(http.DefaultClient, cfg, nil),
+		}
+
+		claims, err := auth.GetIdentityClaims(context.Background(), token, "")
+		if err != nil {
+			t.Fatalf("GetIdentityClaims() failed: %v", err)
+		}
+		if claims == nil || calls != 1 || claims.Subject != "user123" {
+			t.Errorf("GetIdentityClaims() = %v after %d UserInfo calls; want claims from one UserInfo call", claims, calls)
+		}
+	})
+}
+
+// A response without refresh_token (normal for client credentials) leaves
+// RefreshToken() a nil enclave.ByteAccess. Passing it on must fail with a
+// typed error before any request is sent, not panic.
+func TestTokenWithoutRefreshToken(t *testing.T) {
+	token, err := parseTokenResponse([]byte(`{"access_token":"cc-token","token_type":"Bearer"}`))
+	if err != nil {
+		t.Fatalf("parseTokenResponse() failed: %v", err)
+	}
+	defer token.Destroy()
+
+	rt := token.RefreshToken()
+	if rt != nil {
+		t.Fatal("RefreshToken() is not nil for a response without refresh_token")
+	}
+
+	server, form := newFormRecordingTokenEndpoint(t, `{"access_token":"new-access"}`)
+	auth, err := NewAuthenticator(&Config{
+		Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+		ClientID:     "client",
+		ClientSecret: sealedForTest(t, "client-secret"),
+		Flow:         FlowAuthorizationCode,
+		RedirectURL:  "http://localhost/callback",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator() failed: %v", err)
+	}
+	defer auth.Close()
+
+	if _, err := auth.RefreshToken(context.Background(), rt); !errors.Is(err, ErrTokenExchangeFailed) {
+		t.Errorf("RefreshToken(nil) = %v, want ErrTokenExchangeFailed", err)
+	}
+	if len(*form) != 0 {
+		t.Errorf("RefreshToken(nil) sent a request: %v", *form)
+	}
+}
+
 func TestParseTokenResponseRejects(t *testing.T) {
 	cases := map[string]string{
 		"no access token":         `{"refresh_token":"r"}`,
@@ -330,7 +437,7 @@ func TestValidateTokenRejectsAMissingToken(t *testing.T) {
 	destroyed := sealedForTest(t, "gone")
 	destroyed.Destroy()
 
-	for name, token := range map[string]*enclave.MemoryEnclave{
+	for name, token := range map[string]enclave.ByteAccess{
 		"nil":        nil,
 		"destroyed":  destroyed,
 		"whitespace": sealedForTest(t, " \t\n"),
@@ -347,7 +454,7 @@ func TestAuthenticateRefusesMissingToken(t *testing.T) {
 	auth := &Authenticator{config: &Config{}, cache: &noopCache{}}
 	destroyed := sealedForTest(t, "token")
 	destroyed.Destroy()
-	for name, token := range map[string]*enclave.MemoryEnclave{
+	for name, token := range map[string]enclave.ByteAccess{
 		"nil":       nil,
 		"destroyed": destroyed,
 		"blank":     sealedForTest(t, "   "),

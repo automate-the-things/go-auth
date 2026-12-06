@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-auth/pkg/radius/internal/tlsio"
 	radiuslib "layeh.com/radius"
 	"layeh.com/radius/rfc2865"
@@ -111,7 +112,7 @@ func (a *Authenticator) authenticateEAPTLS(ctx context.Context, username string)
 	// borrow, after which Close may unmap them.
 	//
 	// Residue R2: HMAC-MD5 pads derived from the shared secret live on the heap.
-	return a.secret.WithBytes(func(sharedSecret []byte) error {
+	return credential.WithBytes(a.secret, func(sharedSecret []byte) error {
 		session.secret = sharedSecret
 		defer func() { session.secret = nil }()
 		return session.run(ctx)

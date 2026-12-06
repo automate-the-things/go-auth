@@ -15,14 +15,14 @@ import (
 // sealedForTest seals s for a test and destroys it when the test ends. An
 // empty s yields nil: an enclave cannot be empty, and an empty credential is
 // no credential.
-func sealedForTest(t testing.TB, s string) *enclave.MemoryEnclave {
+func sealedForTest(t testing.TB, s string) enclave.ByteAccess {
 	t.Helper()
 	if s == "" {
 		return nil
 	}
-	e, err := enclave.NewMemoryEnclave([]byte(s))
+	e, err := enclave.NewMemory([]byte(s))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := e.Destroy(); err != nil {
@@ -33,7 +33,7 @@ func sealedForTest(t testing.TB, s string) *enclave.MemoryEnclave {
 }
 
 // openedForTest reads an enclave's material back for an assertion.
-func openedForTest(t *testing.T, e *enclave.MemoryEnclave) string {
+func openedForTest(t *testing.T, e enclave.ByteAccess) string {
 	t.Helper()
 	var s string
 	err := e.WithBytes(func(b []byte) error {
@@ -141,7 +141,7 @@ func TestWithFormBodyRefusesAMissingCredential(t *testing.T) {
 	destroyed := sealedForTest(t, "gone")
 	destroyed.Destroy()
 
-	for name, value := range map[string]*enclave.MemoryEnclave{"nil": nil, "destroyed": destroyed} {
+	for name, value := range map[string]enclave.ByteAccess{"nil": nil, "destroyed": destroyed} {
 		t.Run(name, func(t *testing.T) {
 			called := false
 			err := withFormBody(url.Values{"a": {"b"}}, []sealedFormField{{name: "client_secret", value: value}}, func([]byte) error {
@@ -259,7 +259,7 @@ func TestTokenFingerprint(t *testing.T) {
 func TestSealAndOpenJSONRoundTrip(t *testing.T) {
 	in := &TokenClaims{Subject: "sub", Email: "e@example.com", Custom: map[string]interface{}{"tenant": "t1"}}
 
-	e, err := sealJSON(enclave.NewMemoryEnclave, in)
+	e, err := sealJSON(enclave.NewMemory, in)
 	if err != nil {
 		t.Fatalf("sealJSON() failed: %v", err)
 	}

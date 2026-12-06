@@ -22,11 +22,11 @@ const testSeedBase32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 
 // newSeed returns an enclave holding raw. The fixture string is test data, so
 // copying it in rather than generating it is fine here.
-func newSeed(t *testing.T, raw string) *enclave.MemoryEnclave {
+func newSeed(t *testing.T, raw string) enclave.ByteAccess {
 	t.Helper()
-	seed, err := enclave.NewMemoryEnclaveCopy([]byte(raw))
+	seed, err := enclave.NewMemoryCopy([]byte(raw))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclaveCopy: %v", err)
+		t.Fatalf("NewMemoryCopy: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := seed.Destroy(); err != nil {
@@ -39,7 +39,7 @@ func newSeed(t *testing.T, raw string) *enclave.MemoryEnclave {
 // testSeed returns a fresh enclave over the RFC 4226 reference key. Every call
 // returns a new enclave, because NewAuthenticator takes ownership of the one
 // it is given.
-func testSeed(t *testing.T) *enclave.MemoryEnclave {
+func testSeed(t *testing.T) enclave.ByteAccess {
 	t.Helper()
 	return newSeed(t, rfcKeySHA1)
 }
@@ -78,14 +78,14 @@ func forceFIPSActive(t *testing.T) {
 
 // codeOf seals a submitted code into an enclave the test owns, or returns nil
 // for the empty string, which is the "nothing submitted" case.
-func codeOf(t *testing.T, code string) *enclave.MemoryEnclave {
+func codeOf(t *testing.T, code string) enclave.ByteAccess {
 	t.Helper()
 	if code == "" {
 		return nil
 	}
-	e, err := enclave.NewMemoryEnclave([]byte(code))
+	e, err := enclave.NewMemory([]byte(code))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := e.Destroy(); err != nil {

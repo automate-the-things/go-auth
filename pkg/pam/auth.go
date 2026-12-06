@@ -15,7 +15,7 @@ import (
 // implementation reads it through WithBytes (or, at the PAM conversation,
 // through a copy it wipes), must not retain it, and must not destroy it.
 type Session interface {
-	Authenticate(ctx context.Context, password *enclave.MemoryEnclave) error
+	Authenticate(ctx context.Context, password enclave.ByteAccess) error
 	Close() error
 }
 
@@ -63,7 +63,7 @@ func NewAuthenticator(service string, opener SessionOpener) (*Authenticator, err
 //
 // The password is BORROWED: it is lent to the PAM conversation and never
 // destroyed here; the caller still owns it.
-func (a *Authenticator) Authenticate(ctx context.Context, username string, password *enclave.MemoryEnclave) (err error) {
+func (a *Authenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}

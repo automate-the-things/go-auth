@@ -38,7 +38,7 @@ type lruCache struct {
 
 // newLRUCache creates a new LRU cache with the specified maximum size.
 func newLRUCache(maxSize int) *lruCache {
-	return newLRUCacheWith(maxSize, enclave.NewMemoryEnclave, time.Now)
+	return newLRUCacheWith(maxSize, enclave.NewMemory, time.Now)
 }
 
 // newLRUCacheWith creates an LRU cache that seals entries with alloc and reads

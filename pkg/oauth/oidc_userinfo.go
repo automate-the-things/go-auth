@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
 )
 
@@ -43,7 +44,7 @@ func newUserInfoClient(httpClient *http.Client, config *Config, discoveryClient 
 	return &userInfoClient{
 		httpClient:      httpClient,
 		config:          config,
-		cache:           newSealedLRU(maxSize, enclave.NewMemoryEnclave, time.Now),
+		cache:           newSealedLRU(maxSize, enclave.NewMemory, time.Now),
 		discoveryClient: discoveryClient,
 	}
 }
@@ -51,7 +52,7 @@ func newUserInfoClient(httpClient *http.Client, config *Config, discoveryClient 
 // GetUserInfo fetches user information from the UserInfo endpoint.
 // It uses the access token for authentication and caches the response under
 // the token's fingerprint. The access token is borrowed, not destroyed.
-func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken *enclave.MemoryEnclave, issuer string) (*UserInfo, error) {
+func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken enclave.ByteAccess, issuer string) (*UserInfo, error) {
 	if !c.isUserInfoEnabled() {
 		return nil, ErrOIDCNotEnabled
 	}
@@ -91,7 +92,7 @@ func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken *enclave.M
 }
 
 // fetchUserInfo makes the HTTP request to the UserInfo endpoint.
-func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, accessToken *enclave.MemoryEnclave) (*UserInfo, error) {
+func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, accessToken enclave.ByteAccess) (*UserInfo, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -111,7 +112,7 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 	}
 
 	// Set authorization header
-	if err := accessToken.WithBytes(func(b []byte) error {
+	if err := credential.WithBytes(accessToken, func(b []byte) error {
 		// Residue R5: net/http carries the bearer token only as a header string.
 		req.Header.Set("Authorization", "Bearer "+string(b))
 		return nil

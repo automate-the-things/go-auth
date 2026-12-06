@@ -39,7 +39,7 @@ one of them in a FIPS deployment fails at startup rather than on the first
 login. Startup code tells the two cases apart with `errors.Is`:
 
 ```go
-auth, err := radius.NewAuthenticator(addr, sharedSecret) // sharedSecret: *enclave.MemoryEnclave
+auth, err := radius.NewAuthenticator(addr, sharedSecret) // sharedSecret: enclave.ByteAccess
 if errors.Is(err, radius.ErrFIPSUnsupported) {
     // FIPS is activated; RADIUS cannot be offered in this deployment.
 }
@@ -210,8 +210,8 @@ cannot be fixed or honestly exempted, it gets escalated, not silenced.
 
 ## Credentials in locked memory
 
-Every credential go-auth holds is a go-enclave `*enclave.MemoryEnclave`
-([credentials.md](credentials.md)). A `MemoryEnclave` is **locked-only**:
+Every credential go-auth holds is a go-enclave `enclave.ByteAccess`
+([credentials.md](credentials.md)). A memory enclave is **locked-only**:
 `mlock`, guard pages, a canary and a wipe — no cipher, no hash, no key. The
 protected-memory layer therefore executes no cryptographic primitive at all
 and sits outside the FIPS 140-3 boundary question; what FIPS activation

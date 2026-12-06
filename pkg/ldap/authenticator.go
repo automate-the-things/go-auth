@@ -25,7 +25,7 @@ type Authenticator struct {
 	// memory. The authenticator owns it from the moment WithServiceAccount is
 	// applied, opens it only for the duration of a single service bind, and
 	// destroys it in Close (or in NewAuthenticator, if construction fails).
-	servicePassword *enclave.MemoryEnclave
+	servicePassword enclave.ByteAccess
 	// optionErr collects a failed Destroy of a password an option replaced.
 	// Options cannot return an error, so NewAuthenticator reports it.
 	optionErr   error
@@ -65,7 +65,7 @@ func WithUserDNTemplate(template string) Option {
 // Bind takes it as a string, so it is lent through a heap copy that is wiped
 // when the bind returns; go-ldap's BER packet keeps its own copy, which is
 // residue R1 (docs/security/credential-residues.md).
-func WithServiceAccount(dn string, password *enclave.MemoryEnclave) Option {
+func WithServiceAccount(dn string, password enclave.ByteAccess) Option {
 	return func(a *Authenticator) {
 		if a.servicePassword != password {
 			a.optionErr = credential.DestroyAll(a.optionErr, a.servicePassword)
@@ -182,14 +182,14 @@ func (a *Authenticator) Close() error {
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	a.closed = true
-	return a.servicePassword.Destroy()
+	return credential.Destroy(a.servicePassword)
 }
 
 // Authenticate binds to LDAP using the derived user DN.
 //
 // The password is BORROWED: it is opened for the user bind and never
 // destroyed here; the caller still owns it.
-func (a *Authenticator) Authenticate(ctx context.Context, username string, password *enclave.MemoryEnclave) error {
+func (a *Authenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}

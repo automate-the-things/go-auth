@@ -21,10 +21,10 @@ type TPMSession interface {
 	// The password is BORROWED: read it through WithBytes, do not retain it,
 	// do not destroy it. The unsealed data is returned in an enclave that the
 	// CALLER owns; move the TPM's response into it with
-	// enclave.NewMemoryEnclave, which wipes the response buffer, so the
+	// enclave.NewMemory, which wipes the response buffer, so the
 	// plaintext never stays on the heap. The authenticator destroys whatever
 	// is returned, including an enclave returned alongside an error.
-	Unseal(ctx context.Context, handle Handle, password *enclave.MemoryEnclave) (*enclave.MemoryEnclave, error)
+	Unseal(ctx context.Context, handle Handle, password enclave.ByteAccess) (enclave.ByteAccess, error)
 	// Close terminates the TPM session.
 	Close(ctx context.Context) error
 }
@@ -149,7 +149,7 @@ func NewAuthenticator(cfg Config, provider TPMProvider) (*Authenticator, error) 
 // The password is BORROWED and never destroyed here. The unsealed data is only
 // the proof that unsealing succeeded; it is destroyed before Authenticate
 // returns, on every path.
-func (a *Authenticator) Authenticate(ctx context.Context, password *enclave.MemoryEnclave) (err error) {
+func (a *Authenticator) Authenticate(ctx context.Context, password enclave.ByteAccess) (err error) {
 	if a == nil {
 		return ErrNilAuthenticator
 	}

@@ -34,18 +34,18 @@ var seedEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 //
 // A refusal to lock memory surfaces as enclave.ErrLockedMemoryUnavailable;
 // there is no fallback to ordinary memory.
-func GenerateProtectedSecret() (*enclave.MemoryEnclave, error) {
-	seed, err := enclave.NewMemoryEnclaveSized(seedBytes)
+func GenerateProtectedSecret() (enclave.ByteAccess, error) {
+	seed, err := enclave.NewMemorySized(seedBytes)
 	if err != nil {
 		return nil, err
 	}
-	if err := seed.WithBytes(func(b []byte) error {
+	if err := credential.WithBytes(seed, func(b []byte) error {
 		_, err := rand.Read(b)
 		return err
 	}); err != nil {
 		return nil, credential.DestroyAll(err, seed)
 	}
-	if err := seed.Freeze(); err != nil {
+	if err := credential.Freeze(seed); err != nil {
 		return nil, credential.DestroyAll(err, seed)
 	}
 	return seed, nil
@@ -71,7 +71,7 @@ func GenerateProtectedSecret() (*enclave.MemoryEnclave, error) {
 // provisioning tools emit. An unpadded final group that encodes whole bytes is
 // accepted for the same reason; one too short to encode a whole byte is not,
 // and is the one case Go's unpadded decoder would discard silently.
-func DecodeSeed(encoded string) (*enclave.MemoryEnclave, error) {
+func DecodeSeed(encoded string) (enclave.ByteAccess, error) {
 	trimmed := trimBase32(encoded)
 	if trimmed == "" {
 		return nil, fmt.Errorf("%w: seed must not be empty", ErrInvalidConfig)
@@ -87,11 +87,10 @@ func DecodeSeed(encoded string) (*enclave.MemoryEnclave, error) {
 			"characters that do not encode a whole byte", ErrInvalidConfig, n)
 	}
 
-	scratch, err := enclave.NewMemoryEnclaveSized(len(trimmed))
+	scratch, err := enclave.NewMemorySized(len(trimmed))
 	if err != nil {
 		return nil, err
 	}
-	var seed *enclave.MemoryEnclave
 	err = scratch.WithBytes(func(text []byte) error {
 		// Upper-case in place rather than with strings.ToUpper, which would
 		// allocate a second copy of the encoded seed on the heap.
@@ -112,8 +111,17 @@ func DecodeSeed(encoded string) (*enclave.MemoryEnclave, error) {
 			}
 			text[i] = c
 		}
-
-		decoded, err := enclave.NewMemoryEnclaveSized(seedEncoding.DecodedLen(len(text)))
+		return nil
+	})
+	if err == nil {
+		err = credential.Freeze(scratch)
+	}
+	if err != nil {
+		return nil, credential.DestroyAll(err, scratch)
+	}
+	var seed enclave.ByteAccess
+	err = scratch.WithBytes(func(text []byte) error {
+		decoded, err := enclave.NewMemorySized(seedEncoding.DecodedLen(len(text)))
 		if err != nil {
 			return err
 		}
@@ -132,7 +140,7 @@ func DecodeSeed(encoded string) (*enclave.MemoryEnclave, error) {
 		}); err != nil {
 			return credential.DestroyAll(err, decoded)
 		}
-		if err := decoded.Freeze(); err != nil {
+		if err := credential.Freeze(decoded); err != nil {
 			return credential.DestroyAll(err, decoded)
 		}
 		seed = decoded
@@ -155,19 +163,28 @@ func DecodeSeed(encoded string) (*enclave.MemoryEnclave, error) {
 // form — showing a newly generated seed to the user to enroll, and persisting
 // it — and is the documented residue of both. The encoding itself happens in a
 // locked scratch enclave, so the string is the only unprotected copy.
-func EncodeSecret(seed *enclave.MemoryEnclave) (string, error) {
+func EncodeSecret(seed enclave.ByteAccess) (string, error) {
 	if seed == nil {
 		return "", fmt.Errorf("%w: seed must not be nil", ErrInvalidConfig)
 	}
 
 	var encoded string
-	err := seed.WithBytes(func(key []byte) error {
-		scratch, err := enclave.NewMemoryEnclaveSized(seedEncoding.EncodedLen(len(key)))
+	err := credential.WithBytes(seed, func(key []byte) error {
+		scratch, err := enclave.NewMemorySized(seedEncoding.EncodedLen(len(key)))
 		if err != nil {
 			return err
 		}
 		err = scratch.WithBytes(func(buf []byte) error {
 			seedEncoding.Encode(buf, key)
+			return nil
+		})
+		if err == nil {
+			err = credential.Freeze(scratch)
+		}
+		if err != nil {
+			return credential.DestroyAll(err, scratch)
+		}
+		err = scratch.WithBytes(func(buf []byte) error {
 			// Residue: the caller needs the text to render a QR code or store it.
 			encoded = string(buf)
 			return nil

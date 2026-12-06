@@ -13,7 +13,7 @@ The `otp` package provides TOTP (Time-based One-Time Password) and HOTP (HMAC-ba
 - **Flexible Digit Lengths**: 6, 7, or 8 digit codes
 - **Clock Skew Tolerance**: Configurable time window for TOTP validation
 - **Provisioning URIs**: Generate `otpauth://` URIs (Google Authenticator Key URI Format) for QR codes
-- **Seeds in locked memory**: the shared key lives only in a go-enclave `*enclave.MemoryEnclave`
+- **Seeds in locked memory**: the shared key lives only in a go-enclave `enclave.ByteAccess`
 - **Context Support**: `Authenticate` and `ValidateCounter` check the context on entry
 - **Thread-Safe**: Safe for concurrent use
 - **No OTP dependency**: RFC 4226 / RFC 6238 are implemented in-repo over the standard library
@@ -76,7 +76,7 @@ func main() {
 
     // A submitted code is a credential for its validity window, so it is
     // validated from an enclave. Authenticate borrows it.
-    submitted, err := enclave.NewMemoryEnclave([]byte(code))
+    submitted, err := enclave.NewMemory([]byte(code))
     if err != nil {
         log.Fatal(err)
     }
@@ -116,7 +116,7 @@ currentCounter := uint64(0)
 code, _ := auth.Generate(currentCounter)
 
 // Validate and get new counter; the submitted code is borrowed from an enclave
-submitted, err := enclave.NewMemoryEnclave([]byte(code))
+submitted, err := enclave.NewMemory([]byte(code))
 if err != nil {
     log.Fatal(err)
 }
@@ -131,7 +131,7 @@ currentCounter = newCounter // persist this
 ## Seeds and ownership
 
 The seed — the shared HMAC key, RFC 4226's *K* — exists only inside a
-`*enclave.MemoryEnclave` from [go-enclave](https://github.com/jeremyhahn/go-enclave):
+`enclave.ByteAccess` from [go-enclave](https://github.com/jeremyhahn/go-enclave):
 locked, guard-paged, excluded from core dumps, and wiped on destroy. Codes are
 derived from it inside the enclave's `WithBytes` borrow, for exactly as long as
 one HMAC takes. There is no string form of the seed in the authenticator.
@@ -140,10 +140,10 @@ one HMAC takes. There is no string form of the seed in the authenticator.
 |---|---|
 | Nothing — a new enrollment | `otp.GenerateProtectedSecret()` — 160 random bits written straight into locked pages |
 | A stored base32 seed | `otp.DecodeSeed(stored)` — decoded straight into locked pages |
-| Raw key bytes | `enclave.NewMemoryEnclave(b)` — takes ownership of and wipes `b` |
+| Raw key bytes | `enclave.NewMemory(b)` — takes ownership of and wipes `b` |
 
 **Ownership.** `NewAuthenticator` takes ownership of `Config.Seed` on every
-return path, the same contract `enclave.NewMemoryEnclave` has for its input: on
+return path, the same contract `enclave.NewMemory` has for its input: on
 success `Close` destroys the seed, and on failure `NewAuthenticator` destroys it
 before returning. Do not use or destroy a seed after handing it over. Two
 authenticators over the same key need two enclaves (`DecodeSeed` the stored
@@ -177,7 +177,7 @@ caller's input) in the [credential residue register](security/credential-residue
 ```go
 type Config struct {
     Type        Type                   // TypeTOTP or TypeHOTP (required)
-    Seed        *enclave.MemoryEnclave // Shared key (required); ownership passes to NewAuthenticator
+    Seed        enclave.ByteAccess // Shared key (required); ownership passes to NewAuthenticator
     Issuer      string                 // Issuing organization name
     AccountName string                 // Account identifier
     Digits      uint                   // 6, 7, or 8 (default: 6)
@@ -251,7 +251,7 @@ Destroys the seed. Idempotent. Returns go-enclave's teardown report (`nil`, or
 ### Authenticate
 
 ```go
-func (a *Authenticator) Authenticate(ctx context.Context, code *enclave.MemoryEnclave) error
+func (a *Authenticator) Authenticate(ctx context.Context, code enclave.ByteAccess) error
 ```
 
 The code is **borrowed** from the caller's enclave and compared inside the
@@ -269,7 +269,7 @@ step in the window whether or not one matches.
 ### ValidateCounter (HOTP only)
 
 ```go
-func (a *Authenticator) ValidateCounter(ctx context.Context, code *enclave.MemoryEnclave, counter uint64) (uint64, error)
+func (a *Authenticator) ValidateCounter(ctx context.Context, code enclave.ByteAccess, counter uint64) (uint64, error)
 ```
 
 Validates an HOTP code (borrowed, as in `Authenticate`) at `counter` and
@@ -305,9 +305,9 @@ otpauth://totp/MyApp:user@example.com?algorithm=SHA1&digits=6&issuer=MyApp&perio
 ### GenerateProtectedSecret, DecodeSeed, EncodeSecret
 
 ```go
-func GenerateProtectedSecret() (*enclave.MemoryEnclave, error)
-func DecodeSeed(encoded string) (*enclave.MemoryEnclave, error)
-func EncodeSecret(seed *enclave.MemoryEnclave) (string, error)
+func GenerateProtectedSecret() (enclave.ByteAccess, error)
+func DecodeSeed(encoded string) (enclave.ByteAccess, error)
+func EncodeSecret(seed enclave.ByteAccess) (string, error)
 ```
 
 `DecodeSeed` accepts padded or unpadded, upper- or lower-case base32 and
@@ -418,7 +418,7 @@ err = qrcode.WriteFile(uri, qrcode.Medium, 256, "qr.png")
 func otpAuthHandler(w http.ResponseWriter, r *http.Request) {
     // net/http has already parsed the form into strings (residue R5); bring
     // the code into an enclave at once and drop the string.
-    code, err := enclave.NewMemoryEnclave([]byte(r.FormValue("code")))
+    code, err := enclave.NewMemory([]byte(r.FormValue("code")))
     if err != nil {
         http.Error(w, "Invalid code", http.StatusBadRequest)
         return

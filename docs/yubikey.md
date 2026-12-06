@@ -71,7 +71,7 @@ The module uses an interface-based design for testability:
 
 ## Quick Start
 
-The API key and the OTP are go-enclave `*enclave.MemoryEnclave` values, never
+The API key and the OTP are go-enclave `enclave.ByteAccess` values, never
 strings (see [Credentials](credentials.md)). `Config.APIKey` is **owned** by
 the authenticator once passed to `NewAuthenticator`; the OTP is **borrowed**
 by `Authenticate`. In the snippets after the first, `apiKey` and `otp` are
@@ -94,9 +94,9 @@ import (
 
 func main() {
     // Credentials travel in go-enclave locked memory. Build them with
-    // enclave.NewMemoryEnclave from bytes you read (that wipes them);
-    // NewMemoryEnclave([]byte(s)) is for values that only exist as strings.
-    apiKey, err := enclave.NewMemoryEnclave([]byte("base64-encoded-api-key"))
+    // enclave.NewMemory from bytes you read (that wipes them);
+    // NewMemory([]byte(s)) is for values that only exist as strings.
+    apiKey, err := enclave.NewMemory([]byte("base64-encoded-api-key"))
     if err != nil {
         log.Fatal(err) // enclave.ErrLockedMemoryUnavailable: fail closed
     }
@@ -120,7 +120,7 @@ func main() {
     // types the OTP; it is a credential until it has been accepted, so it
     // travels in an enclave too. Authenticate only borrows it.
     ctx := context.Background()
-    otp, err := enclave.NewMemoryEnclave([]byte("ccccccbcgujhingjrdejhgfnuetrgigvejhhgbkugded"))
+    otp, err := enclave.NewMemory([]byte("ccccccbcgujhingjrdejhgfnuetrgigvejhhgbkugded"))
     if err != nil {
         log.Fatal(err)
     }
@@ -154,7 +154,7 @@ yubikey.SetSystemValidator(validator)
 // Later, create authenticators without explicit validator
 cfg := yubikey.Config{
     ClientID: "12345",
-    APIKey:   apiKey, // *enclave.MemoryEnclave; NewAuthenticator takes ownership
+    APIKey:   apiKey, // enclave.ByteAccess; NewAuthenticator takes ownership
 }
 
 auth, err := yubikey.NewAuthenticator(cfg, nil)
@@ -167,7 +167,7 @@ auth, err := yubikey.NewAuthenticator(cfg, nil)
 ```go
 type Config struct {
     ClientID string                  // Yubico client ID
-    APIKey   *enclave.MemoryEnclave  // Yubico API key (base64-encoded), owned by the authenticator
+    APIKey   enclave.ByteAccess  // Yubico API key (base64-encoded), owned by the authenticator
 }
 ```
 
@@ -190,7 +190,7 @@ type Config struct {
 // Valid configuration
 cfg := yubikey.Config{
     ClientID: "12345",
-    APIKey:   apiKey, // *enclave.MemoryEnclave; NewAuthenticator takes ownership
+    APIKey:   apiKey, // enclave.ByteAccess; NewAuthenticator takes ownership
 }
 
 auth, err := yubikey.NewAuthenticator(cfg, validator)
@@ -288,14 +288,14 @@ err := auth.Authenticate(ctx, replayedOTP)
 
 The Yubico API key signs every request and verifies every response, and the
 OTP is a credential until it is accepted, so both are go-enclave
-`*enclave.MemoryEnclave` values — see [Credentials](credentials.md).
+`enclave.ByteAccess` values — see [Credentials](credentials.md).
 
 ```go
 raw, err := os.ReadFile("/run/secrets/yubico-api-key")
 if err != nil {
     log.Fatal(err)
 }
-apiKey, err := enclave.NewMemoryEnclave(bytes.TrimSpace(raw)) // wipes raw's bytes
+apiKey, err := enclave.NewMemory(bytes.TrimSpace(raw)) // wipes raw's bytes
 if err != nil {
     log.Fatal(err)
 }
@@ -323,7 +323,7 @@ Implement this interface for custom validation:
 
 ```go
 type OTPValidator interface {
-    Validate(ctx context.Context, clientID string, apiKey, otp *enclave.MemoryEnclave) error
+    Validate(ctx context.Context, clientID string, apiKey, otp enclave.ByteAccess) error
 }
 ```
 
@@ -364,7 +364,7 @@ type MockValidator struct {
     err error
 }
 
-func (m *MockValidator) Validate(ctx context.Context, clientID string, apiKey, otp *enclave.MemoryEnclave) error {
+func (m *MockValidator) Validate(ctx context.Context, clientID string, apiKey, otp enclave.ByteAccess) error {
     return m.err
 }
 
@@ -374,7 +374,7 @@ func TestAuthentication(t *testing.T) {
 
     cfg := yubikey.Config{
         ClientID: "test",
-        APIKey:   apiKey, // *enclave.MemoryEnclave; NewAuthenticator takes ownership
+        APIKey:   apiKey, // enclave.ByteAccess; NewAuthenticator takes ownership
     }
 
     auth, err := yubikey.NewAuthenticator(cfg, mockValidator)
@@ -382,7 +382,7 @@ func TestAuthentication(t *testing.T) {
         t.Fatal(err)
     }
 
-    otp, err := enclave.NewMemoryEnclave([]byte("test-otp"))
+    otp, err := enclave.NewMemory([]byte("test-otp"))
     if err != nil {
         t.Fatal(err)
     }
@@ -434,7 +434,7 @@ import (
 validator := yubikey.NewHTTPValidator(nil, "")
 cfg := yubikey.Config{
     ClientID: "12345",
-    APIKey:   apiKey, // *enclave.MemoryEnclave; NewAuthenticator takes ownership
+    APIKey:   apiKey, // enclave.ByteAccess; NewAuthenticator takes ownership
 }
 
 yubikeyAuth, _ := yubikey.NewAuthenticator(cfg, validator)
@@ -452,7 +452,7 @@ err := service.Login(ctx, api.LoginRequest{
     Backend:  api.BackendYubiKey,
     Username: "user",   // required by Login, ignored by YubiKey
     Password: password, // required by Login, ignored by YubiKey
-    OTP:      otp,      // *enclave.MemoryEnclave holding the YubiKey OTP
+    OTP:      otp,      // enclave.ByteAccess holding the YubiKey OTP
 })
 ```
 
@@ -473,12 +473,12 @@ Validation service ensures:
 ### API Key Security
 
 1. **Secure storage** - Never commit API keys to version control
-2. **Read into bytes, never a string** - `enclave.NewMemoryEnclave` wipes
+2. **Read into bytes, never a string** - `enclave.NewMemory` wipes
    the slice it is given
    ```go
    raw, err := os.ReadFile(os.Getenv("YUBIKEY_API_KEY_FILE"))
    // handle err
-   apiKey, err := enclave.NewMemoryEnclave(bytes.TrimSpace(raw))
+   apiKey, err := enclave.NewMemory(bytes.TrimSpace(raw))
    ```
 3. **Secret managers** - Use AWS Secrets Manager, HashiCorp Vault, etc.
 4. **Key rotation** - Regenerate keys periodically
@@ -543,7 +543,7 @@ type User struct {
 
 // HasYubiKey checks the OTP's public ID — its first 12 modhex characters,
 // which identify the device and are not secret — read inside the borrow.
-func (u *User) HasYubiKey(otp *enclave.MemoryEnclave) bool {
+func (u *User) HasYubiKey(otp enclave.ByteAccess) bool {
     var publicID string
     if err := otp.WithBytes(func(b []byte) error {
         if len(b) > 12 {
@@ -588,7 +588,7 @@ func NewSelfHostedValidator(serverURL string) *SelfHostedValidator {
     }
 }
 
-func (v *SelfHostedValidator) Validate(ctx context.Context, clientID string, apiKey, otp *enclave.MemoryEnclave) error {
+func (v *SelfHostedValidator) Validate(ctx context.Context, clientID string, apiKey, otp enclave.ByteAccess) error {
     // Custom validation logic for your server
     // Similar to YubiCloudValidator but with your API format
     return nil
@@ -604,7 +604,7 @@ auth, _ := yubikey.NewAuthenticator(cfg, validator)
 Combine YubiKey with username/password:
 
 ```go
-func authenticateUser(ctx context.Context, username string, password, otp *enclave.MemoryEnclave) error {
+func authenticateUser(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
     // First, validate username/password
     user, err := validatePassword(username, password)
     if err != nil {
@@ -634,9 +634,9 @@ auth, _ := yubikey.NewAuthenticator(cfg, validator)
 
 // Safe to use from multiple goroutines
 var wg sync.WaitGroup
-for _, otp := range otps { // []*enclave.MemoryEnclave, owned by the caller
+for _, otp := range otps { // []enclave.ByteAccess, owned by the caller
     wg.Add(1)
-    go func(o *enclave.MemoryEnclave) {
+    go func(o enclave.ByteAccess) {
         defer wg.Done()
         defer o.Destroy() // borrowed by Authenticate; destroyed by its owner
         err := auth.Authenticate(ctx, o)
@@ -781,7 +781,7 @@ func TestYubiKeyAuthentication(t *testing.T) {
         t.Run(tt.name, func(t *testing.T) {
             mockValidator := &MockValidator{err: tt.mockErr}
             // Each authenticator owns its API key, so each case seals its own.
-            apiKey, err := enclave.NewMemoryEnclave([]byte("test-key"))
+            apiKey, err := enclave.NewMemory([]byte("test-key"))
             if err != nil {
                 t.Fatal(err)
             }
@@ -796,7 +796,7 @@ func TestYubiKeyAuthentication(t *testing.T) {
             }
             defer auth.Close()
 
-            otp, err := enclave.NewMemoryEnclave([]byte(tt.otp))
+            otp, err := enclave.NewMemory([]byte(tt.otp))
             if err != nil {
                 t.Fatal(err)
             }

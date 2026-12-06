@@ -112,10 +112,10 @@ func main() {
     }
 
     // The authorization value travels in go-enclave locked memory. Build it
-    // with enclave.NewMemoryEnclave from the bytes you read (that wipes
-    // them); NewMemoryEnclave([]byte(s)) is for values that only exist as
+    // with enclave.NewMemory from the bytes you read (that wipes
+    // them); NewMemory([]byte(s)) is for values that only exist as
     // strings.
-    password, err := enclave.NewMemoryEnclave([]byte("password123"))
+    password, err := enclave.NewMemory([]byte("password123"))
     if err != nil {
         log.Fatal(err) // enclave.ErrLockedMemoryUnavailable: fail closed
     }
@@ -136,7 +136,7 @@ func main() {
 }
 ```
 
-In the snippets below, `password` is a `*enclave.MemoryEnclave` the caller
+In the snippets below, `password` is a `enclave.ByteAccess` the caller
 owns (see [Credentials](credentials.md)). `Authenticate` borrows it, and
 destroys the unsealed data the session returns before it returns, on every
 path.
@@ -243,11 +243,11 @@ type MockSession struct {
 
 // Unseal borrows password and returns the unsealed data in an enclave the
 // caller (the authenticator) owns and destroys.
-func (m *MockSession) Unseal(ctx context.Context, handle Handle, password *enclave.MemoryEnclave) (*enclave.MemoryEnclave, error) {
+func (m *MockSession) Unseal(ctx context.Context, handle Handle, password enclave.ByteAccess) (enclave.ByteAccess, error) {
     if m.unsealErr != nil {
         return nil, m.unsealErr
     }
-    return enclave.NewMemoryEnclaveCopy(m.unsealData)
+    return enclave.NewMemoryCopy(m.unsealData)
 }
 
 func (m *MockSession) Close(ctx context.Context) error {
@@ -303,7 +303,7 @@ type RealTPMSession struct {
     handle tpm2auth.Handle
 }
 
-func (s *RealTPMSession) Unseal(ctx context.Context, handle tpm2auth.Handle, password *enclave.MemoryEnclave) (*enclave.MemoryEnclave, error) {
+func (s *RealTPMSession) Unseal(ctx context.Context, handle tpm2auth.Handle, password enclave.ByteAccess) (enclave.ByteAccess, error) {
     // Borrow the authorization value only for the command:
     //   password.WithBytes(func(auth []byte) error {
     //       rsp, err = tpm2.Unseal{ItemHandle: tpm2.AuthHandle{..., Auth: tpm2.PasswordAuth(auth)}}.Execute(s.transport)
@@ -313,9 +313,9 @@ func (s *RealTPMSession) Unseal(ctx context.Context, handle tpm2auth.Handle, pas
     // Return tpm2auth.ErrPCRMismatch if PCR policy validation fails
     // Return tpm2auth.ErrInvalidPassword if password is wrong
     //
-    // Move the response straight into locked memory: NewMemoryEnclave wipes
+    // Move the response straight into locked memory: NewMemory wipes
     // go-tpm's response buffer, so the plaintext never stays on the heap.
-    //   return enclave.NewMemoryEnclave(rsp.OutData.Buffer)
+    //   return enclave.NewMemory(rsp.OutData.Buffer)
 }
 
 func (s *RealTPMSession) Close(ctx context.Context) error {
@@ -363,7 +363,7 @@ PCR values change with firmware/software updates:
 
 ### Password/Authorization
 
-- The authorization value is a `*enclave.MemoryEnclave`, borrowed by
+- The authorization value is a `enclave.ByteAccess`, borrowed by
   `Authenticate` and lent to the session's `Unseal`; it is never a string
 - The unsealed data comes back in an enclave and is destroyed before
   `Authenticate` returns, including when the session returns it alongside an

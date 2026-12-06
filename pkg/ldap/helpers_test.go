@@ -8,11 +8,11 @@ import (
 
 // pw seals s into an enclave the test owns; the cleanup is a no-op for an
 // enclave an authenticator has already destroyed.
-func pw(t *testing.T, s string) *enclave.MemoryEnclave {
+func pw(t *testing.T, s string) enclave.ByteAccess {
 	t.Helper()
-	e, err := enclave.NewMemoryEnclave([]byte(s))
+	e, err := enclave.NewMemory([]byte(s))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := e.Destroy(); err != nil {

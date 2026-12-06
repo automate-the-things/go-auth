@@ -83,7 +83,7 @@ func init() {
 //
 // Under FIPS activation it returns ErrFIPSUnsupported before any request is
 // built or sent.
-func (v *HTTPValidator) Validate(ctx context.Context, clientID string, apiKey, otp *enclave.MemoryEnclave) error {
+func (v *HTTPValidator) Validate(ctx context.Context, clientID string, apiKey, otp enclave.ByteAccess) error {
 	if fips140OnlyActive() {
 		return ErrFIPSUnsupported
 	}
@@ -99,7 +99,7 @@ func (v *HTTPValidator) Validate(ctx context.Context, clientID string, apiKey, o
 	})
 }
 
-func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey *enclave.MemoryEnclave, otp, nonce string) error {
+func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey enclave.ByteAccess, otp, nonce string) error {
 	params := url.Values{}
 	params.Set("id", clientID)
 	params.Set("otp", otp)
@@ -161,12 +161,12 @@ func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey *e
 //
 // It is the one path to the HMAC-SHA-1, so it carries the FIPS gate itself and
 // no caller can reach the primitive's panic.
-func computeSignature(values url.Values, apiKey *enclave.MemoryEnclave) (string, error) {
+func computeSignature(values url.Values, apiKey enclave.ByteAccess) (string, error) {
 	if fips140OnlyActive() {
 		return "", ErrFIPSUnsupported
 	}
 	var signature string
-	err := apiKey.WithBytes(func(encoded []byte) error {
+	err := credential.WithBytes(apiKey, func(encoded []byte) error {
 		return withDecodedAPIKey(encoded, func(key []byte) error {
 			signed, err := signValues(values, key)
 			if err != nil {
@@ -199,7 +199,7 @@ func withDecodedAPIKey(encoded []byte, fn func(key []byte) error) (err error) {
 		return fn(encoded)
 	}
 
-	scratch, err := enclave.NewMemoryEnclaveSized(size)
+	scratch, err := enclave.NewMemorySized(size)
 	if err != nil {
 		return err
 	}
@@ -207,11 +207,22 @@ func withDecodedAPIKey(encoded []byte, fn func(key []byte) error) (err error) {
 		err = credential.DestroyAll(err, scratch)
 	}()
 
+	n, raw := 0, false
+	if err := scratch.WithBytes(func(buf []byte) error {
+		var derr error
+		n, derr = base64.StdEncoding.Decode(buf, encoded)
+		raw = derr != nil
+		return nil
+	}); err != nil {
+		return err
+	}
+	if raw {
+		return fn(encoded)
+	}
+	if err := credential.Freeze(scratch); err != nil {
+		return err
+	}
 	return scratch.WithBytes(func(buf []byte) error {
-		n, err := base64.StdEncoding.Decode(buf, encoded)
-		if err != nil {
-			return fn(encoded)
-		}
 		return fn(buf[:n])
 	})
 }

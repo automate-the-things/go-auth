@@ -253,7 +253,7 @@ func targetedBackendExample(ctx context.Context) {
 // mustDecodeSeed decodes a stored base32 OTP seed into locked memory. The
 // literal seeds here are demonstration values; a real application reads them
 // from its credential store. NewAuthenticator takes ownership of the result.
-func mustDecodeSeed(encoded string) *enclave.MemoryEnclave {
+func mustDecodeSeed(encoded string) enclave.ByteAccess {
 	seed, err := otp.DecodeSeed(encoded)
 	if err != nil {
 		log.Fatalf("Failed to decode OTP seed: %v", err)
@@ -265,11 +265,11 @@ func mustDecodeSeed(encoded string) *enclave.MemoryEnclave {
 // Service.Login takes ownership of the request's enclaves and destroys them
 // when the attempt completes, so each request gets fresh ones and nothing
 // here destroys them. A real application builds them with
-// enclave.NewMemoryEnclave over the bytes it read, which wipes that slice; the
+// enclave.NewMemory over the bytes it read, which wipes that slice; the
 // generated codes in this example are strings only because Generate returns
 // one.
-func sealCredential(value string) *enclave.MemoryEnclave {
-	e, err := enclave.NewMemoryEnclave([]byte(value))
+func sealCredential(value string) enclave.ByteAccess {
+	e, err := enclave.NewMemory([]byte(value))
 	if err != nil {
 		log.Fatalf("Failed to seal credential: %v", err)
 	}

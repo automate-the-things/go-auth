@@ -59,7 +59,7 @@ Common PAM service names:
 
 ## Usage
 
-The password is a go-enclave `*enclave.MemoryEnclave`, never a string (see
+The password is a go-enclave `enclave.ByteAccess`, never a string (see
 [Credentials](credentials.md)). `Authenticate` borrows it and never destroys
 it; in the snippets after the first, `password` is such an enclave.
 
@@ -85,9 +85,9 @@ func main() {
     }
 
     // The password travels in go-enclave locked memory. Build it with
-    // enclave.NewMemoryEnclave from the bytes you read (that wipes them);
-    // NewMemoryEnclave([]byte(s)) is for values that only exist as strings.
-    password, err := enclave.NewMemoryEnclave([]byte("password"))
+    // enclave.NewMemory from the bytes you read (that wipes them);
+    // NewMemory([]byte(s)) is for values that only exist as strings.
+    password, err := enclave.NewMemory([]byte("password"))
     if err != nil {
         log.Fatal(err) // enclave.ErrLockedMemoryUnavailable: fail closed
     }
@@ -169,7 +169,7 @@ type MockSession struct {
     closeErr error
 }
 
-func (m *MockSession) Authenticate(ctx context.Context, password *enclave.MemoryEnclave) error {
+func (m *MockSession) Authenticate(ctx context.Context, password enclave.ByteAccess) error {
     // Borrowed: read it with password.WithBytes if needed, never destroy it.
     return m.authErr
 }
@@ -310,7 +310,7 @@ service, _ := api.NewService(api.Config{
 err := service.Login(ctx, api.LoginRequest{
     Backend:  api.BackendPAM,
     Username: "user",
-    Password: password, // *enclave.MemoryEnclave; Login takes ownership
+    Password: password, // enclave.ByteAccess; Login takes ownership
 })
 ```
 
