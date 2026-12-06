@@ -24,6 +24,11 @@ type TPMSession interface {
 	// enclave.NewMemory, which wipes the response buffer, so the
 	// plaintext never stays on the heap. The authenticator destroys whatever
 	// is returned, including an enclave returned alongside an error.
+	//
+	// When there is no enclave to return, return an untyped nil, never a
+	// typed-nil pointer wrapped in the interface: the authenticator tells
+	// "absent" from "present" with a nil check, and a method call on a
+	// typed-nil enclave panics.
 	Unseal(ctx context.Context, handle Handle, password enclave.ByteAccess) (enclave.ByteAccess, error)
 	// Close terminates the TPM session.
 	Close(ctx context.Context) error
@@ -182,7 +187,8 @@ func (a *Authenticator) Authenticate(ctx context.Context, password enclave.ByteA
 	// 1. The password/authorization value is correct
 	// 2. The PCR values match the sealed policy
 	unsealed, err := session.Unseal(ctx, a.cfg.SealedHandle, password)
-	// Destroy is nil-safe, and runs on the error path too: a session that
+	// credential.DestroyAll skips a nil enclave (a method call on one would
+	// panic), and runs on the error path too: a session that
 	// returns material alongside an error must not leave it alive.
 	return credential.DestroyAll(err, unsealed)
 }
