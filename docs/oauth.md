@@ -115,8 +115,12 @@ next, err := auth.RefreshToken(ctx, token.RefreshToken())
 ### Using a Token
 
 A `Token` owns its access, refresh and ID tokens in enclaves and lends them
-through `AccessToken()`, `RefreshToken()` and `IDToken()`. Read one only inside
-`WithBytes`, at your own boundary, and never retain the slice:
+through `AccessToken()`, `RefreshToken()` and `IDToken()`. Every token from a
+flow has an access token; `RefreshToken()` and `IDToken()` return a nil
+`enclave.ByteAccess` when the provider issued none (client credentials
+normally issue no refresh token), and a method call on a nil interface panics,
+so check for nil first. Read one only inside `WithBytes`, at your own
+boundary, and never retain the slice:
 
 ```go
 err := token.AccessToken().WithBytes(func(access []byte) error {
@@ -286,7 +290,7 @@ if err != nil {
 }
 defer token.Destroy()
 
-fmt.Printf("ID token issued: %v\n", token.IDToken().IsAlive())
+fmt.Printf("ID token issued: %v\n", token.IDToken() != nil) // nil when none was issued
 ```
 
 ### Authorization Code Flow with PKCE

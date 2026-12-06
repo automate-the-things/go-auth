@@ -102,8 +102,10 @@ func keycloakExample() {
 	fmt.Printf("Access Token: %d bytes, held in locked memory\n", token.AccessToken().Size())
 	fmt.Printf("Token Type: %s\n", token.TokenType)
 	fmt.Printf("Expires In: %v\n", time.Until(token.Expiry))
-	if token.RefreshToken().IsAlive() {
-		fmt.Printf("Refresh Token: %d bytes, held in locked memory\n", token.RefreshToken().Size())
+	// Client credentials normally issue no refresh token, and an absent one
+	// is a nil enclave.ByteAccess: check for nil before calling a method.
+	if rt := token.RefreshToken(); rt != nil && rt.IsAlive() {
+		fmt.Printf("Refresh Token: %d bytes, held in locked memory\n", rt.Size())
 	}
 
 	// Use the access token to call APIs. The plaintext exists only inside

@@ -204,7 +204,7 @@ func TestOIDC_IDTokenValidation(t *testing.T) {
 
 	// Note: ORY Hydra in client_credentials flow may not return ID token
 	// since there's no end-user involved. This is expected behavior.
-	if !token.IDToken().IsAlive() {
+	if !(token.IDToken() != nil && token.IDToken().IsAlive()) {
 		t.Skip("Skipping ID token validation - client credentials flow doesn't return ID token (expected behavior)")
 		return
 	}
@@ -317,7 +317,7 @@ func TestOIDC_IDTokenParsing(t *testing.T) {
 	}
 	defer token.Destroy()
 
-	if !token.IDToken().IsAlive() {
+	if !(token.IDToken() != nil && token.IDToken().IsAlive()) {
 		t.Skip("Skipping - no ID token returned in client credentials flow (expected)")
 		return
 	}
@@ -584,7 +584,7 @@ func TestOIDC_ClaimsValidation(t *testing.T) {
 	}
 	defer token.Destroy()
 
-	if !token.IDToken().IsAlive() {
+	if !(token.IDToken() != nil && token.IDToken().IsAlive()) {
 		t.Skip("Skipping claims validation - no ID token in client credentials flow")
 		return
 	}
@@ -878,7 +878,7 @@ func TestOIDC_MultipleScopes(t *testing.T) {
 
 			// Check if refresh token is present for offline access
 			if contains(tc.scopes, "offline") {
-				if token.RefreshToken().IsAlive() {
+				if token.RefreshToken() != nil && token.RefreshToken().IsAlive() {
 					t.Logf("Refresh token obtained (scope offline requested)")
 				} else {
 					t.Log("Note: No refresh token (may not be available for client credentials flow)")
@@ -975,7 +975,7 @@ func TestOIDC_IntegrationWithExistingFlow(t *testing.T) {
 	}
 
 	// If ID token is present, validate it too
-	if token.IDToken().IsAlive() {
+	if token.IDToken() != nil && token.IDToken().IsAlive() {
 		idClaims, err := validator.ValidateIDToken(ctx, token.IDToken(), "", token.AccessToken())
 		if err != nil {
 			t.Errorf("Failed to validate ID token: %v", err)

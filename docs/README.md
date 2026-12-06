@@ -113,7 +113,8 @@ go get github.com/jeremyhahn/go-auth
 
 Requirements:
 
-- **Go 1.27.1 or newer** (the module's `go` directive since v0.4.0-alpha).
+- **Go 1.27.4 or newer** (the module's `go` directive since v0.5.3-alpha,
+  required by go-enclave v0.12.0-alpha).
 - **Locked memory.** Every credential — passwords, shared secrets, OTP seeds,
   OAuth secrets and tokens — is held in a go-enclave memory enclave (`enclave.ByteAccess`), which
   `mlock`s its pages and **fails closed** with

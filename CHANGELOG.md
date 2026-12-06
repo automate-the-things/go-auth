@@ -21,6 +21,14 @@ the release versioning of the company conventions (`release-versioning.md`).
   `(*Token).AccessToken`, `RefreshToken`, `IDToken`; `NewVerifier`.
 - CI `GO_VERSION` 1.27.4 for GO-2026-6859 ([#98]).
 
+### Fixed
+
+- `oauth.(*Authenticator).GetIdentityClaims` no longer panics on a token
+  response without `id_token`: it returns `ErrOIDCMissingIDToken` when the ID
+  token is required, and otherwise builds the claims from UserInfo alone
+  (`MergeIdentityClaims` takes the subject from UserInfo when there is no ID
+  token) ([#98]).
+
 [#98]: https://github.com/jeremyhahn/go-auth/issues/98
 
 ## [0.5.1-alpha] - 2026-10-09

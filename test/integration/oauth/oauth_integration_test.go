@@ -239,13 +239,13 @@ func TestOAuthIntegration_PasswordFlow(t *testing.T) {
 	}
 
 	// Password flow with offline scope should return refresh token
-	if !token.RefreshToken().IsAlive() {
+	if !(token.RefreshToken() != nil && token.RefreshToken().IsAlive()) {
 		t.Log("Note: No refresh token returned (may need 'offline' scope)")
 	}
 
 	t.Logf("Successfully authenticated via password flow")
 	t.Logf("Access token length: %d, has refresh token: %v",
-		token.AccessToken().Size(), token.RefreshToken().IsAlive())
+		token.AccessToken().Size(), (token.RefreshToken() != nil && token.RefreshToken().IsAlive()))
 }
 
 // TestOAuthIntegration_TokenIntrospection tests token validation via introspection

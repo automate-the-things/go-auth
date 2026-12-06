@@ -308,6 +308,12 @@ func MergeIdentityClaims(idToken *IDTokenClaims, userInfo *UserInfo) *IdentityCl
 			// Subject mismatch - don't merge
 			return ic
 		}
+		if idToken == nil {
+			// No ID token was issued (RequireIDToken off): UserInfo is the
+			// only identity source, and the ID-token fallbacks below are empty.
+			ic.Subject = userInfo.Subject
+			idToken = &IDTokenClaims{}
+		}
 
 		ic.Name = coalesce(userInfo.Name, idToken.Name)
 		ic.GivenName = coalesce(userInfo.GivenName, idToken.GivenName)

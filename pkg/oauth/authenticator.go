@@ -356,7 +356,9 @@ func (a *Authenticator) GetIdentityClaims(ctx context.Context, token *Token, non
 
 	// Validate ID token
 	var idClaims *IDTokenClaims
-	if token.IDToken().IsAlive() {
+	// An absent ID token is a nil interface: ask credential.Alive, never the
+	// enclave itself, or a response without id_token would panic here.
+	if credential.Alive(token.IDToken()) {
 		var err error
 		idClaims, err = a.ValidateIDToken(ctx, token.IDToken(), nonce, token.AccessToken())
 		if err != nil {
@@ -368,7 +370,7 @@ func (a *Authenticator) GetIdentityClaims(ctx context.Context, token *Token, non
 
 	// Fetch UserInfo if enabled
 	var userInfo *UserInfo
-	if a.config.OIDC.UserInfo.Enabled && token.AccessToken().IsAlive() {
+	if a.config.OIDC.UserInfo.Enabled && credential.Alive(token.AccessToken()) {
 		var err error
 		userInfo, err = a.GetUserInfo(ctx, token.AccessToken())
 		if err != nil {
