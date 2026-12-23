@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-auth
 
-go 1.27.5
+go 1.27.4
 
 require (
 	github.com/MicahParks/keyfunc/v3 v3.8.2
