@@ -33,10 +33,11 @@ Every credential is held in go-enclave locked memory, never as a plaintext strin
 
 ## Next
 
-- **docs-match-main** — every document describes what main does today — [#113](../../issues/113) — open
+Nothing queued.
 
 ## Later
 
+- **docs-match-main** — every document describes what main does today — [#113](../../issues/113) — open
 - **tls-1.3** — TLS 1.3 is the minimum on every connection — [#108](../../issues/108) — open
 - **sbom** — signed SBOM per release and a licence check per pull request — [#107](../../issues/107) — open
 
