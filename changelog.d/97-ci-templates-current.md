@@ -11,6 +11,7 @@
   a merge queue can wait for them. The CodeQL workflow's analysis runs once the
   repository variable `CODEQL_ADVANCED` is `true`; until then it is skipped and
   GitHub's CodeQL default setup does the scanning ([#97]).
+- `scripts/install-shellcheck.sh` installs shellcheck 0.11.0 (was 0.10.0) ([#97]).
 
 [#79]: https://github.com/jeremyhahn/go-auth/issues/79
 [#97]: https://github.com/jeremyhahn/go-auth/issues/97
