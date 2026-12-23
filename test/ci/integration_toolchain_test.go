@@ -84,3 +84,12 @@ func TestIntegrationWorkflow_GoVersionMatchesGoMod(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Each workflow may lead the directive on its own, so the directive check alone
+// lets integration.yml stay behind a security update made to ci.yml.
+func TestIntegrationWorkflow_GoVersionMatchesCI(t *testing.T) {
+	ci, integration := loadCI(t).Env["GO_VERSION"], integrationGoVersion(t)
+	if ci == "" || integration == "" || ci != integration {
+		t.Fatalf("ci.yml GO_VERSION %q and integration.yml GO_VERSION %q must be set and equal", ci, integration)
+	}
+}
