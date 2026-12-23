@@ -2,6 +2,8 @@
 # Every job starts at once (v1.14: no staged `needs`); CI Gate needs them all
 # and fails closed. push runs on main only (v1.15, automatethethings#209).
 name: CI
+# pr-closed.yml finds a closed pull request's runs by the start of this title.
+run-name: "${{ github.event_name == 'pull_request' && format('CI: PR #{0} into {1} at {2}', github.event.pull_request.number, github.event.pull_request.base.ref, github.event.pull_request.head.sha) || format('CI: {0} on {1}', github.event_name, github.ref_name) }}"
 
 # One workflow file, run by both hosts (devops.md §1). Steps that only work on
 # github.com are guarded on github.server_url; everything that gates a merge
@@ -110,6 +112,7 @@ jobs:
       # The code-review template's tests: drafts, only code reviewed, the trusted-PR guard.
       - name: Code review template tests
         run: |
+          python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
           python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
           python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
           python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml

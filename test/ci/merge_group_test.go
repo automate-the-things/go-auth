@@ -15,7 +15,8 @@ import (
 
 // ciTriggers is the part of ci.yml that decides what happens on merge_group.
 type ciTriggers struct {
-	On struct {
+	RunName string `yaml:"run-name"`
+	On      struct {
 		MergeGroup *struct {
 			Types []string `yaml:"types"`
 		} `yaml:"merge_group"`
@@ -54,8 +55,9 @@ func TestWorkflow_ReportsOnMergeGroup(t *testing.T) {
 	if wf.On.MergeGroup == nil || !slices.Equal(wf.On.MergeGroup.Types, []string{"checks_requested"}) {
 		t.Fatalf("ci.yml on.merge_group = %+v, want types [checks_requested]", wf.On.MergeGroup)
 	}
-	if strings.Contains(text, "github.event.pull_request") {
-		t.Error("ci.yml reads github.event.pull_request, which is empty on merge_group")
+	// run-name reads it only on pull_request; TestWorkflow_RunNameMatchesPRClosed.
+	if strings.Contains(strings.Replace(text, wf.RunName, "", 1), "github.event.pull_request") {
+		t.Error("ci.yml reads github.event.pull_request outside run-name; it is empty on merge_group")
 	}
 	// github.ref is unique to a queue entry; github.workflow alone is not.
 	if !strings.Contains(wf.Concurrency.Group, "github.ref }}") {
@@ -78,6 +80,31 @@ func TestWorkflow_ReportsOnMergeGroup(t *testing.T) {
 		if !slices.Contains(gate.Needs, name) {
 			t.Errorf("CI Gate does not need job %s", name)
 		}
+	}
+}
+
+// pr-closed.yml cancels a closed pull request's CI runs by the start of their
+// title, so ci.yml's run-name has to produce exactly that start.
+func TestWorkflow_RunNameMatchesPRClosed(t *testing.T) {
+	wf, _ := loadCITriggers(t)
+	title := regexp.MustCompile(`^\$\{\{ github\.event_name == 'pull_request' && format\('([^']*)', ` +
+		`github\.event\.pull_request\.number, github\.event\.pull_request\.base\.ref, github\.event\.pull_request\.head\.sha\) \|\| `).
+		FindStringSubmatch(wf.RunName)
+	if title == nil {
+		t.Fatalf("ci.yml run-name = %q, want a pull_request title from the PR's number, base and head", wf.RunName)
+	}
+	got := strings.NewReplacer("{0}", "105", "{1}", "main", "{2}", "abc123").Replace(title[1])
+
+	closed, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "pr-closed.yml"))
+	if err != nil {
+		t.Fatalf("read pr-closed.yml: %v", err)
+	}
+	match := regexp.MustCompile(`startswith\("([^"]*)" \+ \(\$pr \| tostring\) \+ "([^"]*)"\)`).FindStringSubmatch(string(closed))
+	if match == nil {
+		t.Fatal("pr-closed.yml no longer selects CI runs by the start of their title")
+	}
+	if want := match[1] + "105" + match[2]; !strings.HasPrefix(got, want) {
+		t.Errorf("ci.yml titles a pull request run %q; pr-closed.yml looks for %q", got, want)
 	}
 }
 
