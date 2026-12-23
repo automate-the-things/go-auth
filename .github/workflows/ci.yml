@@ -11,6 +11,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The merge queue waits for CI Gate on each entry's own merge commit. Its ref
+  # is unique to the entry, so the concurrency group below never cancels another.
+  merge_group:
+    types: [checks_requested]
   # Lets a run be repeated without inventing a commit, which matters when a
   # failure is the runner's rather than the code's.
   workflow_dispatch:
