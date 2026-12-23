@@ -1,117 +1,82 @@
-# TPM 2.0 Authentication Package
+# TPM 2.0 integration tests
 
-This package provides TPM 2.0 based authentication by unsealing data from persistent TPM handles. The unsealing operation automatically validates PCR policy, providing hardware-based platform integrity verification.
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-## Integration Testing
+How to run the `pkg/tpm2` integration tests, and the TPM objects they need. For
+the package itself, read the [user guide](../../docs/tpm2/user.md),
+[architecture](../../docs/tpm2/architecture.md) and
+[engineering](../../docs/tpm2/engineering.md) pages.
 
-The integration tests require specific sealed objects to be present in the TPM at predefined handles. There are two ways to run the tests:
+go-auth ships no TPM provider. The tests, in `test/integration/tpm2`, use their
+own, built on go-tpm. The unit tests (`make tpm2-test`) need no TPM.
 
-### Option 1: Docker-based Testing (Recommended)
+## Run with a software TPM
 
-Uses a software TPM simulator (swtpm) with pre-configured test data:
+This needs only Docker. From the repository root:
 
 ```bash
-cd pkg/tpm2
-make integration-test
+make tpm2-integration-test
 ```
 
-This builds and runs a Docker container with:
-- Software TPM (swtpm)
-- Pre-sealed test objects at handles 0x81000001-0x81000004
-- All required dependencies
+`make -C pkg/tpm2 integration-test` does the same. The image runs swtpm, creates
+the [test objects](#test-objects) when it is built, and exposes the TPM to the
+tests as `/dev/tpmrm0`.
 
-### Option 2: Host TPM Testing
+## Run with a host TPM
 
-To run tests against your host's physical TPM:
+You need `/dev/tpmrm0`, permission to open it, and `tpm2-tools`. Run every
+command from the repository root.
 
-1. **Setup test data** (one time):
+> **Warning:** the setup script removes whatever is stored at persistent handles
+> `0x81000000` to `0x81000004`, then creates the test objects there. Check
+> first with `tpm2_getcap handles-persistent`. The tests also reset the TPM's
+> dictionary-attack lockout counter.
+
+1. Create the test objects. The script asks for confirmation; answer `yes`.
+
    ```bash
-   cd pkg/tpm2
-   sudo ./setup-host-tpm.sh
+   sudo ./pkg/tpm2/setup-host-tpm.sh
    ```
 
-   This creates test sealed objects at handles 0x81000000-0x81000004.
+2. Run the tests:
 
-   **WARNING**: This modifies persistent TPM state. Review the script before running.
-
-2. **Run tests**:
    ```bash
    go test -v -tags integration ./test/integration/tpm2
    ```
 
-3. **Cleanup** (when done testing):
+3. Remove the objects when you are done:
+
    ```bash
-   cd pkg/tpm2
-   sudo ./cleanup-host-tpm.sh
+   sudo ./pkg/tpm2/cleanup-host-tpm.sh
    ```
 
-## Test Handles
+Some tests fail a login on purpose. Afterwards they reset the lockout counter,
+so that later logins are not refused. They run the script named in
+`TPM_LOCKOUT_RESET_SCRIPT` if it is set, as it is in the Docker image, and
+otherwise `tpm2_dictionarylockout -c`.
 
-The integration tests use these predefined handles:
+## Test objects
 
-- `0x81000000`: Primary key (parent for sealed objects)
-- `0x81000001`: Sealed with password "test-password-123"
-- `0x81000002`: Sealed with password "different-password"
-- `0x81000003`: Sealed with PCR[7] policy + password
-- `0x81000004`: Sealed with SHA384 hash algorithm
+Both the image and the setup script create these. The passwords are public test
+values. Use neither the objects nor the passwords for anything else.
 
-## Why Tests Failed Previously
-
-**Root Cause**: Tests were running against the host TPM which had different handles (0x81010001, 0x81010016) instead of the expected test handles (0x81000001-0x81000004).
-
-**Details**:
-1. The Docker setup correctly creates handles 0x81000001-0x81000004 in the simulated TPM
-2. When running tests with `-tags integration` on the host, they attempted to use `/dev/tpmrm0`
-3. The host TPM didn't have the test handles, causing "invalid sealed object handle" errors
-4. The error message was misleading - the TPM opened successfully, but the handles didn't exist
-
-**Solution**:
-- Use Docker for CI/automated testing (isolated, reproducible)
-- Use `setup-host-tpm.sh` for local development testing against real hardware
-- Both approaches now create the same test handles for consistency
+| Handle | Object | Password |
+|---|---|---|
+| `0x81000000` | RSA primary key, parent of the others | none |
+| `0x81000001` | sealed data, SHA-256 | `test-password-123` |
+| `0x81000002` | sealed data, SHA-256 | `different-password` |
+| `0x81000003` | sealed data, SHA-256, created with a policy for PCR 7 | `test-password-123` |
+| `0x81000004` | sealed data, SHA-384 | `test-password-123` |
 
 ## Troubleshooting
 
-### "TPM device not available"
-- Check if `/dev/tpmrm0` or `/dev/tpm0` exists
-- Ensure your user is in the `tss` group: `sudo usermod -a -G tss $USER`
-- Log out and back in for group changes to take effect
+| Message | What to do |
+|---|---|
+| `TPM device not available at /dev/tpmrm0` | The test was skipped. Use Docker, or a host that has this device. The tests do not try `/dev/tpm0`. |
+| `failed to open TPM device` | Check `ls -l /dev/tpmrm0`. Many distributions grant access to the `tss` group; log in again after you join it. |
+| `tpm2: invalid sealed object handle` | List the handles with `tpm2_getcap handles-persistent`. If the test objects are missing, run the setup script. |
+| `swtpm sockets failed to appear after 30 retries` | Check that Docker has enough resources. The limit is `MAX_RETRIES`, set twice in `pkg/tpm2/Dockerfile`: once for the build and once for the test run. |
 
-### "Failed to open TPM device"
-- Verify permissions: `ls -la /dev/tpm*`
-- Try with sudo: `sudo go test -v -tags integration ./test/integration/tpm2`
-
-### "Invalid sealed object handle"
-- Run `tpm2_getcap handles-persistent` to see what handles exist
-- If handles don't match 0x81000001-0x81000004, run `setup-host-tpm.sh`
-- For Docker tests, rebuild the image: `make integration-test`
-
-### Docker tests fail with "swtpm sockets failed to appear"
-- Try increasing timeout in Dockerfile (MAX_RETRIES)
-- Check Docker has sufficient resources allocated
-- Rebuild image: `docker build --no-cache -f Dockerfile ...`
-
-## Security Considerations
-
-**For Development/Testing Only**: The test handles use known passwords and are intended for integration testing only. Never use these handles or passwords in production.
-
-**Production Usage**:
-- Use unique, randomly generated passwords for sealing
-- Implement proper key derivation (PBKDF2, Argon2)
-- Consider using TPM 2.0's HMAC sessions for enhanced auth
-- Seal to specific PCR values that reflect your platform's trusted state
-- Use hardware TPM, not software simulation
-
-## Dependencies
-
-- Go 1.21+
-- github.com/google/go-tpm v0.9+
-- tpm2-tools (for host setup scripts)
-- Docker (for containerized testing)
-- swtpm (included in Docker image)
-
-## References
-
-- [TPM 2.0 Specification](https://trustedcomputinggroup.org/resource/tpm-library-specification/)
-- [go-tpm Documentation](https://pkg.go.dev/github.com/google/go-tpm)
-- [tpm2-tools Documentation](https://github.com/tpm2-software/tpm2-tools)
+Errors from the package itself are explained in the
+[user guide](../../docs/tpm2/user.md#troubleshooting).

@@ -1,312 +1,116 @@
-# OIDC Integration Tests
+# OpenID Connect integration tests
 
-This document describes the comprehensive OIDC (OpenID Connect) integration tests added to the OAuth test suite.
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-## Overview
+The nine tests in `oidc_integration_test.go` check the OpenID Connect support of
+`pkg/oauth` against a real ORY Hydra v2.2.0 server. For the settings under test,
+see [OIDC configuration](../../../docs/oauth/engineering.md#oidc).
 
-The OIDC integration tests in `oidc_integration_test.go` validate the full OIDC functionality of the OAuth package against a real ORY Hydra server. These tests ensure compatibility with the OpenID Connect specification and proper integration with OIDC providers.
+## Run the tests
 
-## Test Coverage
+### Run with Docker
 
-### 1. TestOIDC_Discovery
-Tests the OIDC discovery endpoint (/.well-known/openid-configuration) functionality.
-
-**What it tests:**
-- Fetching the discovery document from the provider
-- Validation of required fields (issuer, endpoints, supported features)
-- Verification of supported scopes (openid, profile, email)
-- Supported response types and grant types
-- Supported signing algorithms for ID tokens
-- PKCE support detection
-- Discovery document caching
-- Manual discovery refresh
-
-**Expected behavior:**
-- Discovery document contains all required OIDC fields
-- Provider supports standard OIDC scopes
-- Document validates according to OIDC spec
-- Caching works correctly to reduce network calls
-
----
-
-### 2. TestOIDC_IDTokenValidation
-Tests ID token validation with JWT parsing and signature verification.
-
-**What it tests:**
-- Obtaining tokens with openid scope
-- ID token presence in token response
-- ID token JWT signature validation
-- Required claims validation (iss, sub, aud, exp, iat)
-- Issuer claim matches configuration
-- Audience contains client_id
-- Expiration and issued_at time validation
-
-**Expected behavior:**
-- Client credentials flow may not return ID tokens (expected)
-- When ID token is present, all claims are valid
-- Signature verification passes
-- Time-based validations respect clock skew
-
-**Note:** ORY Hydra in client credentials flow does not return ID tokens since there's no end-user involved. Tests handle this gracefully by skipping when appropriate.
-
----
-
-### 3. TestOIDC_IDTokenParsing
-Tests parsing of ID token JWT structure and claim extraction.
-
-**What it tests:**
-- JWT structure (header.payload.signature)
-- Header parsing (alg, typ, kid)
-- Algorithm validation (must not be 'none')
-- Payload parsing and claim extraction
-- Presence of standard claims
-
-**Expected behavior:**
-- ID token is a valid 3-part JWT
-- Signing algorithm is secure (not 'none')
-- All standard OIDC claims are present
-- JSON structure is valid
-
----
-
-### 4. TestOIDC_UserInfo
-Tests the OIDC UserInfo endpoint functionality.
-
-**What it tests:**
-- Calling the UserInfo endpoint with access token
-- Subject claim presence (required)
-- Profile claims (name, email, username)
-- UserInfo caching
-- Cache clearing
-
-**Expected behavior:**
-- UserInfo endpoint returns valid user data
-- Subject matches ID token subject
-- Profile claims are included when scopes granted
-- Caching reduces redundant network calls
-
-**Note:** UserInfo may not be available for client credentials flow (no end-user).
-
----
-
-### 5. TestOIDC_UserInfoWithInvalidToken
-Tests error handling for UserInfo endpoint with invalid tokens.
-
-**What it tests:**
-- Invalid token rejection
-- Empty token rejection
-- Proper error messages
-
-**Expected behavior:**
-- Invalid tokens are properly rejected
-- Empty tokens return appropriate errors
-- No server crashes or unexpected behavior
-
----
-
-### 6. TestOIDC_ClaimsValidation
-Comprehensive validation of all standard OIDC claims.
-
-**Tests each claim:**
-1. **Issuer (iss):** Matches configured issuer
-2. **Subject (sub):** Present and non-empty
-3. **Audience (aud):** Contains client_id
-4. **Expiration (exp):** In the future, reasonable duration
-5. **Issued At (iat):** Not in the future, not too old
-6. **Not Before (nbf):** If present, validation logic
-7. **Authorized Party (azp):** Required when multiple audiences
-
-**Expected behavior:**
-- All required claims are present
-- Time-based validations pass with clock skew tolerance
-- Audience and issuer match configuration
-- Claims follow OIDC specification requirements
-
----
-
-### 7. TestOIDC_NonceValidation
-Tests nonce generation, storage, and validation for preventing replay attacks.
-
-**Subtests:**
-
-#### NonceGenerationAndStorage
-- Generate unique nonces
-- Nonces have sufficient length (>= 16 bytes)
-- Multiple nonces are different
-- Nonce storage for validation
-
-#### NonceValidationDisabled
-- Behavior when nonce validation is disabled
-- Configuration flexibility
-
-**Expected behavior:**
-- Nonces are cryptographically random
-- Each nonce is unique
-- Nonce validation can be enabled/disabled
-- Proper nonce lifetime management
-
-**Note:** Nonce validation is primarily for authorization code flow. Client credentials flow doesn't use nonces.
-
----
-
-### 8. TestOIDC_MultipleScopes
-Tests requesting and validating tokens with various OIDC scope combinations.
-
-**Scope combinations tested:**
-1. `openid` - Minimum required scope
-2. `openid profile` - With profile information
-3. `openid email` - With email information
-4. `openid profile email` - All standard scopes
-5. `openid profile offline` - With refresh token (offline_access)
-
-**Expected behavior:**
-- Tokens obtained successfully with all scope combinations
-- Access tokens work regardless of scopes
-- Refresh tokens may be issued with offline scope
-- Scope flexibility maintained
-
----
-
-### 9. TestOIDC_IntegrationWithExistingFlow
-Tests OIDC integration with existing OAuth 2.0 token validation flows.
-
-**What it tests:**
-- Getting tokens with OIDC scopes
-- Validating access tokens with OIDC-aware validator
-- Validating ID tokens when present
-- Hybrid validation (JWT + introspection)
-- Integration between token issuance and validation
-
-**Expected behavior:**
-- OIDC features work seamlessly with existing OAuth flows
-- Both access token and ID token validation work
-- Backward compatibility maintained
-- Hybrid validation strategies work correctly
-
----
-
-## Running the Tests
-
-### Prerequisites
-
-The tests require:
-- Go 1.21+
-- Docker (for running ORY Hydra)
-- ORY Hydra v2.2.0+ running locally
-
-### Run via Docker
+From the repository root:
 
 ```bash
-make -C pkg/oauth integration-test
+make oauth-integration-test
 ```
 
-This will:
-1. Build the integration test container
-2. Start ORY Hydra server
-3. Create test OAuth clients
-4. Run all integration tests
-5. Clean up
+This runs every OAuth integration test, not only these nine. The
+[setup page](../../../pkg/oauth/testdata/README.md) describes the image, the test
+clients and how to run a single test in the container.
 
-### Run Manually
+### Run without Docker
 
-If Hydra is already running:
+You need:
+
+- Go 1.27.4 or later
+- the `hydra` command and `jq`
+- Hydra running with its public endpoint at `http://127.0.0.1:4444`, its admin
+  endpoint at `http://127.0.0.1:4445`, and `http://127.0.0.1:4444/` as its
+  issuer. `pkg/oauth/Dockerfile` shows the settings the image uses
+
+From the repository root:
 
 ```bash
-# Set up test clients
-./pkg/oauth/testdata/setup-hydra.sh
-
-# Source environment variables
+bash pkg/oauth/testdata/setup-hydra.sh
 source /tmp/oauth-test-env.sh
 
-# Run OIDC tests only
-go test -v -tags integration ./test/integration/oauth -run "TestOIDC"
+# Only the OpenID Connect tests
+go test -v -tags integration ./test/integration/oauth -run TestOIDC
 
-# Run all OAuth integration tests
+# Every OAuth integration test
 go test -v -tags integration ./test/integration/oauth
 ```
 
-## Test Design Principles
+## Expect some skips
 
-1. **Real Integration Tests:** Tests run against actual ORY Hydra server, not mocks
-2. **Graceful Handling:** Tests handle expected limitations (e.g., no ID token in client credentials)
-3. **Comprehensive Coverage:** All OIDC features tested end-to-end
-4. **Clear Expectations:** Each test documents what's expected and why
-5. **Isolation:** Tests are independent and can run in any order
-6. **Informative:** Detailed logging helps understand test behavior
+Hydra does not support the password grant, and an authorization code login needs
+a browser. The tests therefore get tokens with the client credentials grant.
+That grant has no end user, so Hydra returns no ID token and may refuse a
+UserInfo request.
 
-## Known Limitations
+These tests skip when that happens, which is the expected result:
 
-1. **Client Credentials Flow:**
-   - Does not return ID tokens (no end-user involved) - this is expected and per spec
-   - UserInfo endpoint may not be available
-   - Nonces not applicable
+- `TestOIDC_IDTokenValidation`
+- `TestOIDC_IDTokenParsing`
+- `TestOIDC_ClaimsValidation`
+- `TestOIDC_UserInfo`
 
-2. **Hydra Specifics:**
-   - Password grant not supported (security best practice)
-   - Authorization code flow requires interactive login (not tested in integration tests)
+The "Checks" below for these four apply when Hydra does return the data. The
+unit tests (`make oauth-test`) cover ID tokens without a server.
 
-3. **Test Scope:**
-   - Tests focus on token issuance and validation
-   - Full authorization code flow with UI interactions not covered
-   - Token refresh with ID tokens not explicitly tested
+## What each test checks
 
-## Future Enhancements
+| Test | Checks |
+|---|---|
+| `TestOIDC_Discovery` | The issuer matches. The authorization, token, JWKS and UserInfo endpoints, response types, subject types and signing algorithms are present. `openid` is listed if the document lists scopes. The document validates, and can be fetched again and refreshed |
+| `TestOIDC_IDTokenValidation` | `ValidateIDToken` accepts the token. `iss` matches, `aud` contains the client ID, `sub` is present, `exp` is in the future, and `iat` is not in the future, with 60 seconds of tolerance |
+| `TestOIDC_IDTokenParsing` | The token has three parts. `alg` is present and is not `none`. `iss`, `sub`, `aud`, `exp` and `iat` are present |
+| `TestOIDC_UserInfo` | A subject is returned, and is the same on a second call and after `ClearUserInfoCache` |
+| `TestOIDC_UserInfoWithInvalidToken` | An invalid token and a nil token both return an error |
+| `TestOIDC_ClaimsValidation` | One subtest per claim: `iss`, `sub`, `aud`, `exp`, `iat`, `nbf` and `azp`. `azp` must equal the client ID when there are several audiences |
+| `TestOIDC_NonceValidation` | Generated nonces have at least 16 characters and differ. With `ValidateNonce` off, `GenerateNonce` returns no error |
+| `TestOIDC_MultipleScopes` | An access token is issued for each scope set below |
+| `TestOIDC_IntegrationWithExistingFlow` | An access token issued for OpenID Connect scopes passes hybrid validation (JWT, then introspection). An ID token, if there is one, passes too |
 
-Potential additions:
-1. Authorization code flow with PKCE simulation
-2. Token refresh with ID token rotation
-3. at_hash validation testing
-4. c_hash validation for hybrid flow
-5. ACR (Authentication Context Class Reference) validation
-6. max_age validation
-7. UserInfo with signed/encrypted responses
-8. Multiple audience scenarios
-9. Sub-domain issuer scenarios
-10. JWKS rotation testing
+`TestOIDC_MultipleScopes` requests these scopes:
+
+- `openid`
+- `openid profile`
+- `openid email`
+- `openid profile email`
+- `openid profile offline`
+
+Some values are only logged, never checked: supported grant types and PKCE
+methods, UserInfo profile claims, refresh tokens, and unusually long or old
+token times.
+
+## Not covered here
+
+- An authorization code login, with or without PKCE
+- Token refresh
+- Checking the nonce of an ID token
+- `at_hash`, `acr` and `max_age`
 
 ## Troubleshooting
 
-### Tests Skip Unexpectedly
+| Symptom | What to do |
+|---|---|
+| Tests skip for a missing ID token or UserInfo | Nothing. See [Expect some skips](#expect-some-skips). |
+| Discovery fails | Check that Hydra is ready: `curl http://127.0.0.1:4444/health/ready`. Its issuer must be `http://127.0.0.1:4444/`, including the final slash. |
+| No test can get a token | Source `/tmp/oauth-test-env.sh`. Run the setup script again if Hydra restarted with in-memory storage. |
+| Token validation fails | Check the system clock, and see the [OAuth troubleshooting table](../../../docs/oauth/user.md#troubleshooting). |
 
-If tests skip with messages about missing ID tokens or UserInfo:
-- This is **expected behavior** for client credentials flow
-- Client credentials is machine-to-machine authentication without end-users
-- OIDC ID tokens represent user identity, not present without users
+## Add a test
 
-### Discovery Failures
-
-If discovery tests fail:
-- Check Hydra is running: `curl http://127.0.0.1:4444/health/ready`
-- Verify issuer configuration matches
-- Check network connectivity
-
-### JWT Validation Failures
-
-If JWT validation fails:
-- Ensure clock skew tolerance is configured (60s default)
-- Check system time synchronization
-- Verify JWKS endpoint is accessible
-
-### Compilation Errors
-
-If tests don't compile:
-- Ensure you're using the correct struct field names
-- `ProviderConfig` uses: `JWKSEndpoint`, `UserInfoEndpoint`, `AuthEndpoint`, `TokenEndpoint`
-- `TokenValidationConfig` uses: `JWKSURL`, `IntrospectionURL`
-
-## Contributing
-
-When adding new OIDC tests:
-1. Follow existing test patterns
-2. Add clear documentation of what's being tested
-3. Handle expected failures gracefully (skip with explanation)
-4. Log relevant information for debugging
-5. Test against real OIDC providers when possible
-6. Update this documentation
+Follow the existing tests. Skip with a reason when Hydra cannot provide what the
+test needs, and add the test to this page.
 
 ## References
 
 - [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html)
 - [OpenID Connect Discovery 1.0](https://openid.net/specs/openid-connect-discovery-1_0.html)
-- [ORY Hydra Documentation](https://www.ory.sh/docs/hydra/)
-- [RFC 6749: The OAuth 2.0 Authorization Framework](https://www.rfc-editor.org/rfc/rfc6749) — `pkg/oauth` implements the token exchange in-repo since [#47](https://github.com/jeremyhahn/go-auth/issues/47) (`golang.org/x/oauth2` was removed so tokens never become Go strings)
+- [ORY Hydra documentation](https://www.ory.sh/docs/hydra/)
+- [RFC 6749: OAuth 2.0](https://www.rfc-editor.org/rfc/rfc6749)
