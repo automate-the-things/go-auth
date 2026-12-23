@@ -263,6 +263,49 @@ func TestGoBuildTags_WithCommandLineGOFLAGS(t *testing.T) {
 	}
 }
 
+// go accepts a whole GOFLAGS entry in quotes, with nothing escaped inside it,
+// and the last -tags entry wins; the merged tags follow the same rules.
+func TestGoBuildTags_WithQuotedGOFLAGS(t *testing.T) {
+	cases := []struct{ name, goflags, want string }{
+		{"single quotes", `'-tags=base extra' -mod=readonly`, "-tags=base,extra,a,b ./..."},
+		{"double quotes", `-mod=readonly "-tags=base extra"`, "-tags=base,extra,a,b ./..."},
+		{"two dashes", `'--tags=base extra'`, "-tags=base,extra,a,b ./..."},
+		{"quoted then unquoted", `'-tags=base extra' -tags=last`, "-tags=last,a,b ./..."},
+		{"unquoted then quoted", `-tags=first "-tags=base extra"`, "-tags=base,extra,a,b ./..."},
+		{"quoted entry is not tags", `-tags=mine '-ldflags=-X -tags=no'`, "-tags=mine,a,b ./..."},
+		{"other quote inside", `"-ldflags=-X 'm.v=1 2'" '-tags=base extra'`, "-tags=base,extra,a,b ./..."},
+		{"no space after a quote", `'-mod=mod'"-tags=base extra"`, "-tags=base,extra,a,b ./..."},
+		{"quote inside an entry", `-ldflags=it's '-tags=base extra'`, "-tags=base,extra,a,b ./..."},
+		{"shell characters", `'-tags=base;id $(id)'`, "-tags='base;id,$(id),a,b' ./..."},
+		{"single quote in a tag", `"-tags=it's;id"`, `-tags='it'\''s;id,a,b' ./...`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			goflags := "GOFLAGS=" + strings.ReplaceAll(c.goflags, "$", "$$") // make expands $
+			if out := dryRun(t, "pkg/ldap", "unit", goflags, "GO_BUILD_TAGS=a b"); !strings.Contains(out, "go test "+c.want) {
+				t.Errorf("GOFLAGS=%s: want %q in\n%s", c.goflags, c.want, out)
+			}
+			if out := dryRun(t, "pkg/ldap", "unit", goflags); !strings.Contains(out, "go test ./...") {
+				t.Errorf("GOFLAGS=%s without GO_BUILD_TAGS changes the command:\n%s", c.goflags, out)
+			}
+		})
+	}
+}
+
+func TestGoBuildTags_UnterminatedQuoteInGOFLAGS(t *testing.T) {
+	for _, goflags := range []string{`'-tags=base extra`, `-mod=mod "-tags=base`, `'-tags=base"`} {
+		cmd := exec.Command("make", "-n", "unit", "GOFLAGS="+goflags, "GO_BUILD_TAGS=a b")
+		cmd.Dir = filepath.Join(repoRoot, "pkg/ldap")
+		cmd.Env = append(os.Environ(), "MAKEFLAGS=")
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "GOFLAGS has an unterminated") {
+			t.Errorf("GOFLAGS=%s: want an unterminated quote error, got %v\n%s", goflags, err, out)
+		}
+		// Without GO_BUILD_TAGS the file does nothing and go reports it.
+		dryRun(t, "pkg/ldap", "unit", "GOFLAGS="+goflags)
+	}
+}
+
 // The module Makefiles are entry points too: `cd pkg/otp && make unit`.
 func TestGoBuildTags_InModuleDirectories(t *testing.T) {
 	linted := false
