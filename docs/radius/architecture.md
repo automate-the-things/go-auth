@@ -1,0 +1,56 @@
+# RADIUS: architecture
+
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+The RADIUS backend is a client that asks a RADIUS server to accept or reject a login, by password (PAP) or by client certificate (EAP-TLS).
+
+Related: [engineering.md](engineering.md), [user.md](user.md), [credentials](../credentials.md), [FIPS](../fips.md).
+
+## Shape
+
+Two choices are independent of each other:
+
+- **Method.** PAP by default; EAP-TLS when configured.
+- **Transport.** UDP by default; RadSec (RADIUS inside TLS, RFC 6614) when configured.
+
+**PAP** is one exchange: an Access-Request with the username and the obfuscated password, answered by Access-Accept or Access-Reject.
+
+**EAP-TLS** is a conversation. The TLS handshake is cut into fragments and carried in a series of Access-Request and Access-Challenge packets:
+
+```
+crypto/tls client <--> in-memory connection <--> EAP fragments <--> RADIUS packets <--> server
+```
+
+The Go TLS stack does the handshake and knows nothing of RADIUS. The server decides the outcome: a finished handshake is not a login until an Access-Accept arrives.
+
+Each packet exchange opens its own connection, so an EAP-TLS login over RadSec makes one TLS connection per round trip.
+
+## Boundaries
+
+| Piece | Holds |
+|---|---|
+| `pkg/radius` | Both methods, the RadSec transport, EAP and Message-Authenticator handling, the FIPS refusal |
+| `pkg/radius/internal/tlsio` | The in-memory connection between `crypto/tls` and EAP |
+| `layeh.com/radius` | Packet encoding, password obfuscation, the UDP client |
+| `pkg/internal/credential` | Checking, lending and destroying credentials |
+| `pkg/api` | Routing a login to this backend by name |
+
+The backend stores nothing.
+
+## Trust boundaries
+
+- **Shared secret.** It is what authenticates the server's replies. Whoever has it and sits on the network path can approve any PAP login over UDP and read any captured PAP password.
+- **Network, UDP.** Usernames travel in clear. PAP passwords are hidden only by an MD5 keystream derived from the shared secret (RFC 2865 §5.2). Use RadSec, or a network you trust.
+- **Network, RadSec.** TLS protects the whole packet. The shared secret is still used inside it, and the packet still depends on MD5, so the whole backend refuses to run when FIPS is enforced. See [FIPS](../fips.md).
+- **EAP-TLS replies.** Every reply must carry a valid Message-Authenticator. One that does not is treated as never received (RFC 3579 §3.2), so a forged reject cannot end a login and a forged challenge cannot steer it.
+- **EAP-TLS identity.** The identity is sent in clear, before the TLS handshake. Only RadSec hides it.
+- **Memory.** The shared secret stays in locked memory and is lent for the length of a login. What the MD5 and HMAC states keep is residue R2 in the [residue register](../security/credential-residues.md).
+
+## What it does not do
+
+- Act as a RADIUS server, or send accounting.
+- CHAP, MS-CHAP, or EAP methods other than TLS.
+- Challenge and response prompts over PAP. An Access-Challenge there is an error.
+- Return reply attributes. The caller learns only whether the login was accepted.
+- Fail over between servers.

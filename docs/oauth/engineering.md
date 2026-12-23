@@ -1,0 +1,250 @@
+# OAuth: engineering
+
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+Import path: `github.com/jeremyhahn/go-auth/pkg/oauth`. Enclave types come from
+`github.com/jeremyhahn/go-enclave`.
+
+## Exported surface
+
+### Authenticator
+
+```go
+func NewAuthenticator(config *Config) (*Authenticator, error)
+
+func (a *Authenticator) ValidateToken(ctx context.Context, token enclave.ByteAccess) (*TokenClaims, error)
+func (a *Authenticator) Authenticate(ctx context.Context, _ string, token enclave.ByteAccess) error
+
+func (a *Authenticator) AuthenticateClientCredentials(ctx context.Context) (*Token, error)
+func (a *Authenticator) AuthenticatePassword(ctx context.Context, username string, password enclave.ByteAccess) (*Token, error)
+func (a *Authenticator) RefreshToken(ctx context.Context, refreshToken enclave.ByteAccess) (*Token, error)
+
+func (a *Authenticator) BuildAuthURL(state string, additionalParams map[string]string) (string, error)
+func (a *Authenticator) BuildAuthURLPKCE(state string, additionalParams map[string]string) (authURL string, verifier *Verifier, err error)
+func (a *Authenticator) ExchangeAuthorizationCode(ctx context.Context, code string) (*Token, error)
+func (a *Authenticator) ExchangeAuthorizationCodePKCE(ctx context.Context, code string, verifier *Verifier) (*Token, error)
+
+func (a *Authenticator) GenerateNonce() (string, error)
+func (a *Authenticator) ValidateIDToken(ctx context.Context, idToken enclave.ByteAccess, nonce string, accessToken enclave.ByteAccess) (*IDTokenClaims, error)
+func (a *Authenticator) GetUserInfo(ctx context.Context, accessToken enclave.ByteAccess) (*UserInfo, error)
+func (a *Authenticator) GetIdentityClaims(ctx context.Context, token *Token, nonce string) (*IdentityClaims, error)
+func (a *Authenticator) GetDiscovery(ctx context.Context) (*OIDCDiscoveryConfig, error)
+func (a *Authenticator) RefreshDiscovery(ctx context.Context) error
+
+func (a *Authenticator) ClearCache()
+func (a *Authenticator) ClearUserInfoCache()
+func (a *Authenticator) Close() error
+```
+
+- `Authenticate` ignores the username and calls `ValidateToken`. It fits the
+  `api.OAuth` adapter.
+- `RefreshToken` works with every flow except token validation.
+- The authorization code methods need `FlowAuthorizationCode`; the others need
+  their own flow. A mismatch is `ErrFlowNotSupported`.
+- `additionalParams` may not contain `client_id`, `redirect_uri`,
+  `response_type`, `state`, `scope`, `code_challenge` or
+  `code_challenge_method` (`ErrInvalidConfiguration`). A nonce goes in here as
+  `nonce`.
+
+### Token and Verifier
+
+| Member | Behaviour |
+|---|---|
+| `Token.TokenType`, `Expiry`, `Scopes` | Plain fields. `TokenType` is `Bearer` if the provider sent none |
+| `Token.AccessToken()`, `RefreshToken()`, `IDToken()` | Lent enclaves; a nil interface when the provider sent none |
+| `Token.Valid()`, `Expired()` | From `Expiry`. A token with no expiry is valid |
+| `Token.ExpiresIn()` | Zero when expired and also when there is no expiry |
+| `Token.Destroy()` | Wipes all three enclaves. Safe on a nil `*Token` |
+| `NewVerifier(enclave)` | Wraps a caller's sealed verifier: 43 to 128 characters from the RFC 7636 set. Takes ownership even on error |
+| `Verifier.Size()`, `Destroy()` | Length; wipe, idempotent and nil-safe |
+
+Printing a `Token` or a `Verifier` shows no credential.
+
+### Claims
+
+| Type | Source |
+|---|---|
+| `TokenClaims` | `ValidateToken`: `Subject`, `Issuer`, `Audience`, `ExpiresAt`, `IssuedAt`, `NotBefore`, `Scopes`, `Email`, `EmailVerified`, `Name`, `Groups`, `Custom`. Methods `Valid()`, `ValidWithClockSkew(skew)` |
+| `IDTokenClaims` | `ValidateIDToken`: the standard OIDC claims |
+| `UserInfo` | `GetUserInfo`: the standard OIDC claims. Non-standard ones are not kept |
+| `IdentityClaims` | `GetIdentityClaims`, or `MergeIdentityClaims(idToken, userInfo)`: UserInfo wins for profile fields and is ignored if its subject differs |
+
+Introspection does not fill `Groups` or `Custom`, and uses the response's
+`username` when it has no `sub`.
+
+### Providers
+
+`Google()`, `Microsoft()`, `GitHub()`, `Okta(domain)`, `Auth0(domain)`,
+`Keycloak(baseURL, realm)` and `CustomProvider(ProviderConfig) (Provider, error)`
+return a `Provider` with `Name`, `AuthURL`, `TokenURL`, `JWKSURL`,
+`IntrospectionURL`, `Issuer` and `UserInfoURL`.
+
+- `ProviderConfig` fields: `ProviderName`, `AuthEndpoint`, `TokenEndpoint`,
+  `JWKSEndpoint`, `IntrospectionEndpoint`, `IssuerURL`, `UserInfoEndpoint`.
+  `ProviderName` and `TokenEndpoint` are always required.
+- `Microsoft()` uses the `common` tenant and has no introspection URL. Its
+  tokens carry the user's own tenant as issuer, so use a custom provider for a
+  single tenant.
+- `GitHub()` has only authorization and token URLs. Its tokens cannot be
+  validated here.
+- `Okta(domain)` uses the organization server, not a custom authorization server.
+
+`HTTPClient` and `TokenCache` are exported interfaces, but `Config` has no field
+to supply an implementation.
+
+## Configuration
+
+| `Config` field | Default | Notes |
+|---|---|---|
+| `Provider`, `Flow`, `ClientID` | required | `ClientID` is required for every flow |
+| `ClientSecret` | nil | `enclave.ByteAccess`; see the flow table |
+| `Scopes`, `RedirectURL` | empty | |
+| `Validation` | see below | |
+| `Cache.Enabled` | false | |
+| `Cache.MaxSize`, `Cache.TTL` | 1000, 5 minutes | Applied when the cache is enabled |
+| `OIDC` | nil (off) | |
+| `Timeout` | 30 seconds | Per request |
+| `TLSConfig` | TLS 1.2 minimum | Cloned. A lower minimum is raised to 1.2 |
+| `InsecureSkipVerify` | false | Disables certificate checks; tests only |
+
+| Flow constant | Requires |
+|---|---|
+| `FlowTokenValidation` | what the validation method needs |
+| `FlowClientCredentials`, `FlowPassword` | `ClientSecret`, provider token URL |
+| `FlowAuthorizationCode` | `RedirectURL`, provider authorization and token URLs. `ClientSecret` is optional, for public clients |
+
+| `Validation` field | Notes |
+|---|---|
+| `Method` | `ValidationJWT`, `ValidationIntrospection` or `ValidationHybrid`. Default hybrid, for the token validation flow only |
+| `JWKSURL` | Required for JWT and hybrid. Not taken from the provider: pass `provider.JWKSURL()` |
+| `IntrospectionURL` | Required for introspection, optional for hybrid. Not taken from the provider |
+| `Issuer`, `Audience` | Checked on JWTs when set, not on introspection results |
+| `ClockSkew` | 60 seconds, for the token validation flow only |
+| `RequiredClaims` | JWT only. Presence, not value |
+
+- Introspection authenticates with `ClientID` and `ClientSecret`. The
+  constructor requires the secret for `ValidationIntrospection`. For hybrid it
+  does not, and without one every fallback fails with
+  `ErrCredentialUnavailable`.
+- `ClockSkew` does not extend the life of a JWT: the parser applies `exp` and
+  `nbf` with no tolerance first. It applies to cached claims and to the ID
+  token's `iat` and maximum age.
+- A JWT with no `exp` is accepted. Add `exp` to `RequiredClaims` to refuse it.
+- `RequiredClaims` cannot check everything. `email_verified` always counts as
+  present; test `TokenClaims.EmailVerified`. `groups`, `scope` and `scp` never
+  count as present; test `Groups` and `Scopes`.
+
+### OIDC
+
+`DefaultOIDCConfig()` turns on `Enabled`, `ValidateNonce`, `ValidateAtHash` and
+`UserInfo.Enabled`. In a hand-built `OIDCConfig` all booleans are false.
+
+| `OIDCConfig` field | Default | Meaning |
+|---|---|---|
+| `DiscoveryURL` | derived from an issuer | Always set it to your provider's discovery document |
+| `SkipDiscovery`, `Discovery` | false, nil | Use a fixed document instead |
+| `DiscoveryCacheTTL` | 24 hours | An expired document is still used if the refetch fails |
+| `ValidateNonce`, `NonceLifetime` | false, 10 minutes | Without `ValidateNonce`, `GenerateNonce` returns an empty string |
+| `RequireIDToken` | false | Makes `GetIdentityClaims` refuse a response with no ID token |
+| `ValidateAtHash` | false | Checked when the claim is present and an access token is passed |
+| `MaxAge` | 0 (off) | Seconds. Checked only when the token has `auth_time` |
+| `RequireACR`, `ACRValues` | false, empty | Authentication context |
+| `UserInfo` | cache 1000 entries, 5 minutes; timeout 10 seconds | |
+
+`ValidateIDToken` uses the token validator, so outside the token validation flow
+`Validation.Method` must be set explicitly to `ValidationJWT` or
+`ValidationHybrid`, with `JWKSURL`. With no method set there is no validator and
+the call panics. `Validation.Issuer`, `Audience` and `RequiredClaims` apply to ID
+tokens too.
+
+## Invariants
+
+- `NewAuthenticator` owns `Config.ClientSecret` on every return path; on error
+  it has already destroyed it. It keeps the caller's `*Config` and fills in
+  defaults, so do not reuse or change that value.
+- Tokens and passwords passed as arguments are borrowed. The caller destroys them.
+- The caller owns every returned `Token`.
+- `ExchangeAuthorizationCodePKCE` consumes the verifier first, even if the call
+  then fails.
+- An `Authenticator` is safe for concurrent use until `Close`. Call `Close` once,
+  after other calls have finished. With OIDC enabled a second `Close` panics.
+- `Close` destroys the client secret and both caches. A request in flight cannot
+  add an entry afterwards.
+- With `ValidateNonce`, a nonce is accepted once, only by the process that
+  generated it, and a token that carries a nonce is refused if the caller passes
+  none. A caller that passes no nonce for a token without one gets no nonce check.
+- `GetIdentityClaims` ignores a UserInfo failure. Without `RequireIDToken` and
+  without an ID token, the result can have an empty `Subject`. Callers must
+  check it.
+
+## Caches
+
+Both caches are bounded and evict the least recently used entry. Expired entries
+are removed before a new one is allocated. If the system refuses locked memory,
+the cache evicts one more entry, retries once and then fails the call. Eviction,
+expiry, overwrite, clearing and `Close` all destroy the entry's enclave. With the
+claims cache on, `ValidateToken` after `Close` returns `ErrCacheClosed`.
+
+## HTTP behaviour
+
+One pooled client serves all calls except the JWKS fetch: 100 idle connections,
+10 per host, proxy settings from the environment. Network errors, 5xx and 429
+are tried up to three times, with waits of 100 ms and 200 ms that do not stop
+early on cancellation. The request body is not rewound between attempts, so do
+not rely on this for token and introspection requests. If every attempt gets
+5xx or 429, the error is `http.ErrHandlerTimeout` and the status is lost.
+
+The JWKS client is separate and does not use `Timeout`, `TLSConfig` or
+`InsecureSkipVerify`. A private certificate authority for the JWKS host must be
+in the system trust store.
+
+`http://` URLs are not refused.
+
+## Errors
+
+Match with `errors.Is`. All are in `pkg/oauth/errors.go`.
+
+| Error | Meaning |
+|---|---|
+| `ErrMissingToken` | No token, an empty one or a destroyed one |
+| `ErrInvalidToken` | Bad signature, algorithm, issuer or audience, or inactive at the provider |
+| `ErrExpiredToken` | Expired JWT. In hybrid mode with an introspection URL, the introspection error is returned instead |
+| `ErrInvalidClaims` | A required claim is missing |
+| `ErrIntrospectionFailed`, `ErrJWKSFetchFailed` | Provider endpoint or key set problem |
+| `ErrInvalidConfiguration`, `ErrFlowNotSupported` | Bad `Config` or arguments; wrong flow |
+| `ErrTokenExchangeFailed`, `ErrMalformedTokenResponse` | Token endpoint refusal, or a response that cannot be read |
+| `ErrVerifierConsumed` | The PKCE verifier was already used. Also matches `ErrTokenExchangeFailed` |
+| `ErrCredentialUnavailable`, `ErrCredentialChanged` | A credential was missing or destroyed, or changed while a request was built |
+| `ErrCacheClosed`, `ErrRequestBodyReleased` | Use after close or release |
+| `ErrProviderNotSupported` | Declared, but never returned |
+| `ErrOIDCNotEnabled` | OIDC, or its UserInfo part, is off |
+| `ErrOIDCDiscoveryFailed`, `ErrOIDCInvalidDiscovery` | Discovery document unreachable or incomplete |
+| `ErrOIDCMissingIDToken`, `ErrOIDCInvalidIDToken` | No ID token, or it failed validation. An expired one is `ErrOIDCInvalidIDToken`, not `ErrExpiredToken` |
+| `ErrOIDCInvalidNonce`, `ErrOIDCNonceNotFound`, `ErrOIDCNonceExpired` | Nonce mismatch; unknown or used; too old |
+| `ErrOIDCInvalidAtHash`, `ErrOIDCUnsupportedAtHashAlgorithm` | The access token does not belong to the ID token, or this cannot be checked |
+| `ErrOIDCAuthTimeTooOld`, `ErrOIDCInvalidACR` | `MaxAge` or ACR requirement not met |
+| `ErrOIDCUserInfoFailed`, `ErrOIDCInvalidUserInfo` | UserInfo request failed, or the response has no subject |
+
+`enclave.ErrLockedMemoryUnavailable` stays matchable through the wrapping. There
+is no fallback to ordinary memory. Some errors include response text from the
+provider, so treat them as log data, not as messages for end users.
+
+## Tests
+
+| Command | Runs |
+|---|---|
+| `make oauth-test` | unit tests, including the mock-server tests in `pkg/oauth/integration_test.go` |
+| `make oauth-integration-test` | `test/integration/oauth` against ORY Hydra; needs Docker |
+| `make -C pkg/oauth coverage` | unit tests with a coverage report |
+
+- Algorithms: `TestIDTokenParseRefusesSymmetricAndUnsignedAlgorithms`,
+  `TestAtHashIsCheckedWithTheTokensAlgorithm`.
+- PKCE: `TestExchangeAuthorizationCodePKCEIsSingleUseUnderConcurrency`,
+  `TestVerifierHasNoPlaintextExport`, `TestBuildAuthURLRejectsReservedParams`.
+- Ownership: `TestNewAuthenticatorOwnsTheClientSecret`,
+  `TestNewAuthenticatorDestroysTheClientSecretOnError`,
+  `TestValidateTokenBorrowsTheToken`.
+- Caches: `TestLRUCacheRefusesInsertsAfterClose`,
+  `TestLRUCacheFailsClosedWhenTheRetryIsRefused`,
+  `TestUserInfoInFlightDuringCloseCannotOutliveIt`.
