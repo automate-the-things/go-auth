@@ -21,27 +21,9 @@ all: test
 # detector requires cgo, so that job installs libpam0g-dev and drops the flag.
 export CGO_ENABLED = 0
 
-# GO_BUILD_TAGS adds build tags, separated by spaces or commas, to every target
-# here that builds, tests, vets, lints or scans Go: `make test GO_BUILD_TAGS='a b'`.
-# Tags a target already uses stay. Unset, every command is what it was without
-# this variable. The docker integration images are the exception: their go test
-# command is baked into each pkg/*/Dockerfile and does not see it.
-GO_BUILD_TAGS ?=
-go_tags_empty :=
-go_tags_space := $(go_tags_empty) $(go_tags_empty)
-go_tags_comma := ,
-GO_TAG_LIST := $(subst $(go_tags_space),$(go_tags_comma),$(strip $(subst $(go_tags_comma),$(go_tags_space),$(GO_BUILD_TAGS))))
-# Each flag carries its own leading space, so an empty list adds nothing.
-GO_TAGS_FLAG := $(if $(GO_TAG_LIST), -tags=$(GO_TAG_LIST))
-LINT_TAGS_FLAG := $(if $(GO_TAG_LIST), --build-tags=$(GO_TAG_LIST))
-
-# The module Makefiles get the tags through GOFLAGS, after any flags already
-# set. An explicit -tags replaces the one in GOFLAGS, so the two that pass
-# -tags=integration (pkg/otp, pkg/yubikey) add GO_BUILD_TAGS to it themselves.
-ifneq ($(GO_TAG_LIST),)
-GO_MODULE_GOFLAGS := $(strip $(shell $(GO) env GOFLAGS)$(GO_TAGS_FLAG))
-$(MODULES:%=%-test) $(MODULES:%=%-integration-test): export GOFLAGS := $(GO_MODULE_GOFLAGS)
-endif
+# GO_BUILD_TAGS: GO_TAGS_FLAG and LINT_TAGS_FLAG below. The module Makefiles
+# include the same file, so make passing GO_BUILD_TAGS down is all they need.
+include mk/go-tags.mk
 
 .PHONY: fmt
 fmt:

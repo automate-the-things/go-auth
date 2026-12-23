@@ -134,7 +134,7 @@ func dryRun(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("make", append([]string{"-n", "--no-print-directory"}, args...)...)
 	cmd.Dir = filepath.Join(repoRoot, dir)
-	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "GO_BUILD_TAGS=")
+	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "GOFLAGS=", "GO_BUILD_TAGS=")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n %v: %v\n%s", args, err, out)
@@ -171,29 +171,98 @@ func TestGoBuildTags_ReachCommands(t *testing.T) {
 	}
 }
 
-// The module Makefiles run go themselves; the tags reach them through GOFLAGS,
-// which keeps the flags the caller already set.
+// The module Makefiles run go themselves and add the tags to each command, so
+// GOFLAGS reaches go untouched, from the environment or the make command line.
 func TestGoBuildTags_ReachModuleTests(t *testing.T) {
 	fakeGo := filepath.Join(t.TempDir(), "go")
-	script := "#!/bin/sh\nif [ \"$1\" = env ]; then echo \"$GOFLAGS\"; else echo \"GOFLAGS=[$GOFLAGS] $*\"; fi\n"
+	script := "#!/bin/sh\necho \"GOFLAGS=[$GOFLAGS] $*\"\n"
 	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, module := range []string{"pam", "radius", "tacacs", "ldap", "pkcs11", "yubikey", "oauth", "otp", "tpm2"} {
-		for tags, want := range map[string]string{
-			"":    "GOFLAGS=[-mod=mod] test ",
-			"a b": "GOFLAGS=[-mod=mod -tags=a,b] test ",
-		} {
-			cmd := exec.Command("make", "-s", "--no-print-directory", module+"-test", "GO="+fakeGo)
-			cmd.Dir = repoRoot
-			cmd.Env = append(os.Environ(), "MAKEFLAGS=", "GOFLAGS=-mod=mod", "GO_BUILD_TAGS="+tags)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("make %s-test: %v\n%s", module, err, out)
-			}
-			if !strings.Contains(string(out), want) {
-				t.Errorf("%s-test with GO_BUILD_TAGS=%q: want %q in\n%s", module, tags, want, out)
+	for _, module := range moduleNames(t) {
+		for _, onCommandLine := range []bool{false, true} {
+			for tags, want := range map[string]string{"": "", "a b": "-tags=a,b "} {
+				cmd := exec.Command("make", "-s", "--no-print-directory", module+"-test", "GO="+fakeGo)
+				cmd.Dir = repoRoot
+				cmd.Env = append(os.Environ(), "MAKEFLAGS=", "GOFLAGS=", "GO_BUILD_TAGS=")
+				inputs := []string{"GOFLAGS=-mod=mod", "GO_BUILD_TAGS=" + tags}
+				if onCommandLine {
+					cmd.Args = append(cmd.Args, inputs...)
+				} else {
+					cmd.Env = append(cmd.Env, inputs...)
+				}
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("make %s-test: %v\n%s", module, err, out)
+				}
+				got := string(out)
+				if !strings.Contains(got, "GOFLAGS=[-mod=mod] test ") || !strings.Contains(got, want+"./...") ||
+					(tags == "" && strings.Contains(got, "-tags")) {
+					t.Errorf("%s-test, GO_BUILD_TAGS=%q, command line %v: want GOFLAGS=[-mod=mod] and %q in\n%s",
+						module, tags, onCommandLine, want+"./...", got)
+				}
 			}
 		}
+	}
+}
+
+// moduleNames lists every pkg/<module> that has its own Makefile.
+func moduleNames(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(repoRoot, "pkg", "*", "Makefile"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no module Makefiles found: %v", err)
+	}
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		names = append(names, filepath.Base(filepath.Dir(f)))
+	}
+	return names
+}
+
+// A command-line GOFLAGS outranks anything the root Makefile exports, so the
+// tags have to be on the module's own go command.
+func TestGoBuildTags_WithCommandLineGOFLAGS(t *testing.T) {
+	for _, module := range moduleNames(t) {
+		for goflags, want := range map[string]string{
+			"-mod=mod":            "-tags=a,b ./...",
+			"-mod=mod -tags=mine": "-tags=mine,a,b ./...", // go would let -tags=a,b replace it
+		} {
+			out := dryRun(t, "", module+"-test", "GOFLAGS="+goflags, "GO_BUILD_TAGS=a b")
+			if !strings.Contains(out, want) {
+				t.Errorf("%s-test GOFLAGS=%q: want %q in\n%s", module, goflags, want, out)
+			}
+		}
+	}
+}
+
+// The module Makefiles are entry points too: `cd pkg/otp && make unit`.
+func TestGoBuildTags_InModuleDirectories(t *testing.T) {
+	linted := false
+	for _, module := range moduleNames(t) {
+		dir := filepath.Join("pkg", module)
+		text, err := os.ReadFile(filepath.Join(repoRoot, dir, "Makefile"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wants := map[string]string{
+			"unit":     "-tags=a,b ./...",
+			"coverage": "-coverprofile=coverage.out -tags=a,b ./...",
+		}
+		if strings.Contains(string(text), "\nlint:") {
+			linted = true
+			wants["lint"] = "golangci-lint run --build-tags=a,b ./..."
+		}
+		for target, want := range wants {
+			if out := dryRun(t, dir, target); strings.Contains(out, "tags") {
+				t.Errorf("make -C %s %s without GO_BUILD_TAGS passes tags:\n%s", dir, target, out)
+			}
+			if out := dryRun(t, dir, target, "GO_BUILD_TAGS=a b"); !strings.Contains(out, want) {
+				t.Errorf("make -C %s %s: want %q in\n%s", dir, target, want, out)
+			}
+		}
+	}
+	if !linted {
+		t.Error("no module Makefile has a lint target; pkg/otp had one")
 	}
 }

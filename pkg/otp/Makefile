@@ -2,6 +2,7 @@ GO ?= go
 
 MODULE_ROOT := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 REPO_ROOT := $(abspath $(MODULE_ROOT)/../..)
+include $(REPO_ROOT)/mk/go-tags.mk
 
 .PHONY: test
 test: unit
@@ -13,13 +14,7 @@ test: unit
 .PHONY: unit
 unit:
 	@echo "==> Running OTP unit tests..."
-	CGO_ENABLED=0 $(GO) test -v -timeout=300s ./...
-
-# integration plus the caller's GO_BUILD_TAGS (space or comma separated).
-comma := ,
-empty :=
-space := $(empty) $(empty)
-INTEGRATION_TAGS := $(subst $(space),$(comma),$(strip integration $(subst $(comma),$(space),$(GO_BUILD_TAGS))))
+	CGO_ENABLED=0 $(GO) test -v -timeout=300s$(GO_TAGS_FLAG) ./...
 
 .PHONY: integration-test
 integration-test:
@@ -33,7 +28,7 @@ all-tests: unit integration-test
 .PHONY: coverage
 coverage:
 	@echo "==> Generating coverage report..."
-	$(GO) test -coverprofile=coverage.out ./...
+	$(GO) test -coverprofile=coverage.out$(GO_TAGS_FLAG) ./...
 	$(GO) tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report generated: coverage.html"
 
@@ -46,4 +41,4 @@ clean:
 
 .PHONY: lint
 lint:
-	golangci-lint run ./...
+	golangci-lint run$(LINT_TAGS_FLAG) ./...

@@ -1,7 +1,8 @@
 ### Added
 
 - `GO_BUILD_TAGS` (space or comma separated) adds build tags to every Makefile
-  target that builds, tests, vets, lints or scans Go; the docker integration
+  target that builds, tests, vets, lints or scans Go, from the root or inside a
+  `pkg/` module, and works together with `GOFLAGS`; the docker integration
   images keep their own tags ([#79]).
 
 ### Changed
