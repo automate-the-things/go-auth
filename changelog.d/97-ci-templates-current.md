@@ -8,7 +8,9 @@
 
 - The review, automerge, CodeQL, failure-issue and pr-closed workflows are the
   handbook's current templates, and CI and CI Gate report on `merge_group`, so
-  a merge queue can wait for them ([#97]).
+  a merge queue can wait for them. The CodeQL workflow's analysis runs once the
+  repository variable `CODEQL_ADVANCED` is `true`; until then it is skipped and
+  GitHub's CodeQL default setup does the scanning ([#97]).
 
 [#79]: https://github.com/jeremyhahn/go-auth/issues/79
 [#97]: https://github.com/jeremyhahn/go-auth/issues/97
