@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
-the release versioning of the company conventions (`release-versioning.md`).
+[Semantic Versioning](https://semver.org/) with `-alpha` pre-releases.
 
 ## [Unreleased]
 
@@ -69,10 +69,10 @@ the release versioning of the company conventions (`release-versioning.md`).
 
 ### Changed
 
-- CI tool pins move to the upstream latest, in step with the ci-runner image:
+- CI tool pins move to the upstream latest, in step with the CI image:
   golangci-lint `v2.13.2` → `v2.14.0` (govulncheck `v1.8.0`, gosec `v2.29.0`
   and Go `1.27.1` are the baked versions) ([#60]).
-- go-enclave `v0.6.1-alpha` → `v0.8.0-alpha` ([#62], owner ruling 2026-10-07).
+- go-enclave `v0.6.1-alpha` → `v0.8.0-alpha` ([#62]).
   Every caller of a removed or changed go-enclave API is migrated:
   `NewMemoryEnclaveFromString(s)` → `NewMemoryEnclave([]byte(s))`,
   `OpenString()` → a copy taken inside `WithBytes`, `DestroyErr()` → `Destroy()`,
@@ -95,8 +95,8 @@ the release versioning of the company conventions (`release-versioning.md`).
 ### Changed
 
 - **BREAKING — the `fips140only` build tag no longer exists for RADIUS,
-  TACACS+, the YubiCloud validator or `pkg/api` ([#20]).** FIPS boundary
-  ruling 1 mandates one FIPS-capable artifact: build with `GOFIPS140=latest`
+  TACACS+, the YubiCloud validator or `pkg/api` ([#20]).** There is
+  one FIPS-capable artifact: build with `GOFIPS140=latest`
   and activate FIPS at deployment with `GODEBUG=fips140=only`. `pkg/radius`,
   `pkg/tacacs`, the YubiCloud `HTTPValidator` and the RADIUS/TACACS+ assertions
   in `pkg/api` are now in every build. Anyone building with
@@ -127,8 +127,7 @@ the release versioning of the company conventions (`release-versioning.md`).
   tests the whole module under `GOFIPS140=latest` and `GODEBUG=fips140=only`,
   so it proves every backend either works or refuses with its typed error.
 - **BREAKING:** `pkg/otp`: the OTP seed lives only in a go-enclave
-  `*enclave.MemoryEnclave`, as `Config.Seed` ([#46], owner ruling go-auth#3,
-  2026-10-01). The plaintext `Config.Secret string` path is removed outright, as
+  `*enclave.MemoryEnclave`, as `Config.Seed` ([#46], [#3](https://github.com/jeremyhahn/go-auth/issues/3)). The plaintext `Config.Secret string` path is removed outright, as
   is `Config.SecretKey *secret.Secret`; `pkg/otp` no longer imports
   `pkg/secret`.
 - **BREAKING:** `pkg/otp`: `NewAuthenticator` takes ownership of `Config.Seed`
@@ -157,7 +156,7 @@ the release versioning of the company conventions (`release-versioning.md`).
   including the `otpauth://` Key URI, are implemented in-repo and checked
   against the RFC 4226 Appendix D and RFC 6238 Appendix B vectors.
 
-Migration (go-quicbaas and other `pkg/otp` consumers):
+Migration for `pkg/otp` consumers:
 
 | Before | After |
 |---|---|
@@ -220,7 +219,7 @@ Migration (go-quicbaas and other `pkg/otp` consumers):
   adapter, keeps its signature and seals the token on arrival.
 
 Migration for a consumer of the client-credentials / authorization-code /
-refresh surface (go-recountly `pkg/qbo/oauth.go`):
+refresh surface:
 
 | Before | After |
 |---|---|
@@ -235,8 +234,7 @@ refresh surface (go-recountly `pkg/qbo/oauth.go`):
 | `oauth.FlowAuthorizationCode`, `oauth.FlowClientCredentials` | unchanged |
 - **BREAKING:** one credential type across the library: every password, PIN,
   one-time password, shared secret, service-account password and API key is a
-  go-enclave `*enclave.MemoryEnclave` ([#48], owner ruling on go-auth#3,
-  2026-10-01). Every plaintext-`string` credential path is removed, with no
+  go-enclave `*enclave.MemoryEnclave` ([#48], [#3](https://github.com/jeremyhahn/go-auth/issues/3)). Every plaintext-`string` credential path is removed, with no
   deprecated shims. Usernames, DNs and client IDs stay `string`.
 - **BREAKING:** the common authenticator interface is
   `Authenticate(ctx, username string, password *enclave.MemoryEnclave) error`
@@ -274,7 +272,7 @@ refresh surface (go-recountly `pkg/qbo/oauth.go`):
   enclave, which `tpm2.Authenticator.Authenticate` destroys before returning,
   on every path ([#48]).
 - **BREAKING:** `pkg/secret` is deleted, with `docs/secret.md`. go-enclave is
-  the portfolio's single implementation ([#48]); see `docs/credentials.md`.
+  the single implementation ([#48]); see `docs/credentials.md`.
 - `pkg/tacacs` now has a release point for its shared secret. tacplus v0.0.3
   reads `ConnConfig.Secret` only on the goroutine that calls `SendAuthenStart`
   / `Continue`, so the authenticator lends it the locked pages for one
@@ -410,10 +408,9 @@ Migration:
 
 ### Changed
 
-- The module's `go` directive is raised from `1.26.7` to `1.27.0`, the
-  portfolio toolchain (owner ruling 2026-09-01); consumers now need Go 1.27.
+- The module's `go` directive is raised from `1.26.7` to `1.27.0`; consumers now need Go 1.27.
   CI lints with golangci-lint `v2.13.2`, moved in the same change because
-  `v2.12.2` cannot lint Go 1.27, and on Gitea it uses the ci-runner image's
+  `v2.12.2` cannot lint Go 1.27, and on a self-hosted runner it uses the CI image's
   baked golangci-lint, gosec and govulncheck instead of installing over them,
   failing if a tool is absent or golangci-lint is not the pinned version
   ([#26]). The checks are `make verify-lint-tool` and
@@ -423,7 +420,7 @@ Migration:
 - `pkg/secret`: the protected-memory backing moved from
   [memguard](https://github.com/awnumar/memguard) to
   [go-enclave](https://github.com/jeremyhahn/go-enclave) `v0.3.0-alpha`
-  (`MemoryEnclave`), the portfolio's locked-memory primitive. A `Secret` now
+  (`MemoryEnclave`). A `Secret` now
   holds one locked, guard-paged region for its whole lifetime and lends it under
   a lock, instead of decrypting into a fresh `mlock`ed buffer on every `Open`.
   A repeated or concurrent `Open` therefore allocates no locked memory, and an
@@ -437,7 +434,7 @@ Migration:
 - The Go toolchain moves to `1.27.1` in one pass: the module's `go`
   directive, `GO_VERSION` in `ci.yml` and `integration.yml`, and every
   integration image under `pkg/` (`FROM golang:1.27.1-bookworm`) ([#43]).
-  Consumers now need Go 1.27.1, the portfolio toolchain.
+  Consumers now need Go 1.27.1.
 - `pkg/secret`: go-enclave is raised from `v0.3.0-alpha` to `v0.6.1-alpha`
   ([#43]). The `MemoryEnclave` calls this package makes — `NewMemoryEnclave`,
   `NewMemoryEnclaveSized`, `WithBytes`, `Open`, `IsAlive`, `Size` and
@@ -467,15 +464,14 @@ Migration:
   under `pkg/` or `integration.yml`'s `GO_VERSION` differs from the go
   directive, so the per-push gate catches this drift instead of the nightly
   integration run.
-- Build: `make release-alpha` is replaced by the handbook's release-alpha
+- Build: `make release-alpha` is replaced by a shared release-alpha
   template v2.3.9, vendored unmodified at `mk/release-alpha.mk` with its
   regression harness ([#22]). The old recipe guessed a patch-only bump,
   created lightweight unsigned tags as the local git identity, pushed every
   local tag to a `dev` remote this repo does not have, and let `|| true` hide
   a failed VERSION commit. A release is now
   `make release-alpha VERSION=vX.Y.Z-alpha`. It runs only on a clean `main`,
-  makes every git write through `agent-git.sh` (found on `PATH`) as
-  `go-auth`, and pushes the release commit and that one annotated tag to
+  makes every git write under the project's release identity, and pushes the release commit and that one annotated tag to
   `origin`.
 - Build: the release now assembles `changelog.d/` fragments
   (release-versioning.md §5). `make release-changelog`, which `release-alpha`
@@ -510,8 +506,8 @@ Migration:
   compile error is found once at build time by the person who can fix it, while
   the silent no-op is found after an incident, if ever. So callers of these two
   symbols get a compile error. Verified zero consumers before removal — no
-  reference anywhere in go-auth (source or tests) and none in the three in-house
-  consumers (go-quicbaas, go-recountly, go-trusted-platform). Ordered shutdown
+  reference anywhere in go-auth (source or tests) and none in its known
+  consumers. Ordered shutdown
   wiping, where a program wants it, is go-enclave's `WipeAll` and belongs to the
   process owner, never to this library.
 
