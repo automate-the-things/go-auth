@@ -1,9 +1,8 @@
 package radius
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -17,7 +16,8 @@ import (
 
 // generateTestCerts writes a throwaway CA and a server and client pair
 // signed by it into t.TempDir(), as ca.pem, server.pem/server.key and
-// client.pem/client.key, and returns the directory.
+// client.pem/client.key, and returns the directory. The keys are RSA-2048 so
+// the certificate messages stay large enough to exercise EAP fragmentation.
 func generateTestCerts(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -27,7 +27,7 @@ func generateTestCerts(t *testing.T) string {
 	caKey := mustGenerateKey(t)
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "radius-test-ca"},
+		Subject:               pkix.Name{CommonName: "Test RADIUS CA"},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
@@ -49,8 +49,9 @@ func generateTestCerts(t *testing.T) string {
 		Subject:      pkix.Name{CommonName: "127.0.0.1"},
 		NotBefore:    notBefore,
 		NotAfter:     notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature,
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost"},
 		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
 	}
 	issueLeaf(t, dir, "server", serverTmpl, caCert, caKey)
@@ -68,7 +69,7 @@ func generateTestCerts(t *testing.T) string {
 	return dir
 }
 
-func issueLeaf(t *testing.T, dir, name string, tmpl, ca *x509.Certificate, caKey *ecdsa.PrivateKey) {
+func issueLeaf(t *testing.T, dir, name string, tmpl, ca *x509.Certificate, caKey *rsa.PrivateKey) {
 	t.Helper()
 	key := mustGenerateKey(t)
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
@@ -83,9 +84,9 @@ func issueLeaf(t *testing.T, dir, name string, tmpl, ca *x509.Certificate, caKey
 	writePEM(t, filepath.Join(dir, name+".key"), "PRIVATE KEY", keyDER)
 }
 
-func mustGenerateKey(t *testing.T) *ecdsa.PrivateKey {
+func mustGenerateKey(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
