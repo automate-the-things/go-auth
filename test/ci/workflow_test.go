@@ -174,25 +174,26 @@ func goModVersion(t *testing.T) string {
 	return string(m[1])
 }
 
-// checkPinCoversDirective reports whether a CI GO_VERSION pin may build a
-// module whose go directive is directive. The workflows and go.mod still move
+// checkPinCoversDirective reports whether a toolchain pin (a workflow
+// GO_VERSION or an image tag, named by what) may build a module whose go
+// directive is directive. The pins and go.mod still move
 // together, never piecemeal, but by the Company Agent convention (m2289 (4))
 // each module's go directive stays on the lowest patch importers need while
 // every CI pin carries the security patch (1.27.2 directive, 1.27.3 pin for
 // GO-2026-6809). So the pin must share the directive's major.minor and its
 // patch must be at or above the directive's.
-func checkPinCoversDirective(file, pin, directive string) error {
+func checkPinCoversDirective(what, pin, directive string) error {
 	p, d := strings.Split(pin, "."), strings.Split(directive, ".")
 	if len(p) != 3 || len(d) != 3 {
-		return fmt.Errorf("%s GO_VERSION %q, go.mod directive %q: both must be major.minor.patch", file, pin, directive)
+		return fmt.Errorf("%s %q, go.mod directive %q: both must be major.minor.patch", what, pin, directive)
 	}
 	pp, perr := strconv.Atoi(p[2])
 	dp, derr := strconv.Atoi(d[2])
 	if perr != nil || derr != nil {
-		return fmt.Errorf("%s GO_VERSION %q, go.mod directive %q: patch is not a number", file, pin, directive)
+		return fmt.Errorf("%s %q, go.mod directive %q: patch is not a number", what, pin, directive)
 	}
 	if p[0] != d[0] || p[1] != d[1] || pp < dp {
-		return fmt.Errorf("%s GO_VERSION %q does not cover go.mod directive %q: the pin must be on the same minor at or above its patch, and the toolchain moves in one pass", file, pin, directive)
+		return fmt.Errorf("%s %q does not cover go.mod directive %q: the pin must be on the same minor at or above its patch, and the toolchain moves in one pass", what, pin, directive)
 	}
 	return nil
 }
@@ -208,7 +209,7 @@ func TestCheckPinCoversDirective(t *testing.T) {
 		{"other minor", "1.28.0", "1.27.2", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkPinCoversDirective("ci.yml", tc.pin, tc.directive)
+			err := checkPinCoversDirective("ci.yml GO_VERSION", tc.pin, tc.directive)
 			if (err == nil) != tc.ok {
 				t.Fatalf("checkPinCoversDirective(%q, %q) = %v, want ok=%v", tc.pin, tc.directive, err, tc.ok)
 			}
@@ -220,7 +221,7 @@ func TestCheckPinCoversDirective(t *testing.T) {
 }
 
 func TestWorkflow_GoVersionMatchesGoMod(t *testing.T) {
-	if err := checkPinCoversDirective("ci.yml", loadCI(t).Env["GO_VERSION"], goModVersion(t)); err != nil {
+	if err := checkPinCoversDirective("ci.yml GO_VERSION", loadCI(t).Env["GO_VERSION"], goModVersion(t)); err != nil {
 		t.Fatal(err)
 	}
 }
