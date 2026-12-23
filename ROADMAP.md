@@ -1,39 +1,51 @@
 # go-auth roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-10-08
-> Changes are proposed by docs-only PR.
+> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23
+> Changes are proposed by docs-only PR. Features and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Mission
 
 Layer 0 library of external authentication backends: LDAP, PAM, TACACS+ and RADIUS.
-Also provides OAuth2/OIDC, OTP, PKCS #11, TPM 2.0 and YubiKey clients behind one factory facade.
+Also provides OAuth 2.0 / OIDC, OTP, PKCS#11, TPM 2.0 and YubiKey checks behind one service API.
 Every credential is held in go-enclave locked memory, never as a plaintext string.
 
-## Current milestone
+## Milestones
 
-[Release candidate (M8)](../../milestone/8), target kind RC.
-Projected 2026-10-15.
+- [Dev complete](../../milestone/1) — target kind RC — no projected date
+
+## Complete
+
+- **service-api** — one login call for every backend — [v0.5.3-alpha](../../tree/v0.5.3-alpha) — done
+- **credential-memory** — every credential in locked memory — [#52](../../issues/52) — done
+- **fips** — one build, with typed refusals under FIPS — [#18](../../issues/18) — done
+- **ldap** — directory bind over LDAP, LDAPS and StartTLS — [v0.5.3-alpha](../../tree/v0.5.3-alpha) — done
+- **oauth** — OAuth 2.0 flows and OIDC — [#51](../../issues/51) — done
+- **otp** — TOTP and HOTP — [#50](../../issues/50) — done
+- **pam** — host PAM stack — [v0.5.3-alpha](../../tree/v0.5.3-alpha) — done
+- **pkcs11** — token PIN login — [v0.5.3-alpha](../../tree/v0.5.3-alpha) — done
+- **radius** — PAP, EAP-TLS and RadSec — [v0.5.3-alpha](../../tree/v0.5.3-alpha) — done
+- **tacacs** — ASCII login — [v0.5.3-alpha](../../tree/v0.5.3-alpha) — done
+- **tpm2** — PCR-bound unseal through a caller's provider — [v0.5.3-alpha](../../tree/v0.5.3-alpha) — done
 
 ## Now
 
-- [#41](../../issues/41) public release readiness confirmed — blocked: factory:escalated, awaiting owner answer
-- [#64](../../issues/64) every doc carries a status banner and verified stamp — open
+- **yubikey** — a valid OTP passes against YubiCloud — [#109](../../issues/109) — blocked: owner approval
 
 ## Next
 
-Nothing queued. New work arrives as issues.
+Nothing queued.
 
 ## Later
 
-Nothing accepted. New work arrives as issues.
+- **tls-1.3** — TLS 1.3 is the minimum on every connection — [#108](../../issues/108) — open
+- **sbom** — signed SBOM per release and a licence check per pull request — [#107](../../issues/107) — open
+
+## Future
+
+None.
 
 ## Dependencies
 
-- Up: go-enclave v0.8.0-alpha
+- Up: go-enclave — pinned v0.12.0-alpha, needed v0.13.4-alpha ([#91](../../issues/91))
 - Down: go-quicbaas (`pkg/otp`), go-recountly (`pkg/oauth`); go-trusted-platform indirectly
-
-## Non-goals
-
-- Credential memory protection; go-enclave owns it.
-- Application authorization, sessions and identity storage; consumers own them.
-- Ownership boundaries: [../handbook/software/docs/00-ownership-and-sdk-boundary.md](../handbook/software/docs/00-ownership-and-sdk-boundary.md)
+- Standards watch: none pinned
