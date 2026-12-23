@@ -93,7 +93,7 @@ go-auth deliberately does not:
 
 Some dependencies accept a credential only as a `string`, or keep their own
 copy. Those places are finite. The
-[credential residue register](../security/credential-residues.md) describes
+[credential residue register](residues.md) describes
 each one: its cause, how long the plaintext lives and what would remove it. A
 CI test compares the call sites in `pkg/` with a checked-in allow list, which
 gives each site a residue ID or marks it `internal`; see

@@ -7,7 +7,7 @@
 // does not help — it wraps the same packet in TLS, and the inner authenticator
 // is still MD5. So this backend cannot be made FIPS-140-only compliant; under
 // GODEBUG=fips140=only the constructors return ErrFIPSUnsupported (fips.go)
-// rather than shipping a backend that panics on first use. See docs/fips.md.
+// rather than shipping a backend that panics on first use. See docs/fips/engineering.md.
 
 package radius
 

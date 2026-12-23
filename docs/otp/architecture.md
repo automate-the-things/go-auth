@@ -36,7 +36,7 @@ Seed memory protection comes from the enclave; see
   base32, so `ProvisioningURI` and `EncodeSecret` return strings, and
   `DecodeSeed` accepts one. `Generate` returns the code as a string. These are
   R7 and R8 in the
-  [credential residue register](../security/credential-residues.md).
+  [credential residue register](../credential-memory/residues.md).
 - **The HMAC implementation** keeps its own key-derived state while it runs,
   outside the enclave.
 

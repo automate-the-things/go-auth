@@ -1,10 +1,10 @@
 // FIPS activation gate.
 //
-// Company FIPS boundary ruling 1 (2026-08-20) is one artifact for both markets:
-// every binary is built FIPS-capable and FIPS is *activated at deployment*
-// with GODEBUG=fips140=only. Product ruling 7 says what an interop surface does
-// when that happens — restrict to approved options, or be "disabled with a
-// clear typed error".
+// go-auth has one build for FIPS and non-FIPS deployments, and FIPS is
+// *activated at deployment* with GODEBUG=fips140=only. A component whose
+// protocol needs a non-approved primitive then restricts itself to approved
+// options, or is disabled with a clear typed error.
+// TACACS+ is disabled.
 //
 // This file is that gate, and it has the same shape as pkg/radius/fips.go
 // because the reason is the same: there is no approved TACACS+. RFC 8907 §4.5
@@ -29,7 +29,7 @@ import (
 // Every TACACS+ packet body is obfuscated with an MD5 keystream (RFC 8907
 // §4.5), so there is no configuration or option that avoids the primitive. A
 // caller that must authenticate under FIPS 140-3 uses a different backend; see
-// docs/fips.md.
+// docs/fips/engineering.md.
 var ErrFIPSUnsupported = errors.New("tacacs: unavailable under FIPS 140-only mode: " +
 	"RFC 8907 §4.5 obfuscates every packet body with an MD5 keystream, " +
 	"which is not an approved primitive")

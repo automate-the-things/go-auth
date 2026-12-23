@@ -65,7 +65,7 @@ func (m *eapMessage) marshal() ([]byte, error) {
 				if length == 0 {
 					length = len(m.Data)
 				}
-				// RFC 3579 §4.1 carries the TLS Message Length as a four-octet
+				// RFC 5216 §3 defines the TLS Message Length as a four-octet
 				// field. Bound it before narrowing so a caller-supplied
 				// TLSMessageLength cannot wrap into a bogus wire value.
 				if length < 0 || length > math.MaxUint32 {

@@ -47,7 +47,7 @@ The backend deliberately does not:
 - **The service file is security policy.** go-auth accepts whatever it accepts.
 - **Credentials stay in locked memory** up to the PAM conversation. The copies
   made beyond that point are residue R6 in the
-  [credential residue register](../security/credential-residues.md).
+  [credential residue register](../credential-memory/residues.md).
 
 ## Decisions
 

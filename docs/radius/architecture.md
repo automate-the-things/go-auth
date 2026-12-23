@@ -45,7 +45,7 @@ The backend stores nothing.
 - **Network, RadSec.** TLS protects the whole packet. The shared secret is still used inside it, and the packet still depends on MD5, so the whole backend refuses to run when FIPS is enforced. See [FIPS](../fips/architecture.md).
 - **EAP-TLS replies.** Every reply must carry a valid Message-Authenticator. One that does not is treated as never received (RFC 3579 §3.2), so a forged reject cannot end a login and a forged challenge cannot steer it.
 - **EAP-TLS identity.** The identity is sent in clear, before the TLS handshake. Only RadSec hides it.
-- **Memory.** The shared secret stays in locked memory and is lent for the length of a login. What the MD5 and HMAC states keep is residue R2 in the [residue register](../security/credential-residues.md).
+- **Memory.** The shared secret stays in locked memory and is lent for the length of a login. What the MD5 and HMAC states keep is residue R2 in the [residue register](../credential-memory/residues.md).
 
 ## What it does not do
 

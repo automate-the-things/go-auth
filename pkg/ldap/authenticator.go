@@ -64,7 +64,7 @@ func WithUserDNTemplate(template string) Option {
 // The password is opened only for the duration of the service bind. go-ldap's
 // Bind takes it as a string, so it is lent through a heap copy that is wiped
 // when the bind returns; go-ldap's BER packet keeps its own copy, which is
-// residue R1 (docs/security/credential-residues.md).
+// residue R1 (docs/credential-memory/residues.md).
 func WithServiceAccount(dn string, password enclave.ByteAccess) Option {
 	return func(a *Authenticator) {
 		if a.servicePassword != password {
