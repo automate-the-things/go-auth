@@ -30,6 +30,7 @@ Every credential is held in go-enclave locked memory, never as a plaintext strin
 ## Now
 
 - **yubikey** — a valid OTP passes against YubiCloud — [#109](../../issues/109) — blocked: owner approval
+- **docs-match-main** — every document describes what main does today — [#113](../../issues/113) — open
 
 ## Next
 
@@ -37,7 +38,6 @@ Nothing queued.
 
 ## Later
 
-- **docs-match-main** — every document describes what main does today — [#113](../../issues/113) — open
 - **tls-1.3** — TLS 1.3 is the minimum on every connection — [#108](../../issues/108) — open
 - **sbom** — signed SBOM per release and a licence check per pull request — [#107](../../issues/107) — open
 
@@ -47,6 +47,6 @@ None.
 
 ## Dependencies
 
-- Up: go-enclave — pinned v0.12.0-alpha, needed v0.13.5-alpha ([#111](../../issues/111))
+- Up: go-enclave — pinned v0.12.0-alpha, needed v0.13.6-alpha ([#111](../../issues/111))
 - Down: go-quicbaas (`pkg/otp`); go-trusted-platform indirectly
 - Standards watch: none pinned
