@@ -13,9 +13,15 @@ coverage:
 	$(GO) tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report generated: coverage.html"
 
+# integration plus the caller's GO_BUILD_TAGS (space or comma separated).
+comma := ,
+empty :=
+space := $(empty) $(empty)
+INTEGRATION_TAGS := $(subst $(space),$(comma),$(strip integration $(subst $(comma),$(space),$(GO_BUILD_TAGS))))
+
 .PHONY: integration-test
 integration-test:
-	CGO_ENABLED=0 $(GO) test -tags integration ./...
+	CGO_ENABLED=0 $(GO) test -tags $(INTEGRATION_TAGS) ./...
 
 .PHONY: clean
 clean:

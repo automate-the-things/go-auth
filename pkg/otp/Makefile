@@ -15,10 +15,16 @@ unit:
 	@echo "==> Running OTP unit tests..."
 	CGO_ENABLED=0 $(GO) test -v -timeout=300s ./...
 
+# integration plus the caller's GO_BUILD_TAGS (space or comma separated).
+comma := ,
+empty :=
+space := $(empty) $(empty)
+INTEGRATION_TAGS := $(subst $(space),$(comma),$(strip integration $(subst $(comma),$(space),$(GO_BUILD_TAGS))))
+
 .PHONY: integration-test
 integration-test:
 	@echo "==> Running OTP integration tests..."
-	CGO_ENABLED=0 $(GO) test -v -timeout=300s -tags=integration $(REPO_ROOT)/test/integration/otp/...
+	CGO_ENABLED=0 $(GO) test -v -timeout=300s -tags=$(INTEGRATION_TAGS) $(REPO_ROOT)/test/integration/otp/...
 
 .PHONY: all-tests
 all-tests: unit integration-test

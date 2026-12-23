@@ -21,6 +21,28 @@ all: test
 # detector requires cgo, so that job installs libpam0g-dev and drops the flag.
 export CGO_ENABLED = 0
 
+# GO_BUILD_TAGS adds build tags, separated by spaces or commas, to every target
+# here that builds, tests, vets, lints or scans Go: `make test GO_BUILD_TAGS='a b'`.
+# Tags a target already uses stay. Unset, every command is what it was without
+# this variable. The docker integration images are the exception: their go test
+# command is baked into each pkg/*/Dockerfile and does not see it.
+GO_BUILD_TAGS ?=
+go_tags_empty :=
+go_tags_space := $(go_tags_empty) $(go_tags_empty)
+go_tags_comma := ,
+GO_TAG_LIST := $(subst $(go_tags_space),$(go_tags_comma),$(strip $(subst $(go_tags_comma),$(go_tags_space),$(GO_BUILD_TAGS))))
+# Each flag carries its own leading space, so an empty list adds nothing.
+GO_TAGS_FLAG := $(if $(GO_TAG_LIST), -tags=$(GO_TAG_LIST))
+LINT_TAGS_FLAG := $(if $(GO_TAG_LIST), --build-tags=$(GO_TAG_LIST))
+
+# The module Makefiles get the tags through GOFLAGS, after any flags already
+# set. An explicit -tags replaces the one in GOFLAGS, so the two that pass
+# -tags=integration (pkg/otp, pkg/yubikey) add GO_BUILD_TAGS to it themselves.
+ifneq ($(GO_TAG_LIST),)
+GO_MODULE_GOFLAGS := $(strip $(shell $(GO) env GOFLAGS)$(GO_TAGS_FLAG))
+$(MODULES:%=%-test) $(MODULES:%=%-integration-test): export GOFLAGS := $(GO_MODULE_GOFLAGS)
+endif
+
 .PHONY: fmt
 fmt:
 	gofmt -s -w .
@@ -58,10 +80,10 @@ actionlint:
 
 .PHONY: lint
 lint: fmt-check actionlint
-	$(GO) vet $(shell $(GO) list ./... | grep -v /examples/)
+	$(GO) vet$(GO_TAGS_FLAG) $(shell $(GO) list$(GO_TAGS_FLAG) ./... | grep -v /examples/)
 	@LINTER=$$(command -v golangci-lint 2>/dev/null); \
 	if [ -n "$$LINTER" ]; then \
-		"$$LINTER" run --timeout=5m ./... || exit 1; \
+		"$$LINTER" run --timeout=5m$(LINT_TAGS_FLAG) ./... || exit 1; \
 	else \
 		echo "golangci-lint not installed, skipping the umbrella run"; \
 		echo "  Install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; \
@@ -70,7 +92,7 @@ lint: fmt-check actionlint
 
 .PHONY: build
 build:
-	$(GO) build ./...
+	$(GO) build$(GO_TAGS_FLAG) ./...
 
 .PHONY: test
 test: lint $(MODULES:%=%-test)
@@ -80,7 +102,7 @@ test: lint $(MODULES:%=%-test)
 # job does exactly that. `make test` stays CGO-free so it runs everywhere.
 .PHONY: test-race
 test-race:
-	CGO_ENABLED=1 $(GO) test -race -count=1 ./...
+	CGO_ENABLED=1 $(GO) test -race -count=1$(GO_TAGS_FLAG) ./...
 
 # ---- devops.md §8: the mandatory security-analysis suite ----
 #
@@ -116,7 +138,7 @@ GOSEC_EXTRA ?=
 gosec:
 	@GOSEC=$$(command -v gosec 2>/dev/null); \
 	if [ -n "$$GOSEC" ]; then \
-		"$$GOSEC" -concurrency 4 -exclude-generated -exclude-dir=examples -severity medium -confidence medium $(GOSEC_EXTRA) ./... || exit 1; \
+		"$$GOSEC" -concurrency 4 -exclude-generated -exclude-dir=examples -severity medium -confidence medium$(GO_TAGS_FLAG) $(GOSEC_EXTRA) ./... || exit 1; \
 	else \
 		echo "gosec not installed, skipping"; \
 		echo "  Install: go install github.com/securego/gosec/v2/cmd/gosec@latest"; \
@@ -126,7 +148,7 @@ gosec:
 govulncheck:
 	@GOVULN=$$(command -v govulncheck 2>/dev/null); \
 	if [ -n "$$GOVULN" ]; then \
-		"$$GOVULN" ./... || exit 1; \
+		"$$GOVULN"$(GO_TAGS_FLAG) ./... || exit 1; \
 	else \
 		echo "govulncheck not installed, skipping"; \
 		echo "  Install: go install golang.org/x/vuln/cmd/govulncheck@latest"; \

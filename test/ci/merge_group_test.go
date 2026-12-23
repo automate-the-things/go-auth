@@ -1,0 +1,199 @@
+package ci_test
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ciTriggers is the part of ci.yml that decides what happens on merge_group.
+type ciTriggers struct {
+	On struct {
+		MergeGroup *struct {
+			Types []string `yaml:"types"`
+		} `yaml:"merge_group"`
+	} `yaml:"on"`
+	Concurrency struct {
+		Group string `yaml:"group"`
+	} `yaml:"concurrency"`
+	Jobs map[string]struct {
+		Name  string   `yaml:"name"`
+		If    string   `yaml:"if"`
+		Needs []string `yaml:"needs"`
+		Steps []struct {
+			Run string            `yaml:"run"`
+			Env map[string]string `yaml:"env"`
+		} `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+func loadCITriggers(t *testing.T) (ciTriggers, string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatalf("read ci.yml: %v", err)
+	}
+	var wf ciTriggers
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	return wf, string(data)
+}
+
+// A merge queue entry waits for CI Gate, so every job has to run on
+// merge_group, where github.event.pull_request does not exist.
+func TestWorkflow_ReportsOnMergeGroup(t *testing.T) {
+	wf, text := loadCITriggers(t)
+	if wf.On.MergeGroup == nil || !slices.Equal(wf.On.MergeGroup.Types, []string{"checks_requested"}) {
+		t.Fatalf("ci.yml on.merge_group = %+v, want types [checks_requested]", wf.On.MergeGroup)
+	}
+	if strings.Contains(text, "github.event.pull_request") {
+		t.Error("ci.yml reads github.event.pull_request, which is empty on merge_group")
+	}
+	// github.ref is unique to a queue entry; github.workflow alone is not.
+	if !strings.Contains(wf.Concurrency.Group, "github.ref }}") {
+		t.Errorf("concurrency group %q is not keyed by github.ref: queue entries would cancel each other", wf.Concurrency.Group)
+	}
+	gate, ok := wf.Jobs["gate"]
+	if !ok || gate.Name != "CI Gate" {
+		t.Fatalf("ci.yml has no gate job named CI Gate: %+v", gate)
+	}
+	if gate.If != "always()" {
+		t.Errorf("CI Gate if = %q, want always(): a skipped gate would not report", gate.If)
+	}
+	for name, job := range wf.Jobs {
+		if name == "gate" {
+			continue
+		}
+		if job.If != "" {
+			t.Errorf("job %s has if=%q; it must run on every event CI Gate reports on", name, job.If)
+		}
+		if !slices.Contains(gate.Needs, name) {
+			t.Errorf("CI Gate does not need job %s", name)
+		}
+	}
+}
+
+// The gate passes only when every job it needs reports success; a skipped,
+// cancelled or unreadable result fails it.
+func TestWorkflow_GateFailsClosed(t *testing.T) {
+	wf, _ := loadCITriggers(t)
+	gate := wf.Jobs["gate"]
+	if len(gate.Steps) != 1 {
+		t.Fatalf("CI Gate has %d steps, want 1", len(gate.Steps))
+	}
+	check := gate.Steps[0]
+	jobOf := map[string]string{} // env name -> job
+	ref := regexp.MustCompile(`^\$\{\{ needs\.([a-z]+)\.result \}\}$`)
+	for env, expr := range check.Env {
+		m := ref.FindStringSubmatch(expr)
+		if m == nil {
+			t.Fatalf("CI Gate env %s = %q is not a job result", env, expr)
+		}
+		jobOf[env] = m[1]
+	}
+	if len(jobOf) != len(gate.Needs) {
+		t.Fatalf("CI Gate reads %d results for %d needed jobs", len(jobOf), len(gate.Needs))
+	}
+	run := func(changed, result string) error {
+		cmd := exec.Command("bash", "-e", "-c", check.Run)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		for env := range jobOf {
+			value := "success"
+			if env == changed {
+				value = result
+			}
+			cmd.Env = append(cmd.Env, env+"="+value)
+		}
+		return cmd.Run()
+	}
+	if err := run("", ""); err != nil {
+		t.Fatalf("CI Gate fails with every job green: %v", err)
+	}
+	for env, job := range jobOf {
+		if !slices.Contains(gate.Needs, job) {
+			t.Errorf("CI Gate reads %s but does not need it", job)
+		}
+		for _, result := range []string{"failure", "cancelled", "skipped", ""} {
+			if run(env, result) == nil {
+				t.Errorf("CI Gate passes with %s = %q", job, result)
+			}
+		}
+	}
+}
+
+// dryRun returns the commands `make -n` prints for args in dir.
+func dryRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("make", append([]string{"-n", "--no-print-directory"}, args...)...)
+	cmd.Dir = filepath.Join(repoRoot, dir)
+	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "GO_BUILD_TAGS=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func TestGoBuildTags_ReachCommands(t *testing.T) {
+	cases := []struct {
+		dir, target  string
+		unset, extra string
+	}{
+		{"", "build", "go build ./...", "go build -tags=a,b ./..."},
+		{"", "test-race", "go test -race -count=1 ./...", "go test -race -count=1 -tags=a,b ./..."},
+		{"", "lint", "go vet github.com/", "go vet -tags=a,b github.com/"},
+		{"", "lint", "run --timeout=5m ./...", "run --timeout=5m --build-tags=a,b ./..."},
+		{"", "gosec", "-confidence medium  ./...", "-confidence medium -tags=a,b  ./..."},
+		{"", "govulncheck", `"$GOVULN" ./...`, `"$GOVULN" -tags=a,b ./...`},
+		{"", "otp-integration-test", "-tags=integration ", "-tags=integration,a,b "},
+		{"", "yubikey-integration-test", "-tags integration ./...", "-tags integration,a,b ./..."},
+		{"pkg/otp", "integration-test", "-tags=integration ", "-tags=integration,a,b "},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%s/%s", c.dir, c.target), func(t *testing.T) {
+			if out := dryRun(t, c.dir, c.target); !strings.Contains(out, c.unset) || strings.Contains(out, "a,b") {
+				t.Errorf("unset: want %q in\n%s", c.unset, out)
+			}
+			for _, tags := range []string{"a b", "a,b", " a, b "} {
+				if out := dryRun(t, c.dir, c.target, "GO_BUILD_TAGS="+tags); !strings.Contains(out, c.extra) {
+					t.Errorf("GO_BUILD_TAGS=%q: want %q in\n%s", tags, c.extra, out)
+				}
+			}
+		})
+	}
+}
+
+// The module Makefiles run go themselves; the tags reach them through GOFLAGS,
+// which keeps the flags the caller already set.
+func TestGoBuildTags_ReachModuleTests(t *testing.T) {
+	fakeGo := filepath.Join(t.TempDir(), "go")
+	script := "#!/bin/sh\nif [ \"$1\" = env ]; then echo \"$GOFLAGS\"; else echo \"GOFLAGS=[$GOFLAGS] $*\"; fi\n"
+	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, module := range []string{"pam", "radius", "tacacs", "ldap", "pkcs11", "yubikey", "oauth", "otp", "tpm2"} {
+		for tags, want := range map[string]string{
+			"":    "GOFLAGS=[-mod=mod] test ",
+			"a b": "GOFLAGS=[-mod=mod -tags=a,b] test ",
+		} {
+			cmd := exec.Command("make", "-s", "--no-print-directory", module+"-test", "GO="+fakeGo)
+			cmd.Dir = repoRoot
+			cmd.Env = append(os.Environ(), "MAKEFLAGS=", "GOFLAGS=-mod=mod", "GO_BUILD_TAGS="+tags)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("make %s-test: %v\n%s", module, err, out)
+			}
+			if !strings.Contains(string(out), want) {
+				t.Errorf("%s-test with GO_BUILD_TAGS=%q: want %q in\n%s", module, tags, want, out)
+			}
+		}
+	}
+}
