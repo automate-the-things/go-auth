@@ -27,11 +27,15 @@ errors and tests.
 
 ## Shared topics
 
-- [Credentials](credentials.md): how to build a credential, who destroys it,
-  and the locked-memory limit to set.
+- Credential memory ([user](credential-memory/user.md),
+  [architecture](credential-memory/architecture.md),
+  [engineering](credential-memory/engineering.md)): how to build a credential,
+  who destroys it, and the locked-memory limit to set.
 - [Credential residue register](security/credential-residues.md): the places
   where a dependency forces plaintext out of locked memory.
-- [FIPS 140-3](fips.md): how to activate it, and which backends refuse to run.
+- FIPS 140-3 ([user](fips/user.md), [architecture](fips/architecture.md),
+  [engineering](fips/engineering.md)): how to activate it, and which backends
+  refuse to run.
 - [Standards reference](reference/README.md): the standards go-auth implements,
   and which package or dependency implements each.
 

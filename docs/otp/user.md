@@ -10,7 +10,7 @@ application.
 
 - `go get github.com/jeremyhahn/go-auth/pkg/otp`
 - The process must be able to lock memory. See
-  [credentials.md](../credentials.md#operational-requirements).
+  [credential memory](../credential-memory/user.md#operational-requirements).
 - A place to store each user's seed, encrypted at rest.
 
 ## Enroll a user
@@ -155,7 +155,7 @@ checked against it. For HOTP, only the configured counter is tried, so call
 | Every code is refused | Server or device clock is wrong, or the settings differ from enrollment |
 | HOTP worked, then stopped | The counter was not stored, or the device is ahead |
 | `ErrFIPSUnsupported` | FIPS is enforced and the enrollment uses SHA-1, names no algorithm, or has a seed under 14 bytes |
-| `ErrLockedMemoryUnavailable` | The locked-memory limit is too low; see [credentials.md](../credentials.md#operational-requirements) |
+| `ErrLockedMemoryUnavailable` | The locked-memory limit is too low; see [credential memory](../credential-memory/user.md#operational-requirements) |
 | `ErrEnclaveDestroyed` | The authenticator was closed, or a seed was used after being handed over |
 | `ErrInvalidConfig` from `DecodeSeed` | The stored seed is not clean base32; remove spaces inside it |
 

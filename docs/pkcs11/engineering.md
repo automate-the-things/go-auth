@@ -57,7 +57,7 @@ The native provider resolves the token as follows:
 ## Invariants
 
 - `Authenticate` borrows the PIN and never destroys it. `Session.Login` borrows
-  it too. See [Credentials](../credentials.md).
+  it too. See [Credentials](../credential-memory/architecture.md).
 - Once `Open` succeeds, `Logout` always runs, including after a failed login.
 - A `Logout` error fails the authentication, even when the login succeeded.
 - `Authenticator` has no mutable state and no `Close`. Concurrent calls are as

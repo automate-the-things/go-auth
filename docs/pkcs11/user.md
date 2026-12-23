@@ -73,7 +73,7 @@ func main() {
 }
 ```
 
-[Credentials](../credentials.md) explains how to hold the PIN.
+[Credentials](../credential-memory/architecture.md) explains how to hold the PIN.
 
 ## Choose the token
 

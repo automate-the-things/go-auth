@@ -59,7 +59,7 @@ The backend deliberately does not:
 **The backend refuses to run when FIPS is enforced.** MD5 obfuscation is the
 only body encoding the protocol defines, so no option makes it compliant. The
 constructor returns a typed error, because otherwise the process would start
-normally and panic on the first login. See [FIPS 140-3](../fips.md).
+normally and panic on the first login. See [FIPS 140-3](../fips/architecture.md).
 
 The backend finds out by probing MD5 itself. The standard library's "enabled"
 flag also reports true in FIPS-capable processes where MD5 still works.

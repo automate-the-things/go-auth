@@ -5,7 +5,7 @@
 
 The RADIUS backend is a client that asks a RADIUS server to accept or reject a login, by password (PAP) or by client certificate (EAP-TLS).
 
-Related: [engineering.md](engineering.md), [user.md](user.md), [credentials](../credentials.md), [FIPS](../fips.md).
+Related: [engineering.md](engineering.md), [user.md](user.md), [credentials](../credential-memory/architecture.md), [FIPS](../fips/architecture.md).
 
 ## Shape
 
@@ -42,7 +42,7 @@ The backend stores nothing.
 
 - **Shared secret.** It is what authenticates the server's replies. Whoever has it and sits on the network path can approve any PAP login over UDP and read any captured PAP password.
 - **Network, UDP.** Usernames travel in clear. PAP passwords are hidden only by an MD5 keystream derived from the shared secret (RFC 2865 §5.2). Use RadSec, or a network you trust.
-- **Network, RadSec.** TLS protects the whole packet. The shared secret is still used inside it, and the packet still depends on MD5, so the whole backend refuses to run when FIPS is enforced. See [FIPS](../fips.md).
+- **Network, RadSec.** TLS protects the whole packet. The shared secret is still used inside it, and the packet still depends on MD5, so the whole backend refuses to run when FIPS is enforced. See [FIPS](../fips/architecture.md).
 - **EAP-TLS replies.** Every reply must carry a valid Message-Authenticator. One that does not is treated as never received (RFC 3579 §3.2), so a forged reject cannot end a login and a forged challenge cannot steer it.
 - **EAP-TLS identity.** The identity is sent in clear, before the TLS handshake. Only RadSec hides it.
 - **Memory.** The shared secret stays in locked memory and is lent for the length of a login. What the MD5 and HMAC states keep is residue R2 in the [residue register](../security/credential-residues.md).

@@ -12,7 +12,7 @@ users in with OAuth 2.0 and OpenID Connect.
 - A client registered with your provider: a client ID, usually a client secret,
   and for user login a redirect URL.
 - The process must be able to lock memory. See
-  [credentials.md](../credentials.md#operational-requirements).
+  [credential memory](../credential-memory/user.md#operational-requirements).
 
 The samples use these imports:
 

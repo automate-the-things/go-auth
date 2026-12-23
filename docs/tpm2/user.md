@@ -88,7 +88,7 @@ err = auth.Authenticate(ctx, password)
 
 A password is required even when the object does not use one. It cannot be
 empty. Whether a deadline stops a slow TPM depends on your provider.
-[Credentials](../credentials.md) explains how to hold the password.
+[Credentials](../credential-memory/architecture.md) explains how to hold the password.
 
 Create the authenticator once and reuse it.
 

@@ -44,7 +44,7 @@ Neither TLS configuration gets a minimum version from this package. RadSec takes
 ## Invariants
 
 - **Ownership.** `NewAuthenticator` owns the shared secret on every return path: it destroys it on error, and `Close` destroys it otherwise. The password given to `Authenticate` is borrowed and never destroyed.
-- **FIPS first.** Under FIPS activation the constructor returns `ErrFIPSUnsupported` before looking at any argument. Detection is described in [FIPS](../fips.md#detecting-activation).
+- **FIPS first.** Under FIPS activation the constructor returns `ErrFIPSUnsupported` before looking at any argument. Detection is described in [FIPS](../fips/architecture.md#detecting-activation).
 - **Concurrency.** `Authenticate` may be called concurrently. `Close` waits for calls in flight, is idempotent, and makes later calls fail with `ErrClosed`.
 - **Context.** Cancellation and deadlines are honored on entry and during an exchange. Without a deadline, a silent server blocks the call, and `Close` with it. A nil `ctx` means `context.Background()`.
 

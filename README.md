@@ -7,7 +7,7 @@ and `pkg/api` puts any number of them behind one `Login` call.
 Every credential (password, PIN, one-time code, shared secret, API key, seed or
 token) is held in locked, non-swappable memory as a
 [go-enclave](https://github.com/jeremyhahn/go-enclave) `enclave.ByteAccess`.
-[Credentials](docs/credentials.md) explains how to build one and who destroys
+[Credentials](docs/credential-memory/architecture.md) explains how to build one and who destroys
 it.
 
 ## Features
@@ -37,7 +37,7 @@ go get github.com/jeremyhahn/go-auth
 go-auth needs Go 1.27.4 or newer, and a host that lets the process lock
 memory. If memory cannot be locked, building a credential fails with
 `enclave.ErrLockedMemoryUnavailable`; see
-[Operational requirements](docs/credentials.md#operational-requirements) for
+[Operational requirements](docs/credential-memory/user.md#operational-requirements) for
 the limit to set.
 
 ## Example
@@ -126,7 +126,7 @@ CGO_ENABLED=1 go build -tags pkcs11 ./...   # with PAM and PKCS #11
 ```
 
 FIPS 140-3 needs no separate build tag. RADIUS, TACACS+ and the YubiCloud
-validator refuse to run when it is active; see [FIPS 140-3](docs/fips.md).
+validator refuse to run when it is active; see [FIPS 140-3](docs/fips/architecture.md).
 
 ## Documentation
 

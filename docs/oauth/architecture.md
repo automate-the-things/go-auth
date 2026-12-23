@@ -47,7 +47,7 @@ Config ─▶ Authenticator ─┬─ token validator ─── JWKS, introspect
 - Both caches hold their entries sealed, keyed by the SHA-256 of the token and
   never by the token.
 
-The general model is in [credentials.md](../credentials.md).
+The general model is in [credential memory](../credential-memory/architecture.md).
 
 ## Trust boundaries
 

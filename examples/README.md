@@ -40,7 +40,7 @@ Some directories hold several programs, so `go run .` does not work everywhere.
 
 The process must be allowed to lock memory. If a program fails with a
 locked-memory error, see
-[operational requirements](../docs/credentials.md#operational-requirements).
+[operational requirements](../docs/credential-memory/user.md#operational-requirements).
 
 ### Programs that import the service API
 
@@ -116,7 +116,7 @@ and 14, on `/dev/tpmrm0`. Change these values to match the object that you
   authenticator takes ownership of a secret in its configuration.
   `Authenticate` only borrows the credential of a login, so the caller destroys
   it. `Service.Login` is different: it destroys the credentials in the request.
-  See [credentials](../docs/credentials.md).
+  See [credentials](../docs/credential-memory/architecture.md).
 - **Literals.** The examples seal string literals to stay short. In your code,
   read a secret into a `[]byte` and pass it to `enclave.NewMemory`, which wipes
   the slice.
@@ -156,7 +156,7 @@ tests.
 | PKCS#11 `module path must not be empty` | Set the path of the token's library. |
 | PKCS#11 `system provider unavailable` | Build with `CGO_ENABLED=1` and `-tags pkcs11`. |
 | `tpm2: system provider unavailable` | Pass a provider. See [TPM 2.0](#tpm-20). |
-| `ErrFIPSUnsupported` | FIPS mode is active and the backend needs an algorithm it forbids. See [FIPS](../docs/fips.md). |
+| `ErrFIPSUnsupported` | FIPS mode is active and the backend needs an algorithm it forbids. See [FIPS](../docs/fips/architecture.md). |
 | `tpm2: device unavailable` | Check that `/dev/tpmrm0` exists and that you may open it. |
 
 Each [user guide](../docs/README.md) has a longer list.
