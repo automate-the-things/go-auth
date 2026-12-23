@@ -47,6 +47,6 @@ None.
 
 ## Dependencies
 
-- Up: go-enclave — pinned v0.12.0-alpha, update in progress ([#111](../../issues/111))
+- Up: go-enclave — pinned v0.13.11-alpha
 - Down: go-quicbaas (`pkg/otp`); go-trusted-platform indirectly
 - Standards watch: none pinned
