@@ -61,7 +61,7 @@ type Authenticator struct {
 	// sequence numbers. So nothing reads the slice after the borrow ends, and
 	// Close can unmap it. A tacplus upgrade must re-check this; see residue R3
 	// in docs/security/credential-residues.md.
-	secret      *enclave.MemoryEnclave
+	secret      enclave.ByteAccess
 	privLevel   uint8
 	timeout     time.Duration
 	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -99,8 +99,8 @@ func WithDialContext(dial func(ctx context.Context, network, addr string) (net.C
 // NewAuthenticator constructs a TACACS+ authenticator for the given server.
 //
 // sharedSecret is the RFC 8907 shared secret in locked memory; build it with
-// enclave.NewMemoryEnclave (which wipes the caller's slice) or, from a
-// configuration string, enclave.NewMemoryEnclave([]byte(s)).
+// enclave.NewMemory (which wipes the caller's slice) or, from a
+// configuration string, enclave.NewMemory([]byte(s)).
 //
 // It TAKES OWNERSHIP of sharedSecret on every return path: when it returns an
 // error — the FIPS refusal included — the enclave has already been destroyed,
@@ -110,7 +110,7 @@ func WithDialContext(dial func(ctx context.Context, network, addr string) (net.C
 // Under FIPS activation this returns ErrFIPSUnsupported ahead of every argument
 // check, so startup code can branch on errors.Is(err, ErrFIPSUnsupported) to
 // learn the backend is unavailable.
-func NewAuthenticator(addr string, sharedSecret *enclave.MemoryEnclave, opts ...Option) (*Authenticator, error) {
+func NewAuthenticator(addr string, sharedSecret enclave.ByteAccess, opts ...Option) (*Authenticator, error) {
 	if err := validateArgs(addr, sharedSecret); err != nil {
 		return nil, credential.DestroyAll(err, sharedSecret)
 	}
@@ -128,7 +128,7 @@ func NewAuthenticator(addr string, sharedSecret *enclave.MemoryEnclave, opts ...
 	return a, nil
 }
 
-func validateArgs(addr string, sharedSecret *enclave.MemoryEnclave) error {
+func validateArgs(addr string, sharedSecret enclave.ByteAccess) error {
 	// Ahead of the argument checks: under FIPS activation there is nothing
 	// the secret could be used for. See fips.go.
 	if fips140OnlyActive() {
@@ -147,7 +147,7 @@ func (a *Authenticator) Close() error {
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	a.closed = true
-	return a.secret.Destroy()
+	return credential.Destroy(a.secret)
 }
 
 // Authenticate verifies username/password credentials against the TACACS+ server.
@@ -156,7 +156,7 @@ func (a *Authenticator) Close() error {
 // returns ErrFIPSUnsupported before any packet is built; the constructor
 // already refuses, so this only matters for an authenticator that did not
 // come from it.
-func (a *Authenticator) Authenticate(ctx context.Context, username string, password *enclave.MemoryEnclave) error {
+func (a *Authenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error {
 	if fips140OnlyActive() {
 		return ErrFIPSUnsupported
 	}
@@ -184,7 +184,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, username string, passw
 	// covers every read and Close cannot unmap the pages under one.
 	//
 	// Residue R3: tacplus copies the key into a heap buffer for each packet.
-	return a.secret.WithBytes(func(sessionSecret []byte) error {
+	return credential.WithBytes(a.secret, func(sessionSecret []byte) error {
 		client := &tacplus.Client{
 			Addr: a.addr,
 			ConnConfig: tacplus.ConnConfig{
@@ -216,7 +216,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, username string, passw
 	})
 }
 
-func (a *Authenticator) handleReply(ctx context.Context, session *tacplus.ClientSession, reply *tacplus.AuthenReply, username string, password *enclave.MemoryEnclave) error {
+func (a *Authenticator) handleReply(ctx context.Context, session *tacplus.ClientSession, reply *tacplus.AuthenReply, username string, password enclave.ByteAccess) error {
 	for {
 		switch reply.Status {
 		case tacplus.AuthenStatusPass:

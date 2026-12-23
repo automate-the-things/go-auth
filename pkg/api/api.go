@@ -26,14 +26,14 @@ import (
 // nil. A Handler reads them only through the backend it delegates to, must
 // not retain them, and must not destroy them: Service.Login owns them.
 type Handler interface {
-	Authenticate(ctx context.Context, username string, password, otp *enclave.MemoryEnclave) error
+	Authenticate(ctx context.Context, username string, password, otp enclave.ByteAccess) error
 }
 
 // HandlerFunc adapts a function to the Handler interface.
-type HandlerFunc func(ctx context.Context, username string, password, otp *enclave.MemoryEnclave) error
+type HandlerFunc func(ctx context.Context, username string, password, otp enclave.ByteAccess) error
 
 // Authenticate executes the underlying function.
-func (f HandlerFunc) Authenticate(ctx context.Context, username string, password, otp *enclave.MemoryEnclave) error {
+func (f HandlerFunc) Authenticate(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
 	return f(ctx, username, password, otp)
 }
 
@@ -111,8 +111,8 @@ func NewService(cfg Config) (*Service, error) {
 // single credential the target backend takes — a password, a PKCS#11 PIN, a
 // TPM authorization value or an OAuth bearer token — and OTP the one-time
 // password for backends that take one. Build them with
-// enclave.NewMemoryEnclave (which wipes the caller's slice) or, at a boundary
-// that hands out strings, enclave.NewMemoryEnclave([]byte(s)).
+// enclave.NewMemory (which wipes the caller's slice) or, at a boundary
+// that hands out strings, enclave.NewMemory([]byte(s)).
 //
 // Service.Login TAKES OWNERSHIP of both: it destroys them when the attempt
 // completes, whether it succeeds, fails or is refused. Do not use or destroy
@@ -121,8 +121,8 @@ func NewService(cfg Config) (*Service, error) {
 type LoginRequest struct {
 	Backend  BackendName
 	Username string
-	Password *enclave.MemoryEnclave
-	OTP      *enclave.MemoryEnclave
+	Password enclave.ByteAccess
+	OTP      enclave.ByteAccess
 }
 
 // Login attempts authentication using the configured backends.
@@ -189,26 +189,26 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (err error) {
 // passwordAuthenticator describes authenticators that take a username and a
 // password (or bearer token) held in an enclave.
 type passwordAuthenticator interface {
-	Authenticate(ctx context.Context, username string, password *enclave.MemoryEnclave) error
+	Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error
 }
 
 // pinAuthenticator describes authenticators that take a single PIN or
 // authorization value held in an enclave.
 type pinAuthenticator interface {
-	Authenticate(ctx context.Context, pin *enclave.MemoryEnclave) error
+	Authenticate(ctx context.Context, pin enclave.ByteAccess) error
 }
 
 // otpAuthenticator describes authenticators that take a one-time password
 // held in an enclave.
 type otpAuthenticator interface {
-	Authenticate(ctx context.Context, otp *enclave.MemoryEnclave) error
+	Authenticate(ctx context.Context, otp enclave.ByteAccess) error
 }
 
 // firstLive returns primary when it holds material and fallback otherwise.
 // This is the "password, else OTP" (or the reverse) choice the adapters
 // make; it selects a borrowed enclave and copies nothing.
-func firstLive(primary, fallback *enclave.MemoryEnclave) *enclave.MemoryEnclave {
-	if primary.IsAlive() {
+func firstLive(primary, fallback enclave.ByteAccess) enclave.ByteAccess {
+	if credential.Alive(primary) {
 		return primary
 	}
 	return fallback
@@ -216,28 +216,28 @@ func firstLive(primary, fallback *enclave.MemoryEnclave) *enclave.MemoryEnclave 
 
 // PAM creates a Handler that delegates to a PAM authenticator.
 func PAM(auth passwordAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, username string, password, otp *enclave.MemoryEnclave) error {
+	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
 		return auth.Authenticate(ctx, username, firstLive(password, otp))
 	})
 }
 
 // RADIUS creates a Handler that delegates to a RADIUS authenticator.
 func RADIUS(auth passwordAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, username string, password, otp *enclave.MemoryEnclave) error {
+	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
 		return auth.Authenticate(ctx, username, firstLive(password, otp))
 	})
 }
 
 // TACACS creates a Handler that delegates to a TACACS+ authenticator.
 func TACACS(auth passwordAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, username string, password, otp *enclave.MemoryEnclave) error {
+	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
 		return auth.Authenticate(ctx, username, firstLive(password, otp))
 	})
 }
 
 // LDAP creates a Handler that delegates to an LDAP authenticator.
 func LDAP(auth passwordAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, username string, password, _ *enclave.MemoryEnclave) error {
+	return HandlerFunc(func(ctx context.Context, username string, password, _ enclave.ByteAccess) error {
 		return auth.Authenticate(ctx, username, password)
 	})
 }
@@ -246,7 +246,7 @@ func LDAP(auth passwordAuthenticator) Handler {
 // The token should be passed as the password or OTP field.
 // Username is ignored for OAuth token validation.
 func OAuth(auth passwordAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, _ string, password, otp *enclave.MemoryEnclave) error {
+	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		// Username is ignored for OAuth - token is validated directly
 		return auth.Authenticate(ctx, "", firstLive(password, otp))
 	})
@@ -258,9 +258,9 @@ func OAuth(auth passwordAuthenticator) Handler {
 // For TOTP, the code is validated against the current time with skew tolerance.
 // For HOTP, the code is validated against the configured counter value.
 func OTP(auth otpAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, _ string, password, otp *enclave.MemoryEnclave) error {
+	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		code := firstLive(otp, password)
-		if !code.IsAlive() {
+		if !credential.Alive(code) {
 			return ErrMissingOTP
 		}
 		return auth.Authenticate(ctx, code)
@@ -269,9 +269,9 @@ func OTP(auth otpAuthenticator) Handler {
 
 // PKCS11 adapts a PIN-based authenticator into a Handler.
 func PKCS11(auth pinAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, _ string, password, otp *enclave.MemoryEnclave) error {
+	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		pin := firstLive(password, otp)
-		if !pin.IsAlive() {
+		if !credential.Alive(pin) {
 			return ErrMissingPIN
 		}
 		return auth.Authenticate(ctx, pin)
@@ -280,8 +280,8 @@ func PKCS11(auth pinAuthenticator) Handler {
 
 // YubiKey adapts an OTP-based authenticator into a Handler.
 func YubiKey(auth otpAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, _ string, _, otp *enclave.MemoryEnclave) error {
-		if !otp.IsAlive() {
+	return HandlerFunc(func(ctx context.Context, _ string, _, otp enclave.ByteAccess) error {
+		if !credential.Alive(otp) {
 			return ErrMissingOTP
 		}
 		return auth.Authenticate(ctx, otp)
@@ -291,9 +291,9 @@ func YubiKey(auth otpAuthenticator) Handler {
 // TPM2 adapts a password-based TPM 2.0 authenticator into a Handler.
 // The password is used to authorize unsealing of data from the TPM.
 func TPM2(auth pinAuthenticator) Handler {
-	return HandlerFunc(func(ctx context.Context, _ string, password, otp *enclave.MemoryEnclave) error {
+	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		pin := firstLive(password, otp)
-		if !pin.IsAlive() {
+		if !credential.Alive(pin) {
 			return ErrMissingPIN
 		}
 		return auth.Authenticate(ctx, pin)

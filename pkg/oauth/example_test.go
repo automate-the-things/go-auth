@@ -38,7 +38,7 @@ func ExampleNewAuthenticator_tokenValidation() {
 
 	// Seal the bearer token from the inbound request as soon as it is read.
 	// ValidateToken borrows it; destroy it once the request is done.
-	bearer, err := enclave.NewMemoryEnclave([]byte("access-token"))
+	bearer, err := enclave.NewMemory([]byte("access-token"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -54,9 +54,9 @@ func ExampleNewAuthenticator_tokenValidation() {
 }
 
 func ExampleNewAuthenticator_clientCredentials() {
-	// NewMemoryEnclave wipes the slice it is given. NewAuthenticator then owns
+	// NewMemory wipes the slice it is given. NewAuthenticator then owns
 	// the enclave and Close destroys it.
-	clientSecret, err := enclave.NewMemoryEnclave([]byte("secret"))
+	clientSecret, err := enclave.NewMemory([]byte("secret"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func ExampleNewAuthenticator_clientCredentials() {
 }
 
 func ExampleNewAuthenticator_password() {
-	clientSecret, err := enclave.NewMemoryEnclave([]byte("client-secret"))
+	clientSecret, err := enclave.NewMemory([]byte("client-secret"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func ExampleNewAuthenticator_password() {
 	}
 	defer auth.Close()
 
-	password, err := enclave.NewMemoryEnclave([]byte("password"))
+	password, err := enclave.NewMemory([]byte("password"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func ExampleNewAuthenticator_authorizationCode() {
 }
 
 func ExampleAuthenticator_RefreshToken() {
-	clientSecret, err := enclave.NewMemoryEnclave([]byte("client-secret"))
+	clientSecret, err := enclave.NewMemory([]byte("client-secret"))
 	if err != nil {
 		log.Fatal(err)
 	}

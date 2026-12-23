@@ -68,9 +68,9 @@ func main() {
 	defer cancel()
 
 	// Password used when the data was sealed. It travels in go-enclave
-	// locked memory; in production build it with enclave.NewMemoryEnclave
+	// locked memory; in production build it with enclave.NewMemory
 	// over a []byte the reader fills, which wipes that slice.
-	password, err := enclave.NewMemoryEnclave([]byte("my-secret-password"))
+	password, err := enclave.NewMemory([]byte("my-secret-password"))
 	if err != nil {
 		log.Fatalf("Failed to seal the password: %v", err)
 	}

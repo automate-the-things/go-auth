@@ -81,7 +81,7 @@ type nativeSession struct {
 	session pkcs.SessionHandle
 }
 
-func (s *nativeSession) Login(ctx context.Context, pin *enclave.MemoryEnclave) error {
+func (s *nativeSession) Login(ctx context.Context, pin enclave.ByteAccess) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

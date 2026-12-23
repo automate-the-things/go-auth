@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
 )
 
@@ -40,13 +41,13 @@ func newOIDCValidator(config *Config, baseValidator *tokenValidator, discoveryCl
 
 // ValidateIDToken validates an OpenID Connect ID token with full OIDC compliance.
 // Both tokens are borrowed; accessToken may be nil.
-func (v *oidcValidator) ValidateIDToken(ctx context.Context, idToken *enclave.MemoryEnclave, nonce string, accessToken *enclave.MemoryEnclave) (*IDTokenClaims, error) {
+func (v *oidcValidator) ValidateIDToken(ctx context.Context, idToken enclave.ByteAccess, nonce string, accessToken enclave.ByteAccess) (*IDTokenClaims, error) {
 	if !v.isOIDCEnabled() {
 		return nil, ErrOIDCNotEnabled
 	}
 
 	var idClaims *IDTokenClaims
-	err := idToken.WithBytes(func(b []byte) error {
+	err := credential.WithBytes(idToken, func(b []byte) error {
 		// Residue (JWT parse boundary): golang-jwt parses only from a string.
 		var err error
 		idClaims, err = v.validateIDTokenString(ctx, string(b), nonce, accessToken)
@@ -60,7 +61,7 @@ func (v *oidcValidator) ValidateIDToken(ctx context.Context, idToken *enclave.Me
 
 // validateIDTokenString validates the residue copy ValidateIDToken makes of an
 // ID token for golang-jwt.
-func (v *oidcValidator) validateIDTokenString(ctx context.Context, idToken string, nonce string, accessToken *enclave.MemoryEnclave) (*IDTokenClaims, error) {
+func (v *oidcValidator) validateIDTokenString(ctx context.Context, idToken string, nonce string, accessToken enclave.ByteAccess) (*IDTokenClaims, error) {
 	if strings.TrimSpace(idToken) == "" {
 		return nil, ErrOIDCMissingIDToken
 	}
@@ -125,7 +126,7 @@ func parseVerifiedIDToken(idToken string, keyfunc jwt.Keyfunc) (*jwt.Token, erro
 
 // validateOIDCClaims performs OIDC-specific claim validations. alg is the
 // verified ID token's JWS algorithm, which decides the at_hash hash.
-func (v *oidcValidator) validateOIDCClaims(claims *IDTokenClaims, nonce string, accessToken *enclave.MemoryEnclave, alg string, discovery *OIDCDiscoveryConfig) error {
+func (v *oidcValidator) validateOIDCClaims(claims *IDTokenClaims, nonce string, accessToken enclave.ByteAccess, alg string, discovery *OIDCDiscoveryConfig) error {
 	// Validate issuer matches discovery
 	if discovery != nil && claims.Issuer != discovery.Issuer {
 		return fmt.Errorf("%w: issuer mismatch", ErrOIDCInvalidIDToken)
@@ -227,14 +228,14 @@ func (v *oidcValidator) validateTimeClaims(claims *IDTokenClaims) error {
 // This prevents token substitution attacks. The access token is hashed inside
 // its enclave. It fails closed: no hash function (an algorithm at_hash is not
 // defined for) and an access token that cannot be opened both reject.
-func (v *oidcValidator) validateAtHash(atHash string, accessToken *enclave.MemoryEnclave, hashFunc func() hash.Hash) error {
+func (v *oidcValidator) validateAtHash(atHash string, accessToken enclave.ByteAccess, hashFunc func() hash.Hash) error {
 	if hashFunc == nil {
 		return errors.Join(ErrOIDCInvalidAtHash, ErrOIDCUnsupportedAtHashAlgorithm)
 	}
 
 	// Hash the access token
 	h := hashFunc()
-	if err := accessToken.WithBytes(func(b []byte) error {
+	if err := credential.WithBytes(accessToken, func(b []byte) error {
 		h.Write(b)
 		return nil
 	}); err != nil {

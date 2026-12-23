@@ -21,10 +21,15 @@ type TPMSession interface {
 	// The password is BORROWED: read it through WithBytes, do not retain it,
 	// do not destroy it. The unsealed data is returned in an enclave that the
 	// CALLER owns; move the TPM's response into it with
-	// enclave.NewMemoryEnclave, which wipes the response buffer, so the
+	// enclave.NewMemory, which wipes the response buffer, so the
 	// plaintext never stays on the heap. The authenticator destroys whatever
 	// is returned, including an enclave returned alongside an error.
-	Unseal(ctx context.Context, handle Handle, password *enclave.MemoryEnclave) (*enclave.MemoryEnclave, error)
+	//
+	// When there is no enclave to return, return an untyped nil, never a
+	// typed-nil pointer wrapped in the interface: the authenticator tells
+	// "absent" from "present" with a nil check, and a method call on a
+	// typed-nil enclave panics.
+	Unseal(ctx context.Context, handle Handle, password enclave.ByteAccess) (enclave.ByteAccess, error)
 	// Close terminates the TPM session.
 	Close(ctx context.Context) error
 }
@@ -149,7 +154,7 @@ func NewAuthenticator(cfg Config, provider TPMProvider) (*Authenticator, error) 
 // The password is BORROWED and never destroyed here. The unsealed data is only
 // the proof that unsealing succeeded; it is destroyed before Authenticate
 // returns, on every path.
-func (a *Authenticator) Authenticate(ctx context.Context, password *enclave.MemoryEnclave) (err error) {
+func (a *Authenticator) Authenticate(ctx context.Context, password enclave.ByteAccess) (err error) {
 	if a == nil {
 		return ErrNilAuthenticator
 	}
@@ -182,7 +187,8 @@ func (a *Authenticator) Authenticate(ctx context.Context, password *enclave.Memo
 	// 1. The password/authorization value is correct
 	// 2. The PCR values match the sealed policy
 	unsealed, err := session.Unseal(ctx, a.cfg.SealedHandle, password)
-	// Destroy is nil-safe, and runs on the error path too: a session that
+	// credential.DestroyAll skips a nil enclave (a method call on one would
+	// panic), and runs on the error path too: a session that
 	// returns material alongside an error must not leave it alive.
 	return credential.DestroyAll(err, unsealed)
 }

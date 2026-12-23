@@ -826,7 +826,7 @@ func (m *mockUserInfoProvider) Issuer() string           { return "" }
 func (m *mockUserInfoProvider) IntrospectionURL() string { return "" }
 
 // userInfoSealed returns the enclave the UserInfo cache holds for key, or nil.
-func userInfoSealed(client *userInfoClient, key string) *enclave.MemoryEnclave {
+func userInfoSealed(client *userInfoClient, key string) enclave.ByteAccess {
 	client.cache.mu.Lock()
 	defer client.cache.mu.Unlock()
 	if elem, ok := client.cache.items[key]; ok {
@@ -836,10 +836,10 @@ func userInfoSealed(client *userInfoClient, key string) *enclave.MemoryEnclave {
 }
 
 // userInfoAllSealed returns every enclave the UserInfo cache holds.
-func userInfoAllSealed(client *userInfoClient) []*enclave.MemoryEnclave {
+func userInfoAllSealed(client *userInfoClient) []enclave.ByteAccess {
 	client.cache.mu.Lock()
 	defer client.cache.mu.Unlock()
-	var all []*enclave.MemoryEnclave
+	var all []enclave.ByteAccess
 	for elem := client.cache.lruList.Front(); elem != nil; elem = elem.Next() {
 		all = append(all, elem.Value.(*lruEntry).sealed)
 	}

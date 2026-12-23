@@ -118,8 +118,8 @@ type realTPMSession struct {
 // Unseal borrows the authorization value and returns the unsealed data in an
 // enclave the caller owns. go-tpm hands back the response in an ordinary
 // buffer; it is moved into locked memory the moment it arrives, and
-// enclave.NewMemoryEnclave wipes that buffer.
-func (s *realTPMSession) Unseal(ctx context.Context, handle tpm2auth.Handle, password *enclave.MemoryEnclave) (*enclave.MemoryEnclave, error) {
+// enclave.NewMemory wipes that buffer.
+func (s *realTPMSession) Unseal(ctx context.Context, handle tpm2auth.Handle, password enclave.ByteAccess) (enclave.ByteAccess, error) {
 	// Create TPM handle
 	tpmHandle := tpm2.TPMHandle(handle)
 
@@ -153,13 +153,13 @@ func (s *realTPMSession) Unseal(ctx context.Context, handle tpm2auth.Handle, pas
 	if err != nil {
 		return nil, err
 	}
-	return enclave.NewMemoryEnclave(unsealed)
+	return enclave.NewMemory(unsealed)
 }
 
 // unsealWithPassword unseals an object using password authorization.
 // The password is borrowed from its enclave for the length of the command:
 // go-tpm reads it while marshaling the authorization area.
-func (s *realTPMSession) unsealWithPassword(tpmHandle tpm2.TPMHandle, name tpm2.TPM2BName, password *enclave.MemoryEnclave) ([]byte, error) {
+func (s *realTPMSession) unsealWithPassword(tpmHandle tpm2.TPMHandle, name tpm2.TPM2BName, password enclave.ByteAccess) ([]byte, error) {
 	var out []byte
 	err := password.WithBytes(func(value []byte) error {
 		unsealCmd := tpm2.Unseal{
@@ -844,7 +844,7 @@ func BenchmarkAuthenticate(b *testing.B) {
 		b.Fatalf("failed to create authenticator: %v", err)
 	}
 
-	password, err := enclave.NewMemoryEnclave([]byte(correctPassword))
+	password, err := enclave.NewMemory([]byte(correctPassword))
 	if err != nil {
 		b.Fatalf("seal password: %v", err)
 	}

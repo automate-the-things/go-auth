@@ -9,14 +9,14 @@ import (
 // sealed returns s in an enclave, or nil for the empty string, which is the
 // "nothing supplied" case. The cleanup is a no-op for an enclave an
 // authenticator has already destroyed.
-func sealed(t *testing.T, s string) *enclave.MemoryEnclave {
+func sealed(t *testing.T, s string) enclave.ByteAccess {
 	t.Helper()
 	if s == "" {
 		return nil
 	}
-	e, err := enclave.NewMemoryEnclave([]byte(s))
+	e, err := enclave.NewMemory([]byte(s))
 	if err != nil {
-		t.Fatalf("NewMemoryEnclave: %v", err)
+		t.Fatalf("NewMemory: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := e.Destroy(); err != nil {
