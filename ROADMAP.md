@@ -33,7 +33,7 @@ Every credential is held in go-enclave locked memory, never as a plaintext strin
 
 ## Next
 
-Nothing queued.
+- **docs-match-main** — every document describes what main does today — [#113](../../issues/113) — open
 
 ## Later
 
@@ -46,6 +46,6 @@ None.
 
 ## Dependencies
 
-- Up: go-enclave — pinned v0.12.0-alpha, needed v0.13.4-alpha ([#91](../../issues/91))
-- Down: go-quicbaas (`pkg/otp`), go-recountly (`pkg/oauth`); go-trusted-platform indirectly
+- Up: go-enclave — pinned v0.12.0-alpha, needed v0.13.5-alpha ([#111](../../issues/111))
+- Down: go-quicbaas (`pkg/otp`); go-trusted-platform indirectly
 - Standards watch: none pinned

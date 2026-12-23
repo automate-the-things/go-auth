@@ -7,7 +7,7 @@
 
 go-auth is a Go library that checks credentials against external authentication systems.
 It is a Layer 0 library: it depends on go-enclave for credential memory and on no other project of the stack.
-go-quicbaas consumes `pkg/otp` and go-recountly consumes `pkg/oauth`; go-trusted-platform consumes it indirectly.
+go-quicbaas consumes `pkg/otp`; go-trusted-platform consumes the library indirectly. `pkg/oauth` has consumers too.
 
 ## Boundaries
 
@@ -36,6 +36,7 @@ go-quicbaas consumes `pkg/otp` and go-recountly consumes `pkg/oauth`; go-trusted
 | yubikey | in progress | Validates a YubiKey OTP through an `OTPValidator`, with YubiCloud as the default. A valid OTP must pass against the YubiCloud service; today the default validator sends a nonce the service refuses ([#109](../../../issues/109)). An injected validator works. The default validator refuses under FIPS. | [docs/yubikey/](yubikey/) |
 | tls-1.3 | planned | Every TLS connection the library opens or configures requires TLS 1.3 as its minimum version ([#108](../../../issues/108)). | none |
 | sbom | planned | Every released artifact has a signed CycloneDX SBOM. Every pull request checks dependency licences against an allowlist ([#107](../../../issues/107)). | none |
+| docs-match-main | planned | The SPEC statuses, every docs/<feature>/ folder, the README, the API and SDK reference and the operator guides describe what main does today ([#113](../../../issues/113)). | none |
 
 ## Interfaces
 
