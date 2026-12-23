@@ -109,7 +109,7 @@ func TestWorkflow_RunNameMatchesPRClosed(t *testing.T) {
 }
 
 // The gate passes only when every job it needs reports success; a skipped,
-// cancelled or unreadable result fails it.
+// canceled or unreadable result fails it.
 func TestWorkflow_GateFailsClosed(t *testing.T) {
 	wf, _ := loadCITriggers(t)
 	gate := wf.Jobs["gate"]
@@ -148,7 +148,7 @@ func TestWorkflow_GateFailsClosed(t *testing.T) {
 		if !slices.Contains(gate.Needs, job) {
 			t.Errorf("CI Gate reads %s but does not need it", job)
 		}
-		for _, result := range []string{"failure", "cancelled", "skipped", ""} {
+		for _, result := range []string{"failure", "cancelled", "skipped", ""} { //nolint:misspell // cancelled is GitHub's own job result value
 			if run(env, result) == nil {
 				t.Errorf("CI Gate passes with %s = %q", job, result)
 			}
