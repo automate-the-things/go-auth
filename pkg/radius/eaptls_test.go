@@ -3,11 +3,8 @@ package radius
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"net"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +32,43 @@ func TestAuthenticateEAPTLSSuccess(t *testing.T) {
 	}
 
 	srv.assertHandshakeComplete()
+}
+
+// TestAuthenticateEAPTLSFragmentsBothWays sets a fragment size smaller than
+// either side's handshake flight, so both must split and reassemble one.
+func TestAuthenticateEAPTLSFragmentsBothWays(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	const fragmentSize = 256
+	secret := []byte("sharedsecret")
+	serverCfg, clientCfg := mustLoadTLSConfigs(t)
+
+	srv := newFakeEAPTLSServer(t, secret, serverCfg, decisionAccept)
+	srv.fragmentSize = fragmentSize
+	t.Cleanup(srv.Close)
+
+	auth, err := NewAuthenticator(
+		"127.0.0.1:1812",
+		sealed(t, string(secret)),
+		WithPacketExchanger(srv),
+		WithEAPTLS(&EAPTLSConfig{TLSConfig: clientCfg, FragmentSize: fragmentSize}),
+	)
+	if err != nil {
+		t.Fatalf("unexpected error creating authenticator: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := auth.Authenticate(ctx, "user@example", sealed(t, "")); err != nil {
+		t.Fatalf("unexpected authenticate error: %v", err)
+	}
+
+	srv.assertHandshakeComplete()
+	if !srv.sentMoreFragments {
+		t.Error("the server sent no More-Fragments packet")
+	}
+	if !srv.receivedMoreFragments {
+		t.Error("the client sent no More-Fragments packet")
+	}
 }
 
 // TestAuthenticateEAPTLSRequiresAccessAccept is the regression test for the
@@ -187,25 +221,7 @@ func TestAuthenticateEAPTLSMissingTLSConfig(t *testing.T) {
 
 func mustLoadTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
 	t.Helper()
-	base := filepath.Join("testdata", "certs")
-
-	serverCert, err := tls.LoadX509KeyPair(filepath.Join(base, "server.pem"), filepath.Join(base, "server.key"))
-	if err != nil {
-		t.Fatalf("load server key pair: %v", err)
-	}
-	clientCert, err := tls.LoadX509KeyPair(filepath.Join(base, "client.pem"), filepath.Join(base, "client.key"))
-	if err != nil {
-		t.Fatalf("load client key pair: %v", err)
-	}
-
-	caBytes, err := os.ReadFile(filepath.Join(base, "ca.pem"))
-	if err != nil {
-		t.Fatalf("read CA: %v", err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caBytes) {
-		t.Fatalf("failed to parse CA certificate")
-	}
+	pool, serverCert, clientCert := generateTestCerts(t)
 
 	serverCfg := &tls.Config{
 		Certificates: []tls.Certificate{serverCert},
@@ -271,6 +287,15 @@ type fakeEAPTLSServer struct {
 	// standing in for an off-path peer injecting challenges into the
 	// conversation.
 	forgeChallenges bool
+
+	// fragmentSize caps the TLS data in one Access-Challenge. Zero means
+	// defaultEAPTLSFragmentSize.
+	fragmentSize int
+
+	// sentMoreFragments and receivedMoreFragments record that a packet
+	// carrying the More-Fragments flag went to, or came from, the client.
+	sentMoreFragments     bool
+	receivedMoreFragments bool
 
 	// The last answer sent, replayed when the client retransmits — the RADIUS
 	// server's duplicate-detection cache.
@@ -496,6 +521,9 @@ func (s *fakeEAPTLSServer) respond(msg *eapMessage) (*radiuslib.Packet, error) {
 		return s.challengeNext(), nil
 	}
 
+	if msg.Flags&eapTLSFlagMoreFragments != 0 {
+		s.receivedMoreFragments = true
+	}
 	complete, data, err := s.clientFragments.add(msg)
 	if err != nil {
 		s.t.Fatalf("add client fragment: %v", err)
@@ -610,11 +638,11 @@ func (s *fakeEAPTLSServer) nextServerFragment() ([]byte, uint8, int, bool) {
 		return nil, 0, 0, false
 	}
 
-	remaining := total - s.serverOffset
-	chunk := remaining
-	if chunk > defaultEAPTLSFragmentSize {
-		chunk = defaultEAPTLSFragmentSize
+	limit := s.fragmentSize
+	if limit == 0 {
+		limit = defaultEAPTLSFragmentSize
 	}
+	chunk := min(total-s.serverOffset, limit)
 
 	flags := uint8(0)
 	if !s.sentStart {
@@ -626,6 +654,7 @@ func (s *fakeEAPTLSServer) nextServerFragment() ([]byte, uint8, int, bool) {
 	}
 	if s.serverOffset+chunk < total {
 		flags |= eapTLSFlagMoreFragments
+		s.sentMoreFragments = true
 	}
 
 	fragment := make([]byte, chunk)
