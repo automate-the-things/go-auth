@@ -31,7 +31,7 @@ errors and tests.
   [architecture](credential-memory/architecture.md),
   [engineering](credential-memory/engineering.md)): how to build a credential,
   who destroys it, and the locked-memory limit to set.
-- [Credential residue register](security/credential-residues.md): the places
+- [Credential residue register](credential-memory/residues.md): the places
   where a dependency forces plaintext out of locked memory.
 - FIPS 140-3 ([user](fips/user.md), [architecture](fips/architecture.md),
   [engineering](fips/engineering.md)): how to activate it, and which backends

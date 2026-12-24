@@ -22,7 +22,7 @@ enclave is, see [architecture.md](architecture.md#what-a-memory-enclave-is).
 |---|---|---|
 | `enclave.NewMemorySized(n)`, filled in `WithBytes`, then frozen | the value is generated or decoded here | none |
 | `enclave.NewMemory(b)` | the value was read into a `[]byte` you own | none; `b` is wiped for you |
-| `enclave.NewMemory([]byte(s))` | the value exists only as a Go string (environment variable, YAML, flag) | `s` itself, which cannot be wiped; see R7 in the [register](../security/credential-residues.md) |
+| `enclave.NewMemory([]byte(s))` | the value exists only as a Go string (environment variable, YAML, flag) | `s` itself, which cannot be wiped; see R7 in the [register](residues.md) |
 
 Most programs need only `NewMemory`:
 

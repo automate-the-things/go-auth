@@ -52,7 +52,7 @@ The backend deliberately does not:
   that text as untrusted when displaying or logging it.
 - **Credentials stay in locked memory** up to the protocol library. What the
   library copies outside it is residue R3 in the
-  [credential residue register](../security/credential-residues.md).
+  [credential residue register](../credential-memory/residues.md).
 
 ## Decisions
 

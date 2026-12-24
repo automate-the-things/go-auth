@@ -102,7 +102,7 @@
 // both with ErrFIPSUnsupported, refuses an omitted Algorithm too — set SHA256
 // or SHA512 explicitly — and the derivation re-checks before every HMAC, so no
 // configuration reaches that panic. There is no build tag: the same binary
-// serves both deployments. See docs/fips.md.
+// serves both deployments. See docs/fips/engineering.md.
 //
 // # Thread Safety
 //

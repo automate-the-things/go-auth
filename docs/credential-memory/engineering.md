@@ -156,7 +156,7 @@ whatever its build tags. It lists each `WithBytes`, `credential.WithBytes` and
 - a call site is not in the list;
 - a listed site is gone;
 - the list uses a residue ID that has no row in the
-  [register](../security/credential-residues.md).
+  [register](residues.md).
 
 To add a call site, add its line to the allow list. Mark it `internal` if the
 plaintext stays inside the borrow or in the process's own primitive. Otherwise

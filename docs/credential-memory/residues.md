@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 
 go-auth holds every credential in a go-enclave `enclave.ByteAccess`
-([credential memory](../credential-memory/architecture.md)). This register lists every place where
+([credential memory](architecture.md)). This register lists every place where
 plaintext must nevertheless leave locked memory because a dependency accepts
 it only as a `string`, keeps its own copy, or derives state from it. The rule
 ([#3](https://github.com/jeremyhahn/go-auth/issues/3)) is

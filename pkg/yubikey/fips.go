@@ -1,10 +1,9 @@
 // FIPS activation gate for the YubiCloud validator.
 //
-// Company FIPS boundary ruling 1 (2026-08-20) is one artifact for both markets:
-// every binary is built FIPS-capable and FIPS is *activated at deployment*
-// with GODEBUG=fips140=only. Product ruling 7 says what an interop surface does
-// when that happens — restrict to approved options, or be "disabled with a
-// clear typed error".
+// go-auth has one build for FIPS and non-FIPS deployments, and FIPS is
+// *activated at deployment* with GODEBUG=fips140=only. A component whose
+// protocol needs a non-approved primitive then restricts itself to approved
+// options, or is disabled with a clear typed error.
 //
 // pkg/yubikey is the restrict case. Yubico Validation Protocol 2.0 signs every
 // request and response with HMAC-SHA-1, which fips140=only refuses, so the
@@ -31,7 +30,7 @@ import (
 // it when the YubiCloud validator — explicitly or as the package default —
 // would be used, and HTTPValidator returns it from every entry point. A caller
 // that must validate OTPs under FIPS 140-3 injects an OTPValidator for an
-// approved service; see docs/fips.md.
+// approved service; see docs/fips/user.md.
 var ErrFIPSUnsupported = errors.New("yubikey: YubiCloud validator unavailable under FIPS 140-only mode: " +
 	"Yubico Validation Protocol 2.0 signs with HMAC-SHA-1, which is not an approved primitive")
 

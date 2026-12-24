@@ -38,7 +38,7 @@ cleanly. The session is not handed to the caller.
   retry limits and lockout belong to the token.
 - **The PIN leaves locked memory at the binding.** The C interface receives a
   copy that go-auth cannot wipe. See R6 in the
-  [credential residue register](../security/credential-residues.md).
+  [credential residue register](../credential-memory/residues.md).
 
 ## What it does not do
 

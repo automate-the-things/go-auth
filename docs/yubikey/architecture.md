@@ -42,7 +42,7 @@ hold:
 - **The transport must be HTTPS.** The OTP travels in the query string, and
   signing does not hide it. go-auth does not reject an `http` endpoint.
 - **The OTP leaves locked memory in the HTTP client.** See R5 in the
-  [credential residue register](../security/credential-residues.md). The API key
+  [credential residue register](../credential-memory/residues.md). The API key
   does not travel in the request.
 
 ## FIPS

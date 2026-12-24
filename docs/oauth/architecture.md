@@ -64,7 +64,7 @@ The general model is in [credential memory](../credential-memory/architecture.md
 - **Copies outside locked memory:** `net/http` and `crypto/tls` hold request and
   response bytes and `Authorization` headers, and the JWT parser accepts only
   strings. These are the R5 entries of the
-  [credential residue register](../security/credential-residues.md).
+  [credential residue register](../credential-memory/residues.md).
 
 ## Design choices
 

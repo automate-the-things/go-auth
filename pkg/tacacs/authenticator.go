@@ -5,7 +5,7 @@
 // XORed over the body). It is the only body encoding the protocol defines, so
 // a conforming TACACS+ client cannot avoid MD5. Under GODEBUG=fips140=only the
 // constructors therefore return ErrFIPSUnsupported (fips.go) rather than
-// shipping a backend that panics on first use. See docs/fips.md.
+// shipping a backend that panics on first use. See docs/fips/engineering.md.
 
 package tacacs
 
@@ -60,7 +60,7 @@ type Authenticator struct {
 	// crypt can run: a new session expects seq 1, and a client rejects odd
 	// sequence numbers. So nothing reads the slice after the borrow ends, and
 	// Close can unmap it. A tacplus upgrade must re-check this; see residue R3
-	// in docs/security/credential-residues.md.
+	// in docs/credential-memory/residues.md.
 	secret      enclave.ByteAccess
 	privLevel   uint8
 	timeout     time.Duration

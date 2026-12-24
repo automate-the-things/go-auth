@@ -9,7 +9,7 @@
 // NewAuthenticator refuses to construct around this validator. init() still
 // installs it as the package default in every build. The rest of pkg/yubikey
 // is unaffected: an injected OTPValidator that speaks to an approved
-// validation service works normally. See docs/fips.md.
+// validation service works normally. See docs/fips/engineering.md.
 
 package yubikey
 

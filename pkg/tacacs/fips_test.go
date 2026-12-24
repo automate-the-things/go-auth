@@ -110,7 +110,7 @@ func TestAuthenticateRefusesWhenFIPSIsActive(t *testing.T) {
 
 // TestFIPSActivationRefusesTACACS is the end-to-end proof: it re-executes this
 // test binary with GODEBUG=fips140=only, which is exactly how a deployment
-// activates FIPS under boundary ruling 1, and asserts the real probe reports
+// activates FIPS, and asserts the real probe reports
 // the runtime's refusal and the constructors fail closed without panicking.
 func TestFIPSActivationRefusesTACACS(t *testing.T) {
 	if os.Getenv(subprocessEnvKey) == "1" {

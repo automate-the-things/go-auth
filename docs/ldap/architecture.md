@@ -42,7 +42,7 @@ The backend stores nothing.
 - **Network.** A simple bind sends the password as is. Only LDAPS or StartTLS protects it, and plain `ldap://` is accepted without a warning. The choice belongs to the caller.
 - **Directory.** The server's answer to the bind is the whole decision. Whoever can impersonate the server can approve any login, so certificate verification matters as much as encryption.
 - **Username.** The caller validates it and escapes it for use in a DN before the call; see [user.md](user.md#handle-usernames-safely).
-- **Memory.** Passwords stay in locked memory except while a bind runs. What go-ldap keeps is residue R1 in the [residue register](../security/credential-residues.md).
+- **Memory.** Passwords stay in locked memory except while a bind runs. What go-ldap keeps is residue R1 in the [residue register](../credential-memory/residues.md).
 
 ## What it does not do
 
