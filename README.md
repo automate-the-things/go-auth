@@ -40,7 +40,7 @@ memory. If memory cannot be locked, building a credential fails with
 [Operational requirements](docs/credential-memory/user.md#operational-requirements) for
 the limit to set.
 
-## Example
+## Quick start
 
 This program checks a TOTP code through the service API. It needs no server.
 
@@ -131,8 +131,17 @@ validator refuse to run when it is active; see [FIPS 140-3](docs/fips/architectu
 ## Documentation
 
 - [Documentation index](docs/README.md)
+- [Roadmap](ROADMAP.md)
 - [Changelog](CHANGELOG.md)
-- [License](LICENSE.md) (Apache 2.0)
+
+## Development
+
+```bash
+make build              # compile every package
+make lint               # formatting, linters and workflow checks
+make test               # lint, then the unit tests
+make integration-test   # the Docker-based suites
+```
 
 ## Support
 
@@ -143,3 +152,7 @@ I'm also available for international consulting opportunities. Please let me kno
 https://github.com/sponsors/jeremyhahn
 
 https://www.linkedin.com/in/jeremyhahn
+
+## License
+
+Apache License 2.0; see [LICENSE.md](LICENSE.md).
