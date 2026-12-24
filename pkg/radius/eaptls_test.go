@@ -187,7 +187,7 @@ func TestAuthenticateEAPTLSMissingTLSConfig(t *testing.T) {
 
 func mustLoadTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
 	t.Helper()
-	base := filepath.Join("testdata", "certs")
+	base := generateTestCerts(t)
 
 	serverCert, err := tls.LoadX509KeyPair(filepath.Join(base, "server.pem"), filepath.Join(base, "server.key"))
 	if err != nil {

@@ -1,2 +1,5 @@
 go.work
 go.work.sum
+
+# Test keys are generated at test time
+*.key
