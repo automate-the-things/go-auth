@@ -85,7 +85,7 @@ apart.
 
 The integration tests start an LDAP stub server in the test process, so they need no directory and no environment variables.
 
-- **Unit:** step order, input validation, dial and bind errors, the dial timeout, password ownership (`TestNewAuthenticatorDestroysServicePasswordOnRefusal`, `TestWithServiceAccountTwiceDestroysTheReplacedPassword`), wiping of bind strings (`TestBindStringsAreWipedAfterAuthenticate`) and closing during a call (`TestCloseWaitsForInFlightAuthenticate`).
+- **Unit:** step order, input validation, dial and bind errors, that the timeout option is stored, password ownership (`TestNewAuthenticatorDestroysServicePasswordOnRefusal`, `TestWithServiceAccountTwiceDestroysTheReplacedPassword`), wiping of bind strings (`TestBindStringsAreWipedAfterAuthenticate`) and closing during a call (`TestCloseWaitsForInFlightAuthenticate`).
 - **Integration:** success, a wrong password, a failed service bind, LDAPS, StartTLS, and a refused StartTLS that must not bind in clear (`TestLDAPAuthenticateStartTLSRefused`). `TestLDAPSearch` and `TestLDAPStubShutdownWithLiveClient` exercise go-ldap and the stub, not this package.
 
 The TLS tests set `InsecureSkipVerify`, so certificate verification is not covered.

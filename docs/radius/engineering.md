@@ -109,6 +109,6 @@ look for its cause in the server's log.
 
 The integration tests carry the `integration` build tag and live in `test/integration/radius`. They expect FreeRADIUS on the loopback interface, at UDP port 1812 and RadSec port 2083. The Docker image provides it, configured from `pkg/radius/testdata/server`. Their certificates are the tracked files in `pkg/radius/testdata/certs`.
 
-- **Unit:** options and defaults, both transports, resending, cancellation, secret ownership, and closing during a call. EAP-TLS runs against an in-process fake server, including forged replies (`TestAuthenticateEAPTLSDiscardsForgedReject`, `TestAuthenticateEAPTLSDiscardsForgedChallenge`) and a handshake without an accept (`TestAuthenticateEAPTLSRequiresAccessAccept`).
+- **Unit:** options and defaults, both transports, cancellation, secret ownership, and closing during a call. EAP-TLS runs against an in-process fake server, including forged replies (`TestAuthenticateEAPTLSDiscardsForgedReject`, `TestAuthenticateEAPTLSDiscardsForgedChallenge`) and a handshake without an accept (`TestAuthenticateEAPTLSRequiresAccessAccept`).
 - **FIPS:** `TestFIPSActivationRefusesRADIUS` runs the test binary again with `GODEBUG=fips140=only` and expects the refusal.
 - **Integration:** PAP success, wrong password and unknown user, each over UDP and RadSec, and EAP-TLS success over UDP.

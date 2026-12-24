@@ -112,8 +112,8 @@ unsealed data.
 ## Tests
 
 - `make tpm2-test` runs the unit tests against a mock provider. They cover
-  validation, error propagation, cleanup, concurrency and the destruction of
-  unsealed data.
+  validation, error propagation, concurrency and the destruction of unsealed
+  data. They do not assert that the session is closed.
 - `make tpm2-integration-test` runs `test/integration/tpm2` (build tag
   `integration`) against a software TPM in Docker. It covers right and wrong
   passwords, PCR policies, hash algorithms, bad handles, an absent device,

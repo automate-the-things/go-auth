@@ -12,7 +12,7 @@ You need:
 - The server's address with its port. The usual ports are 1812 for UDP and 2083 for RadSec.
 - The shared secret the server has for this client. Use a long random one.
 - For RadSec, the CA that signed the server's certificate.
-- For EAP-TLS, a client certificate and key, and the CA and name of the server's EAP certificate.
+- For EAP-TLS, a client certificate and key, and the CA and name of the server's EAP certificate. The server must offer EAP-TLS as its first EAP method (FreeRADIUS: `default_eap_type = tls`).
 - Permission to lock memory; see [credentials](../credential-memory/user.md#operational-requirements).
 
 This backend is not available when FIPS is active; see [FIPS](../fips/user.md).
@@ -174,6 +174,7 @@ err = service.Login(ctx, api.LoginRequest{
 | `radius: access rejected` | Wrong username or password, a locked or expired account, or server policy. With EAP-TLS, also a failed handshake: an untrusted or expired certificate on either side, or a wrong or missing `ServerName` |
 | The deadline passes | Wrong address, a firewall, a server that does not know this client, or a **wrong shared secret**: replies that do not verify are ignored |
 | `radius: non-authentic response` | Wrong shared secret, seen when `WithMaxPacketErrors` is set. Setting it to a small number is a quick way to tell this from a dead server |
+| `connection refused` over UDP | Nothing listens on that port. The login can fail at once, even with `WithRetry` |
 | A TLS or certificate error at once | RadSec: the server's certificate is untrusted or does not match the address |
 | `radius: eap-tls exceeded the maximum number of round trips` | The EAP-TLS handshake is not progressing. Check the certificates and `ServerName`, then the server's log |
 | `radius: unexpected response code Access-Challenge` | The server wants a second step, such as a one-time code. This is not supported with a password login |

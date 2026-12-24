@@ -67,9 +67,9 @@ The native provider resolves the token as follows:
   and module, so logins that share a module must not overlap each other or any
   other use of that module in the process.
 - The context is checked before `Open` and before the login, but not inside
-  `Open`. A call into the module that is in progress cannot be interrupted. If the context is done by the time of
-  `Logout`, the provider skips `C_Logout`, still closes the session, and
-  returns the context error.
+  `Open`. A call into the module that is in progress cannot be interrupted. If
+  the context is done by the time of `Logout`, the provider skips `C_Logout`,
+  still closes the session, and returns the context error.
 
 ## Errors
 

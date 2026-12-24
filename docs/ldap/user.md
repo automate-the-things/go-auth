@@ -188,8 +188,8 @@ err = service.Login(ctx, api.LoginRequest{
 | `ldap: dial failed` | Wrong host or port, a firewall, or, with `ldaps://`, a certificate that is untrusted or does not match the host |
 | `ldap: starttls failed` mentioning `ServerName` | Set `ServerName` in the TLS configuration |
 | `ldap: starttls failed`, otherwise | The server does not offer StartTLS, or its certificate is not trusted |
-| `ldap: service bind failed` | Wrong service-account DN or password |
-| `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN (it must contain `%s` exactly once), or the account is locked or expired |
+| `ldap: service bind failed` | Wrong service-account DN or password, or the connection failed during the bind |
+| `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN (it must contain `%s` exactly once), the account is locked or expired, or the connection failed during the bind |
 | A login hangs | The server accepted the connection but stopped answering. `WithTimeout` covers only connecting, and a context deadline does not stop a login in progress |
 | `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements) |
 
