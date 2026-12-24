@@ -74,7 +74,9 @@ func newReleaseFixtureWith(t *testing.T, changelog string, fragments map[string]
 		t.Fatalf("write agent-git.sh stub: %v", err)
 	}
 	copyFile(t, filepath.Join(repoRoot, "Makefile"), filepath.Join(f.work, "Makefile"))
-	copyFile(t, filepath.Join(repoRoot, "mk", "release-alpha.mk"), filepath.Join(f.work, "mk", "release-alpha.mk"))
+	for _, include := range []string{"go-tags.mk", "release-alpha.mk"} {
+		copyFile(t, filepath.Join(repoRoot, "mk", include), filepath.Join(f.work, "mk", include))
+	}
 	writeFile(t, filepath.Join(f.work, "VERSION"), "0.0.1-alpha\n")
 	copyFile(t, filepath.Join(repoRoot, "scripts", "changelog-assemble.sh"), filepath.Join(f.work, "scripts", "changelog-assemble.sh"))
 	writeFile(t, filepath.Join(f.work, "CHANGELOG.md"), changelog)
