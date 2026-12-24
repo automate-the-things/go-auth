@@ -82,8 +82,9 @@ if err != nil {
 defer auth.Close()
 
 if err := auth.Authenticate(ctx, code); err != nil {
-    // Reject the login. Do not tell the user why.
+    return errors.New("login refused") // do not tell the user why
 }
+// Grant access only from here on.
 ```
 
 Use the same algorithm, digits and period as at enrollment. If your seeds are
@@ -105,12 +106,26 @@ next, err := auth.ValidateCounter(ctx, code, counter)
 if err != nil {
     return err // keep the old counter; next is 0 here
 }
-// Store next atomically, before you grant access.
+// Replace the stored counter only if it still has the value you read.
+won, err := store.AdvanceCounter(ctx, user, counter, next)
+if err != nil {
+    return err
+}
+if !won {
+    return errors.New("login refused") // another request used this code
+}
 ```
+
+`store.AdvanceCounter` stands for your own storage code. It must compare and
+write in one step, such as
+`UPDATE otp SET counter = $next WHERE user_id = $user AND counter = $stored`,
+and report whether a row changed. A plain write is not enough: two requests with
+the same code could both read the old counter and both be let in.
 
 If the user generated codes without submitting them, their device is ahead of
 your counter. Try a small number of later counters, count that as one attempt,
-and store the value returned by the match.
+and store the value returned by the match, still on the condition that the
+stored counter has not changed.
 
 ## Change the settings
 

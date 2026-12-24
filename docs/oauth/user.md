@@ -88,7 +88,12 @@ defer auth.Close()
 Then, for each request:
 
 ```go
-bearer, err := enclave.NewMemory([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
+scheme, value, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+value = strings.TrimLeft(value, " ")
+if !strings.EqualFold(scheme, "Bearer") || value == "" {
+    return errors.New("no bearer token") // respond with 401
+}
+bearer, err := enclave.NewMemory([]byte(value))
 if err != nil {
     return err
 }
@@ -239,6 +244,10 @@ if identity.Subject == "" {
 // identity.Subject identifies the user at this provider.
 ```
 
+Use the subject, not an email address or phone number, to recognize a user. If
+you must rely on an address or number, take it and its verified flag together
+from one source: the result of `GetUserInfo` or of `ValidateIDToken`.
+
 For a provider without OpenID Connect, such as GitHub, leave out `OIDC` and
 `Validation`, and call the provider's own API with the access token.
 
@@ -246,7 +255,7 @@ For a provider without OpenID Connect, such as GitHub, leave out `OIDC` and
 
 ```go
 if token.RefreshToken() == nil {
-    // The provider issued none. Log in again.
+    return errors.New("no refresh token") // log in again
 }
 next, err := auth.RefreshToken(ctx, token.RefreshToken())
 if err != nil {

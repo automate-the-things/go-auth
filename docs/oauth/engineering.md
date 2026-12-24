@@ -69,7 +69,7 @@ Printing a `Token` or a `Verifier` shows no credential.
 | `TokenClaims` | `ValidateToken`: `Subject`, `Issuer`, `Audience`, `ExpiresAt`, `IssuedAt`, `NotBefore`, `Scopes`, `Email`, `EmailVerified`, `Name`, `Groups`, `Custom`. Methods `Valid()`, `ValidWithClockSkew(skew)` |
 | `IDTokenClaims` | `ValidateIDToken`: the standard OIDC claims |
 | `UserInfo` | `GetUserInfo`: the standard OIDC claims. Non-standard ones are not kept |
-| `IdentityClaims` | `GetIdentityClaims`, or `MergeIdentityClaims(idToken, userInfo)`: UserInfo wins for profile fields. If its subject differs from the ID token's, the result has no profile claims |
+| `IdentityClaims` | `GetIdentityClaims`, or `MergeIdentityClaims(idToken, userInfo)`: UserInfo wins for profile fields. If its subject differs from the ID token's, the result has no profile claims. Before you rely on an email address or phone number, read it and its verified flag together from `UserInfo` or from `IDTokenClaims` |
 
 Introspection does not fill `Groups` or `Custom`, and uses the response's
 `username` when it has no `sub`.

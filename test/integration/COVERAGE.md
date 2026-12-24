@@ -43,7 +43,7 @@ Files: `auth/softHSM_integration_test.go` (PKCS#11, YubiKey) and
 |---|---|---|
 | Login through the PKCS#11 backend | `TestPKCS11SoftHSMIntegration` | `TestPKCS11Wrapper` |
 | Login through the OAuth backend, valid and invalid token | `TestOAuthIntegration_WithAPIService` | |
-| Fallback to the next backend after a refusal | `TestPKCS11FallbackToYubiKey`, with a stub YubiKey validator | `TestLoginFallbackOnFailure` |
+| Fallback to the next backend after a failure | `TestPKCS11FallbackToYubiKey`, with a stub YubiKey validator | `TestLoginFallbackOnFailure` |
 | `Login` destroys the submitted credential | `TestOAuthIntegration_WithAPIService` | `TestLoginDestroysRequestCredentialsOnEveryPath` |
 | Selection of one backend among several | none | `TestLoginPreferredBackend` |
 | Refusal of an unknown backend name | none | `TestLoginUnknownBackend` |
@@ -153,7 +153,7 @@ File: `auth/softHSM_integration_test.go`.
 | Capability | Integration test | Unit test |
 |---|---|---|
 | Correct PIN on a token selected by label | `TestPKCS11SoftHSMIntegration` | |
-| Wrong PIN refused | `TestPKCS11FallbackToYubiKey`; the refusal is seen through the fallback | |
+| Wrong PIN refused | none; `TestPKCS11FallbackToYubiKey` sends one, but checks only that the login falls back | |
 | Token selected by slot | none | |
 | Cancellation | none | `TestAuthenticateRespectsContextCancel` |
 | Hardware token | none | |
@@ -201,8 +201,9 @@ File: `tpm2/tpm2_integration_test.go`. `pkg/tpm2` takes its TPM access from a
 | Wrong password refused | `TestAuthenticateFailureWrongPassword`, `TestAuthenticateDifferentPasswords` | |
 | PCR policy | `TestAuthenticatePCRPolicy` | |
 | A PCR selection that does not match is refused | `TestAuthenticateMultiplePCRs` | |
-| SHA-256 and SHA-384 PCR banks | `TestAuthenticateHashAlgorithms` | |
-| SHA-1 and SHA-512 PCR banks | none | |
+| SHA-256 PCR bank | `TestAuthenticatePCRPolicy` | |
+| SHA-1, SHA-384 and SHA-512 PCR banks | none | |
+| SHA-384 sealed object opened with its password | `TestAuthenticateHashAlgorithms` | |
 | Refusal after a PCR value changes | none | |
 | Invalid handle refused | `TestAuthenticateInvalidHandle` | |
 | TPM not available | `TestAuthenticateTPMUnavailable` | |

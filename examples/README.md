@@ -66,6 +66,17 @@ CGO_ENABLED=1 go run basic_example.go
 
 Set the server URL and the user DN template.
 
+The second half of the example uses StartTLS, which also needs the server's name
+to check its certificate. Import `crypto/tls` and add this option next to
+`WithStartTLS()`, with your server's name:
+
+```go
+ldapauth.WithTLSConfig(&tls.Config{
+	ServerName: "ldap.example.com",
+	MinVersion: tls.VersionTLS12,
+}),
+```
+
 ### RADIUS and TACACS+
 
 Set the server address and the shared secret. The address must include the port;
@@ -73,7 +84,8 @@ there is no default. Servers usually listen on 1812 for RADIUS and 49 for
 TACACS+.
 
 For EAP-TLS, also set the client certificate and key paths. In the example's
-`tls.Config`, set `RootCAs` to your CA and `InsecureSkipVerify` to `false`.
+`tls.Config`, set `RootCAs` to your CA, `ServerName` to the name in the RADIUS
+server's certificate, and `InsecureSkipVerify` to `false`.
 
 ### PKCS#11
 

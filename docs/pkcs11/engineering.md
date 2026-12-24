@@ -114,5 +114,6 @@ an error does not always mean that the PIN was refused.
   Docker. The tests are in `test/integration/auth` (build tags `integration`,
   `pkcs11` and cgo) and skip when the SoftHSM module is absent.
   `TestPKCS11SoftHSMIntegration` covers a login, and
-  `TestPKCS11FallbackToYubiKey` a rejected PIN followed by another backend.
+  `TestPKCS11FallbackToYubiKey` the use of another backend after a PKCS #11
+  failure. It sends a wrong PIN, but does not check that the PIN is what failed.
 - No test covers concurrent logins or a hardware token.

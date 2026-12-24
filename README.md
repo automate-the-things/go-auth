@@ -43,6 +43,7 @@ the limit to set.
 ## Quick start
 
 This program checks a TOTP code through the service API. It needs no server.
+Save it as `main.go` in your module, then run `go mod tidy` and `go run .`:
 
 ```go
 package main
