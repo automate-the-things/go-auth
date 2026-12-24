@@ -152,7 +152,8 @@ case errors.Is(err, context.DeadlineExceeded):
 case errors.Is(err, radius.ErrRejected):
 	// The RADIUS server refused the credentials.
 default:
-	// Log err on the server, and show the user a generic message.
+	// Show the user a generic message. Before you log err, check each
+	// backend's engineering page: some errors must not be logged as they are.
 }
 ```
 

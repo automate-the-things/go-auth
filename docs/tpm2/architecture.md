@@ -47,6 +47,14 @@ a PCR policy unseals in any platform state, whatever `PCRSelection` says.
 - **The host sees the unsealed data** while the provider moves it into locked
   memory. A compromised host that passes the PCR check can unseal the object.
 
+## Alternatives not taken
+
+| Alternative | Why not |
+|---|---|
+| Return the unsealed data from the session as a byte slice | The plaintext would stay on the ordinary heap. The session returns an enclave, and the authenticator destroys it |
+| Ignore data that a session returns together with an error | It would stay alive. It is destroyed as well |
+| Accept a nil pointer of a concrete type as "no data" | The authenticator tells absent from present with a nil check, which such a value passes, and a method call on it panics. A session returns a plain `nil` |
+
 ## What it does not do
 
 - It is not a secret store: callers never see the unsealed data.

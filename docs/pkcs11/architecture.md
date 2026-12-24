@@ -41,6 +41,13 @@ handed to the caller.
   copy that go-auth cannot wipe. See R6 in the
   [credential residue register](../credential-memory/residues.md).
 
+## Alternatives not taken
+
+The PIN is not given to the PKCS#11 binding as an ordinary string copy, because
+a Go string cannot be wiped. The binding accepts only a string, so it is lent
+one whose bytes are zeroed when the login returns. This does not reach the copy
+that the binding makes for C; see [Trust boundaries](#trust-boundaries).
+
 ## What it does not do
 
 - It does not map a token to a user. The PIN proves access to the configured

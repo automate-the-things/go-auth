@@ -374,8 +374,8 @@ not rely on this for token and introspection requests. If every attempt gets
 The JWKS client is separate and does not use `Timeout`, `TLSConfig` or
 `InsecureSkipVerify`. A private certificate authority for the JWKS host must be
 in the system trust store. If the first fetch fails, `NewAuthenticator` still
-succeeds: the library logs the failure to the default `slog` logger, and
-local JWT validation fails with `ErrInvalidToken` until the keys can be fetched.
+succeeds, and local JWT validation fails with `ErrInvalidToken` until the keys
+can be fetched. The failure is only logged; see [Observability](#observability).
 
 `http://` URLs are not refused.
 
@@ -409,6 +409,24 @@ others are in `pkg/oauth/errors.go`.
 `enclave.ErrLockedMemoryUnavailable` stays matchable through the wrapping. There
 is no fallback to ordinary memory. Some errors include response text from the
 provider, so treat them as log data, not as messages for end users.
+
+## Observability
+
+The package has no logging calls of its own and emits no metrics. One dependency
+logs: the JWKS client writes a failed key set fetch to the default `slog`
+logger. `NewAuthenticator` still succeeds in that case, so this log line is the
+only early sign that JWT validation will fail. To capture it, set your handler
+with `slog.SetDefault` before calling `NewAuthenticator`.
+
+Record the outcome of each call and the error that it matches. Alert on
+`ErrIntrospectionFailed`, `ErrOIDCDiscoveryFailed` and
+`ErrCredentialUnavailable`: they point to the provider or the configuration
+rather than to the user. An unreachable key set gives `ErrInvalidToken`, the
+same as a forged token, so a sudden rise in that error deserves a look too.
+`GetIdentityClaims` ignores a UserInfo failure and does not report it.
+
+Never log tokens. A `Token` or `Verifier` prints without its credential, but a
+copy taken out of its enclave does not have that protection.
 
 ## Tests
 

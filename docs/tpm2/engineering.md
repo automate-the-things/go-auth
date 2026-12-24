@@ -98,6 +98,17 @@ Provider errors pass through unchanged. Several failures in one call are
 joined, so use `errors.Is`. A nil `provider` with none installed gives an
 untyped `tpm2: system provider unavailable; configure a TPM provider`.
 
+## Observability
+
+The package emits no logs or metrics. The returned error is the only signal.
+What the provider logs is up to the application that supplies it.
+
+Record the sealed handle, the outcome and the error. Alert on `ErrPCRMismatch`,
+which means that the platform state has changed, and on `ErrTPMUnavailable`.
+Count `ErrInvalidPassword` as a refused login. These depend on the provider
+mapping its failures to them. A provider must never log the password or the
+unsealed data.
+
 ## Tests
 
 - `make tpm2-test` runs the unit tests against a mock provider. They cover

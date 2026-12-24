@@ -88,6 +88,18 @@ These have no sentinel in this package:
 - Connection errors are returned as they come from `net` or `crypto/tls`.
 - A failed EAP-TLS handshake is returned only if the server then sends an Access-Accept. Otherwise the caller sees what the server did: usually `ErrRejected`, or a deadline.
 
+## Observability
+
+The package emits no logs or metrics. The returned error is the only signal.
+Resent requests and discarded replies are not reported.
+
+Record the username, the server, the duration and the outcome of each login.
+Count `ErrRejected` apart from the rest: it is the server's refusal, while a
+deadline or a connection error means that no usable answer arrived. With
+EAP-TLS, record the configured identity, because the username may be ignored. A
+failed EAP-TLS handshake usually shows only as `ErrRejected` or a deadline, so
+look for its cause in the server's log.
+
 ## Tests
 
 | Command | Runs |

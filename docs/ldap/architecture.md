@@ -44,6 +44,13 @@ The backend stores nothing.
 - **Username.** The caller validates it and escapes it for use in a DN before the call; see [user.md](user.md#handle-usernames-safely).
 - **Memory.** Passwords stay in locked memory except while a bind runs. What go-ldap keeps is residue R1 in the [residue register](../credential-memory/residues.md).
 
+## Alternatives not taken
+
+| Alternative | Why not |
+|---|---|
+| Give go-ldap an ordinary string copy of the password | A Go string cannot be wiped. go-ldap accepts only a string, so it is lent one whose bytes are zeroed when the bind returns |
+| Check the URL before applying the options | A password passed in an option would be unknown to the constructor when it refuses, and would not be destroyed |
+
 ## What it does not do
 
 - Search the directory, read attributes, or resolve groups and roles. All users must fit one DN pattern.

@@ -105,6 +105,21 @@ against the fixed `otp.Config.Counter`. The adapter keeps no counter, so it is
 not suitable for HOTP. Use a custom handler around
 `(*otp.Authenticator).ValidateCounter`, and store the counter that it returns.
 
+## Observability
+
+The package emits no logs or metrics. The returned error is the only signal, and
+a successful `Login` says nothing about how it succeeded: not which backend
+accepted, nor that earlier ones failed. If you need that, name the backend in
+each request, or wrap each `Handler` and record its result.
+
+Record the username, the requested backend, the duration and the outcome. A
+failed login joins one error per backend, each prefixed with the backend's name.
+Before you log it, check the engineering page of every registered backend for
+errors that must not be logged as they are.
+
+`Login` can also return an error after a backend accepted, when a credential
+could not be wiped. Record that as a fault, not as a refused login.
+
 ## Tests
 
 `pkg/api/api_test.go` covers selection, order, error aggregation and

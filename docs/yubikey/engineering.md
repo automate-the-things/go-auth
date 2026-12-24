@@ -84,6 +84,18 @@ validator unavailable; configure a validator implementation`.
   line gives `ErrInvalidOTP`.
 - Transport errors pass through unchanged. Do not log or display them as is.
 
+## Observability
+
+The package emits no logs or metrics. The returned error is the only signal.
+
+Record the user, the outcome and the error that it matches. Log a fixed message
+for a transport error, not the error itself; see [Errors](#errors).
+`ErrInvalidOTP` covers every refusal by the service, including a wrong client
+ID, so a sudden rise can mean a configuration fault. Alert on
+`ErrResponseNonceMismatch`, `ErrResponseOTPMismatch` and
+`ErrResponseSignatureInvalid`: the answer did not match the request or was not
+signed with your key.
+
 ## Tests
 
 - `make yubikey-test` runs the unit tests: construction, ownership, `Close`

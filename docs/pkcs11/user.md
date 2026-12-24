@@ -108,8 +108,8 @@ defer cancel()
 err := auth.Authenticate(ctx, pin)
 ```
 
-A deadline stops the login between steps. It does not interrupt a token that
-is slow to answer.
+The deadline is checked before the module is opened and before the login. It
+does not interrupt a token that is slow to answer.
 
 ## Serve several logins
 

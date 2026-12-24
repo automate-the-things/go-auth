@@ -66,8 +66,8 @@ The native provider resolves the token as follows:
   finalizes and unloads it afterwards. PKCS#11 initialization is per process
   and module, so logins that share a module must not overlap each other or any
   other use of that module in the process.
-- The native provider checks the context between calls into the module. It
-  cannot interrupt a call in progress. If the context is done by the time of
+- The context is checked before `Open` and before the login, but not inside
+  `Open`. A call into the module that is in progress cannot be interrupted. If the context is done by the time of
   `Logout`, the provider skips `C_Logout`, still closes the session, and
   returns the context error.
 
@@ -94,6 +94,16 @@ two are joined, so use `errors.Is`. The native provider returns:
 - the module's own code, as `Error` from `github.com/miekg/pkcs11`, for
   everything else. A rejected PIN is `CKR_PIN_INCORRECT` and a locked one
   `CKR_PIN_LOCKED`.
+
+## Observability
+
+The package emits no logs or metrics. The returned error is the only signal.
+What the vendor module writes is up to the vendor.
+
+Record the token label or slot, the outcome and the token's own error code.
+Alert on `CKR_PIN_LOCKED`, and watch for repeated `CKR_PIN_INCORRECT`: the token
+counts attempts, and go-auth does not. A failed logout also fails the login, so
+an error does not always mean that the PIN was refused.
 
 ## Tests
 

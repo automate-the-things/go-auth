@@ -53,6 +53,12 @@ The service persists nothing and opens no connections of its own.
   code or PIN is valid, not that it belongs to the named user. The caller must
   make that link.
 
+## Alternatives not taken
+
+`Login` does not hide a failure to destroy a credential, even when a backend has
+accepted the login. The error is returned, so that the caller learns that the
+credential could not be wiped.
+
 ## What it does not do
 
 The service has no rate limiting, account lockout, logging, metrics, sessions

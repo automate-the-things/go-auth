@@ -67,18 +67,19 @@ The general model is in [credential memory](../credential-memory/architecture.md
   strings. These are the R5 entries of the
   [credential residue register](../credential-memory/residues.md).
 
-## Design choices
+## Alternatives not taken
 
-- Tokens and verifiers are never returned as strings, because a Go string cannot
-  be wiped.
-- A verifier's value cannot be read back out, so it cannot be copied into an
-  external session store. A caller with its own sealed copy hands it in instead.
-- Callers cannot override the challenge or other protocol parameters, so the
-  verifier always matches the URL.
-- JWTs must be signed with an asymmetric algorithm. HMAC-signed tokens are
-  refused.
-- Claims that cannot be sealed into locked memory fail the call. They are not
-  cached in the clear.
+| Alternative | Why not |
+|---|---|
+| Return tokens and verifiers as strings | A Go string cannot be wiped |
+| Let the caller read a verifier back out, for an external session store | It would produce such a string and undo what the enclave is for. A caller with its own sealed copy hands it in instead |
+| Escape the verifier when building the request | Escaping would put a copy on the ordinary heap. The verifier is checked against the RFC 7636 character set instead, which needs no escaping |
+| Let `additionalParams` override protocol parameters | An overridden challenge no longer matches the verifier. The login then fails later, at the token endpoint, with nothing pointing at the cause |
+| Accept unsigned or HMAC-signed tokens | A token could choose an algorithm that turns a public key into a shared secret |
+| Skip an `at_hash` check that cannot be done | It would fail open. The ID token is refused |
+| Cache claims in ordinary memory when locked memory is refused | Nothing falls back to ordinary memory. The call fails |
+| An unbounded UserInfo cache | Anyone able to present distinct access tokens could grow locked memory without limit |
+| Evict after allocating a new cache entry | The allocation is the step that a full memory budget refuses, so anything freed after it is freed too late |
 
 ## What it does not do
 

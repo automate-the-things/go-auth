@@ -100,6 +100,18 @@ While enforced:
 immediately before the HMAC is keyed. Outside enforcement none of these limits
 apply. Seeds from `GenerateProtectedSecret` are always long enough.
 
+## Observability
+
+The package emits no logs or metrics. The returned error is the only signal.
+
+Record the user, the outcome and the time of each attempt, and count failures
+per user: the package does not limit attempts. `ErrInvalidCode` also covers a
+missing code and a closed authenticator. Test for `ErrMissingCode` and
+`enclave.ErrEnclaveDestroyed` first to keep those out of the failure count.
+
+Never log what `Generate`, `EncodeSecret` or `ProvisioningURI` return. The first
+is a live code and the other two contain the seed.
+
 ## Tests
 
 | Command | Runs |

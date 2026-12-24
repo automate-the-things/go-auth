@@ -65,6 +65,16 @@ Network and directory failures have no sentinel. They carry one of these prefixe
 
 Match the wrapped error with `ldap.IsErrorWithCode` from go-ldap, which looks through wrapping. `LDAPResultInvalidCredentials` alone does not say which bind failed: a wrong service-account password gives the same code.
 
+## Observability
+
+The package emits no logs or metrics. The returned error is the only signal.
+
+Record the username, the server, the duration and the outcome of each login.
+Keep the prefix of the error: `dial failed`, `starttls failed` and
+`service bind failed` are faults to alert on, while `user bind failed` is
+usually a wrong password. The LDAP result code alone does not tell the last two
+apart.
+
 ## Tests
 
 | Command | Runs |
