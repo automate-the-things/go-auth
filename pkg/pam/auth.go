@@ -74,8 +74,9 @@ func NewAuthenticator(service string, opener SessionOpener) (*Authenticator, err
 
 // Authenticate validates a user/password pair against the configured PAM
 // service. With the default opener it also applies the service's account
-// rules, so an expired account fails even with the right password. Every hidden
-// prompt is answered with the password, and a visible prompt fails the login.
+// rules, so an account they refuse, such as an expired one, fails even with the
+// right password. Every hidden prompt is answered with the password. A visible
+// prompt is refused with a conversation error, which normally fails the login.
 //
 // ctx is checked before the PAM calls; a call in progress is not interrupted.
 // A nil ctx means context.Background(). It returns ErrMissingUsername or

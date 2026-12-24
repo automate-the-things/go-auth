@@ -8,6 +8,8 @@ var (
 
 	// ErrInvalidToken indicates the token is malformed, has an invalid signature,
 	// has the wrong issuer or audience, or was reported inactive by introspection.
+	// It is also returned when a JWT is not yet valid or its signing key is
+	// unavailable.
 	ErrInvalidToken = errors.New("oauth: invalid token")
 
 	// ErrExpiredToken indicates an access token validated as a JWT has expired. An

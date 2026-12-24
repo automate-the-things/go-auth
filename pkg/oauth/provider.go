@@ -35,8 +35,10 @@ type Provider interface {
 	UserInfoURL() string
 }
 
-// ProviderConfig holds configuration for a custom OAuth provider. ProviderName
-// and TokenEndpoint are required; the other fields may be empty.
+// ProviderConfig holds configuration for a custom OAuth provider. CustomProvider
+// requires ProviderName and TokenEndpoint. NewAuthenticator also needs
+// AuthEndpoint for FlowAuthorizationCode, and IssuerURL for OIDC discovery when
+// TokenValidationConfig.Issuer is empty.
 type ProviderConfig struct {
 	ProviderName          string
 	AuthEndpoint          string

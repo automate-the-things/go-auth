@@ -15,7 +15,7 @@
 // the sealed policy.
 //
 // 3. If validation succeeds, the TPM unseals the secret; otherwise authentication
-// fails with ErrPCRMismatch.
+// fails with the error the TPM provider returns, such as ErrPCRMismatch.
 //
 // # Basic Usage
 //

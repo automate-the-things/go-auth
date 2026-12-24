@@ -30,8 +30,9 @@ type TPMSession interface {
 	// "absent" from "present" with a nil check, and a method call on a
 	// typed-nil enclave panics.
 	//
-	// A nil error means the user is authenticated, even when the returned enclave
-	// is nil. Return an error whenever the TPM did not unseal the data.
+	// A nil error counts as a successful unseal, even when the returned enclave
+	// is nil; authentication then fails only if destroying the data or Close
+	// fails. Return an error whenever the TPM did not unseal the data.
 	Unseal(ctx context.Context, handle Handle, password enclave.ByteAccess) (enclave.ByteAccess, error)
 	// Close terminates the TPM session.
 	Close(ctx context.Context) error
@@ -79,7 +80,7 @@ type Config struct {
 	// HashAlgorithm names the hash algorithm of the PCR bank: "SHA1", "SHA256",
 	// "SHA384" or "SHA512", in exactly that case. Any other non-empty value is
 	// refused. An empty value is passed to the provider as an empty string; no
-	// default is filled in, so the provider must choose one.
+	// default is filled in, and the provider must read it as SHA-256.
 	HashAlgorithm string
 }
 
@@ -158,7 +159,7 @@ func NewAuthenticator(cfg Config, provider TPMProvider) (*Authenticator, error) 
 // verification that the platform is in a trusted state.
 //
 // Errors from the provider and session are returned unchanged, or joined with
-// a Close error. ErrPCRMismatch and ErrInvalidPassword appear only if the
+// an error from destroying the data or from Close. ErrPCRMismatch and ErrInvalidPassword appear only if the
 // implementation returns them.
 //
 // The password is BORROWED and never destroyed here. The unsealed data is only

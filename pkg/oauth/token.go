@@ -34,7 +34,7 @@ type Token struct {
 	TokenType string
 
 	// Expiry is when the access token expires. It is zero when the provider sent
-	// no lifetime.
+	// no positive lifetime.
 	Expiry time.Time
 
 	// Scopes are the scopes granted to this token.
@@ -155,9 +155,9 @@ type TokenClaims struct {
 	// Groups are the user's group memberships (if present in claims).
 	Groups []string
 
-	// Custom contains the JWT claims not mapped to other fields. A "scope",
-	// "scopes", "scp" or "groups" claim of an unexpected type is dropped. It is
-	// empty for a token validated by introspection.
+	// Custom contains the JWT claims not mapped to other fields. A mapped claim
+	// of an unexpected type is dropped, not put here. Custom is empty for a token
+	// validated by introspection.
 	Custom map[string]interface{}
 }
 

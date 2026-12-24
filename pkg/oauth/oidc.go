@@ -12,12 +12,14 @@ type OIDCConfig struct {
 	// If empty, will attempt to construct from Issuer + "/.well-known/openid-configuration"
 	DiscoveryURL string
 
-	// SkipDiscovery disables fetching and uses Discovery, which must then be set.
+	// SkipDiscovery uses Discovery, which must then be set, instead of fetching.
+	// RefreshDiscovery still sends a request.
 	SkipDiscovery bool
 
 	// Discovery is the document used when SkipDiscovery is true; it is ignored
-	// otherwise and is never written by this package. It is not validated: call
-	// Discovery.Validate first. ID token signatures are verified with
+	// otherwise and is never written by this package. It is not validated. Only
+	// Issuer and UserInfoEndpoint are read; Discovery.Validate rejects a document
+	// with only those. ID token signatures are verified with
 	// TokenValidationConfig.JWKSURL, not with its JWKSUri.
 	Discovery *OIDCDiscoveryConfig
 

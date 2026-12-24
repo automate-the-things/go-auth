@@ -48,8 +48,9 @@ var (
 // not hide the EAP identity, which is sent before any TLS.
 //
 // FragmentSize is the largest TLS fragment, in bytes, carried by one EAP
-// message. Zero or a negative value selects 1010; larger values are capped at
-// 4096.
+// message. Zero or a negative value selects 1010; values above 4096 are reduced
+// to 4096. The whole RADIUS packet is also limited to 4096 bytes, so a fragment
+// near the cap cannot be sent.
 type EAPTLSConfig struct {
 	TLSConfig     *tls.Config
 	Identity      string

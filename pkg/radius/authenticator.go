@@ -115,7 +115,8 @@ func WithTLSDialer(d dialContext) Option {
 }
 
 // WithRetry sets the interval at which an unanswered request is sent again.
-// Zero, the default, never resends.
+// Zero, the default, sends no timed resends. EAP-TLS still repeats a request
+// after discarding a reply that fails the Message-Authenticator check.
 func WithRetry(d time.Duration) Option {
 	return func(c *authConfig) {
 		c.retry = d
@@ -123,7 +124,8 @@ func WithRetry(d time.Duration) Option {
 }
 
 // WithMaxPacketErrors sets how many malformed or unverifiable responses end an
-// exchange with an error. Zero, the default, sets no limit.
+// exchange with an error. Zero, the default, sets no limit. EAP-TLS replies that
+// fail only the Message-Authenticator check are not counted.
 func WithMaxPacketErrors(n int) Option {
 	return func(c *authConfig) {
 		c.maxPacketErrors = n

@@ -65,13 +65,16 @@ type TokenValidationConfig struct {
 	// ClockSkew is the tolerance for cached claims and for the iat and auth_time
 	// of an ID token. It does not extend the exp or nbf of a JWT, which are
 	// checked with no tolerance when the token is parsed. Zero or negative means
-	// 60 seconds for FlowTokenValidation and no tolerance in other flows.
+	// 60 seconds for FlowTokenValidation. In other flows zero means no tolerance
+	// and a negative value makes the checks stricter.
 	ClockSkew time.Duration
 
 	// RequiredClaims lists claim names that must be present; a missing one fails
-	// with ErrInvalidClaims. "scope", "scopes", "scp" and "groups" are never seen
-	// as present, and "email_verified" always is. With introspection only sub,
-	// iss, aud, exp, iat, nbf, email, email_verified and name can be satisfied.
+	// with ErrInvalidClaims, or with ErrOIDCInvalidIDToken for an ID token. In
+	// hybrid mode with an IntrospectionURL, introspection decides instead.
+	// "scope", "scopes", "scp" and "groups" are never seen as present, and
+	// "email_verified" always is. With introspection only sub, iss, aud, exp,
+	// iat, nbf, email, email_verified and name can be satisfied.
 	RequiredClaims []string
 }
 

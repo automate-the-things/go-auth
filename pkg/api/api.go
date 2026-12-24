@@ -44,7 +44,8 @@ func (f HandlerFunc) Authenticate(ctx context.Context, username string, password
 }
 
 // BackendName identifies a registered authentication backend. The constants
-// name the built-in backends; a Backend may use any other unique name.
+// name the built-in backends; a Backend may use any other unique, non-empty
+// name.
 type BackendName string
 
 const (

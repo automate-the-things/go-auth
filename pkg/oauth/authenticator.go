@@ -291,9 +291,9 @@ func (a *Authenticator) ClearCache() {
 // Close releases resources held by the authenticator and destroys every
 // credential it owns: the client secret, the cached claims and the cached
 // UserInfo responses. Call it exactly once, after all other calls have
-// returned, and do not use the Authenticator afterwards. A later request that
-// needs the client secret fails with ErrCredentialUnavailable; other methods
-// have no defined result.
+// returned, and do not use the Authenticator afterwards. ValidateToken then
+// fails with ErrJWKSFetchFailed or ErrIntrospectionFailed; other methods have
+// no defined result.
 func (a *Authenticator) Close() error {
 	if a.validator != nil {
 		a.validator.Close()
@@ -326,11 +326,12 @@ func (a *Authenticator) closeCache() error {
 // ValidateIDToken validates an OpenID Connect ID token. Its audience must
 // contain Config.ClientID.
 //
-// nonce must come from GenerateNonce on this Authenticator. An unknown or
-// already used nonce fails with ErrOIDCNonceNotFound. nonce is ignored when
-// OIDC.ValidateNonce is off. accessToken may be nil; at_hash is then not
-// checked. An expired ID token fails with ErrOIDCInvalidIDToken, not
-// ErrExpiredToken.
+// nonce must come from GenerateNonce on this Authenticator. A mismatch, or a
+// nonce on only one side, fails with ErrOIDCInvalidNonce; an unknown or already
+// used one with ErrOIDCNonceNotFound; an expired one with ErrOIDCNonceExpired.
+// nonce is ignored when OIDC.ValidateNonce is off. accessToken may be nil;
+// at_hash is then not checked. An expired ID token fails with
+// ErrOIDCInvalidIDToken, not ErrExpiredToken.
 //
 // Both tokens are borrowed, not destroyed; the ID token is opened only at the
 // JWT parse boundary and the access token is hashed inside its enclave.
