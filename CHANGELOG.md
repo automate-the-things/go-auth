@@ -389,7 +389,7 @@ boundary.
 
 - **oauth**: The PKCE code verifier is now random; it was a constant, so PKCE
   added no security. `BuildAuthURL` returns an error where it previously could
-  not fail. ([#9](../../issues/9))
+  not fail. ([#13](../../issues/13))
 - **oauth**: `BuildAuthURL` rejects `additionalParams` that set
   `code_challenge`, `state`, `client_id`, `redirect_uri`, `response_type` or
   `scope` with `ErrInvalidConfiguration`, instead of letting them override the
