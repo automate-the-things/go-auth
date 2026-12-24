@@ -81,7 +81,7 @@ enforce both has to satisfy a policy that includes the authorization value.
 - A failed `Close` or a failed destroy fails the authentication.
 - `Authenticator` has no mutable state and no `Close`.
 
-See [Credentials](../credentials.md) for the ownership rules.
+See [Credentials](../credential-memory/architecture.md) for the ownership rules.
 
 ## Errors
 

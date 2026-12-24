@@ -272,7 +272,7 @@ refresh surface:
   enclave, which `tpm2.Authenticator.Authenticate` destroys before returning,
   on every path ([#48]).
 - **BREAKING:** `pkg/secret` is deleted, with `docs/secret.md`. go-enclave is
-  the single implementation ([#48]); see `docs/credentials.md`.
+  the single implementation ([#48]); see `docs/credential-memory/`.
 - `pkg/tacacs` now has a release point for its shared secret. tacplus v0.0.3
   reads `ConnConfig.Secret` only on the goroutine that calls `SendAuthenStart`
   / `Continue`, so the authenticator lends it the locked pages for one
@@ -577,7 +577,7 @@ Migration:
   (HMAC-SHA-1, Yubico Validation Protocol 2.0) — so a FIPS build cannot link
   them rather than shipping a backend that panics on first use. Everything the
   tag removes is still built, linted, scanned and tested by the other CI jobs.
-  Default builds keep every backend. See [docs/fips.md](docs/fips.md).
+  Default builds keep every backend. See [docs/fips/](docs/fips/architecture.md).
 - `docs/fips.md`, recording each exemption with the citation that mandates the
   primitive and the scope it covers.
 

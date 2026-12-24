@@ -54,7 +54,7 @@ key that does not decode as raw bytes, without an error.
 - `HTTPValidator` never turns the API key into a string.
 - The package does not check the OTP's length or alphabet.
 
-See [Credentials](../credentials.md) for the ownership rules.
+See [Credentials](../credential-memory/architecture.md) for the ownership rules.
 
 ## Errors
 

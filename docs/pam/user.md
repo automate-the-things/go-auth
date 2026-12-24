@@ -93,7 +93,7 @@ A deadline stops the login between steps. It cannot interrupt a PAM module that
 is already running, so set timeouts for slow directories in the module's own
 configuration.
 
-[Credentials](../credentials.md) explains how to load passwords safely.
+[Credentials](../credential-memory/architecture.md) explains how to load passwords safely.
 
 ## Use it as a service backend
 

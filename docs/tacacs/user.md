@@ -17,7 +17,7 @@ You need:
 - a protected network path, such as a VPN, IPsec or an isolated management
   network. TACACS+ obfuscates traffic but does not secure it;
 - a deployment that does not enforce FIPS 140-3. TACACS+ cannot run there; see
-  [FIPS 140-3](../fips.md).
+  [FIPS 140-3](../fips/user.md).
 
 Use a long random secret, a different one for each client, and keep it in a
 secret manager or a file with restricted permissions.
@@ -81,7 +81,7 @@ func main() {
 ```
 
 Create the authenticator once and share it between requests.
-[Credentials](../credentials.md) explains how to load secrets safely.
+[Credentials](../credential-memory/architecture.md) explains how to load secrets safely.
 
 ## Request a privilege level
 

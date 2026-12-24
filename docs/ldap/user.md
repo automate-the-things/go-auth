@@ -12,7 +12,7 @@ You need:
 - The directory's URL, such as `ldaps://ldap.example.com`.
 - The DN pattern your users share, such as `uid=%s,ou=users,dc=example,dc=com`. If they do not share one, this backend cannot find them: it does not search.
 - The CA certificate that signed the directory's certificate, unless the system already trusts it.
-- Permission to lock memory; see [credentials](../credentials.md#operational-requirements).
+- Permission to lock memory; see [credentials](../credential-memory/user.md#operational-requirements).
 
 ## First login
 
@@ -191,7 +191,7 @@ err = service.Login(ctx, api.LoginRequest{
 | `ldap: service bind failed` | Wrong service-account DN or password |
 | `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN (it must contain `%s` exactly once), or the account is locked or expired |
 | A login hangs | The server accepted the connection but stopped answering. `WithTimeout` covers only connecting, and a context deadline does not stop a login in progress |
-| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credentials.md#operational-requirements) |
+| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements) |
 
 To check a DN and password outside your program, `-W` prompts for the password:
 

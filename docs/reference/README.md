@@ -56,7 +56,7 @@ The text is not copied.
 | Official text | Package | How it applies |
 |---|---|---|
 | [TPM 2.0 Library Specification](https://trustedcomputinggroup.org/resource/tpm-library-specification/) | `pkg/tpm2` | The caller's `TPMProvider` runs the TPM commands |
-| [FIPS 140-3, Security Requirements for Cryptographic Modules](https://csrc.nist.gov/pubs/fips/140-3/final) | `pkg/otp`, `pkg/radius`, `pkg/tacacs`, `pkg/yubikey` | Go's cryptographic module supplies the mode; these packages follow it. See [FIPS 140-3](../fips.md) |
+| [FIPS 140-3, Security Requirements for Cryptographic Modules](https://csrc.nist.gov/pubs/fips/140-3/final) | `pkg/otp`, `pkg/radius`, `pkg/tacacs`, `pkg/yubikey` | Go's cryptographic module supplies the mode; these packages follow it. See [FIPS 140-3](../fips/architecture.md) |
 
 ## Add or change a standard
 

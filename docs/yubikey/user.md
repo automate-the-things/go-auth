@@ -12,7 +12,7 @@ Validate the one-time password a YubiKey types when touched.
 - A client ID and API key. For YubiCloud, request them at
   <https://upgrade.yubico.com/getapikey/>. A self-hosted server issues its own.
 - Outbound HTTPS to the validation service.
-- If you run in FIPS 140-only mode, your own validator. See [FIPS](../fips.md).
+- If you run in FIPS 140-only mode, your own validator. See [FIPS](../fips/user.md).
 
 go-auth's tests use a local server, not YubiCloud. Before you depend on
 YubiCloud, confirm a login with your own credentials and key.
@@ -73,7 +73,7 @@ func main() {
 ```
 
 Do not log or display the error from a failed login as is. It can contain
-request details. [Credentials](../credentials.md) explains
+request details. [Credentials](../credential-memory/architecture.md) explains
 how to hold the API key and the OTP.
 
 Create the authenticator once and share it between requests.
