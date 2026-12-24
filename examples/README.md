@@ -62,6 +62,18 @@ cd examples/pam
 CGO_ENABLED=1 go run basic_example.go
 ```
 
+### OAuth and YubiKey
+
+Some of these programs log the error from a failed login as it is. Do not copy
+that into a service: the text can contain request details or the provider's
+response. The [OAuth](../docs/oauth/engineering.md#observability) and
+[YubiKey](../docs/yubikey/engineering.md) pages say what to log instead.
+
+The JWT configurations in `oauth/token_validation_example.go` and
+`api/multi_backend_example.go` leave out checks that a service needs. Set
+`Issuer` and `Audience`, and add `exp` to `RequiredClaims`; see
+[Accept bearer tokens](../docs/oauth/user.md).
+
 ### LDAP
 
 Set the server URL and the user DN template.

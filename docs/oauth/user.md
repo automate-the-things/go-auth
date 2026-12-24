@@ -196,6 +196,8 @@ auth, err := oauth.NewAuthenticator(&oauth.Config{
         JWKSURL:   provider.JWKSURL(),
         Issuer:    provider.Issuer(),
         ClockSkew: time.Minute,
+        // Without exp here, an ID token that never expires is accepted.
+        RequiredClaims: []string{"sub", "exp", "iat"},
     },
     OIDC: oidc,
 })
@@ -305,7 +307,10 @@ returns only success or failure.
 - Use `https://` for every URL, and leave `InsecureSkipVerify` off.
 - Set the issuer and the audience.
 - Use PKCE, and check `state` on every callback.
+- Require `exp` in `RequiredClaims`; a JWT without it is otherwise accepted.
 - Never log tokens or secrets, or keep a copy outside its enclave.
+- Never log an error from this package as it is. It can contain the provider's
+  response; log which error it matches instead.
 - Destroy every token, and close the authenticator at shutdown.
 - Rotate the client secret, and build a new authenticator with the new one.
 

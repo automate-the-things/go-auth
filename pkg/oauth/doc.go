@@ -50,10 +50,11 @@
 //	    Flow:     oauth.FlowTokenValidation,
 //	    ClientID: "your-client-id",
 //	    Validation: oauth.TokenValidationConfig{
-//	        Method:   oauth.ValidationJWT,
-//	        JWKSURL:  "https://www.googleapis.com/oauth2/v3/certs",
-//	        Issuer:   "https://accounts.google.com",
-//	        Audience: "your-client-id",
+//	        Method:         oauth.ValidationJWT,
+//	        JWKSURL:        "https://www.googleapis.com/oauth2/v3/certs",
+//	        Issuer:         "https://accounts.google.com",
+//	        Audience:       "your-client-id",
+//	        RequiredClaims: []string{"sub", "exp"}, // without exp, a token that never expires is accepted
 //	    },
 //	    Cache: oauth.CacheConfig{
 //	        Enabled: true,
@@ -77,7 +78,7 @@
 //
 //	claims, err := auth.ValidateToken(context.Background(), bearer)
 //	if err != nil {
-//	    log.Printf("Token validation failed: %v", err)
+//	    log.Print("Token validation failed") // err can contain the provider's response: do not log it
 //	    return
 //	}
 //
@@ -107,7 +108,7 @@
 //
 //	token, err := auth.AuthenticateClientCredentials(context.Background())
 //	if err != nil {
-//	    log.Printf("Authentication failed: %v", err)
+//	    log.Print("Authentication failed") // do not log err: see Token Validation
 //	    return
 //	}
 //	defer token.Destroy()
@@ -142,7 +143,7 @@
 //
 //	token, err := auth.AuthenticatePassword(context.Background(), "user@example.com", password)
 //	if err != nil {
-//	    log.Printf("Authentication failed: %v", err)
+//	    log.Print("Authentication failed") // do not log err: see Token Validation
 //	    return
 //	}
 //	defer token.Destroy()
@@ -179,7 +180,7 @@
 //
 //	token, err := auth.ExchangeAuthorizationCodePKCE(context.Background(), code, verifier)
 //	if err != nil {
-//	    log.Printf("Token exchange failed: %v", err)
+//	    log.Print("Token exchange failed") // do not log err: see Token Validation
 //	    return
 //	}
 //	defer token.Destroy()

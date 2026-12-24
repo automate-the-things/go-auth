@@ -227,7 +227,8 @@ to supply an implementation.
 - `ClockSkew` does not extend the life of a JWT: the parser applies `exp` and
   `nbf` with no tolerance first. It applies to cached claims and to the ID
   token's `iat` and maximum age.
-- A JWT with no `exp` is accepted. Add `exp` to `RequiredClaims` to refuse it.
+- A JWT with no `exp` is accepted, and so is an ID token. Add `exp` to
+  `RequiredClaims` to refuse it.
 - `RequiredClaims` cannot check everything. `email_verified` always counts as
   present; test `TokenClaims.EmailVerified`. `groups`, `scope`,
   `scopes` and `scp` never count as present; test `Groups` and `Scopes`.
@@ -407,8 +408,11 @@ others are in `pkg/oauth/errors.go`.
 | `ErrOIDCUserInfoFailed`, `ErrOIDCInvalidUserInfo` | UserInfo request failed, or the response has no subject |
 
 `enclave.ErrLockedMemoryUnavailable` stays matchable through the wrapping. There
-is no fallback to ordinary memory. Some errors include response text from the
-provider, so treat them as log data, not as messages for end users.
+is no fallback to ordinary memory.
+
+Some errors include the provider's response body, which can repeat a secret or a
+token. Do not log them or show them to users as they are; see
+[Observability](#observability).
 
 ## Observability
 
@@ -418,7 +422,8 @@ logger. `NewAuthenticator` still succeeds in that case, so this log line is the
 only early sign that JWT validation will fail. To capture it, set your handler
 with `slog.SetDefault` before calling `NewAuthenticator`.
 
-Record the outcome of each call and the error that it matches. Alert on
+Record the outcome of each call and the error that it matches, found with
+`errors.Is`. Do not log the error's text. Alert on
 `ErrIntrospectionFailed`, `ErrOIDCDiscoveryFailed` and
 `ErrCredentialUnavailable`: they point to the provider or the configuration
 rather than to the user. An unreachable key set gives `ErrInvalidToken`, the

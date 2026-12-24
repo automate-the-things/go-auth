@@ -80,7 +80,7 @@ These are the seven tests in `oauth_integration_test.go`. Each name starts with
 | `PasswordFlow` | Always skipped: Hydra does not support the password grant |
 | `TokenIntrospection` | A valid token is accepted; an invalid one and a nil one are refused |
 | `WithAPIService` | `Service.Login` accepts a valid token, refuses an invalid one, and destroys the token it was given |
-| `TokenCaching` | A token still validates from the cache and after `ClearCache`. Timings are logged, not checked |
+| `TokenCaching` | A token validates twice, and again after `ClearCache`. Timings are logged, not checked, so a cache hit is not proven |
 | `MultipleScopes` | A token is issued for several scopes. The granted scopes are logged, not checked |
 
 The password grant and token refresh are covered only by the unit tests
