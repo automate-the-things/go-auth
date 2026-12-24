@@ -41,8 +41,12 @@ func (a *Authenticator) Close() error
   `api.OAuth` adapter.
 - `RefreshToken` works with every flow except token validation, where it returns
   `ErrInvalidConfiguration`.
-- The authorization code methods need `FlowAuthorizationCode`; the others need
-  their own flow. A mismatch is `ErrFlowNotSupported`.
+- The authorization code methods need `FlowAuthorizationCode`.
+  `AuthenticateClientCredentials` and `AuthenticatePassword` need their own
+  flow. A mismatch is `ErrFlowNotSupported`.
+- `ValidateToken` and `Authenticate` work in any flow if `Validation.Method` is
+  set; otherwise they return `ErrInvalidConfiguration`. The OIDC methods need
+  `OIDC` enabled; otherwise they return `ErrOIDCNotEnabled`.
 - `additionalParams` may not contain `client_id`, `redirect_uri`,
   `response_type`, `state`, `scope`, `code_challenge` or
   `code_challenge_method` (`ErrInvalidConfiguration`). A nonce goes in here as
@@ -50,7 +54,7 @@ func (a *Authenticator) Close() error
 
 ### Token and Verifier
 
-| Member | Behaviour |
+| Member | Behavior |
 |---|---|
 | `Token.TokenType`, `Expiry`, `Scopes` | Plain fields. `TokenType` is `Bearer` if the provider sent none |
 | `Token.AccessToken()`, `RefreshToken()`, `IDToken()` | Lent enclaves; a nil interface when the provider sent none |
@@ -69,7 +73,7 @@ Printing a `Token` or a `Verifier` shows no credential.
 | `TokenClaims` | `ValidateToken`: `Subject`, `Issuer`, `Audience`, `ExpiresAt`, `IssuedAt`, `NotBefore`, `Scopes`, `Email`, `EmailVerified`, `Name`, `Groups`, `Custom`. Methods `Valid()`, `ValidWithClockSkew(skew)` |
 | `IDTokenClaims` | `ValidateIDToken`: the standard OIDC claims |
 | `UserInfo` | `GetUserInfo`: the standard OIDC claims. Non-standard ones are not kept |
-| `IdentityClaims` | `GetIdentityClaims`, or `MergeIdentityClaims(idToken, userInfo)`: UserInfo wins for profile fields. If its subject differs from the ID token's, the result has no profile claims. Before you rely on an email address or phone number, read it and its verified flag together from `UserInfo` or from `IDTokenClaims` |
+| `IdentityClaims` | `GetIdentityClaims`, or `MergeIdentityClaims(idToken, userInfo)`: UserInfo wins for profile fields. If its subject differs from the ID token's, the result has no profile claims. Before you rely on an email address or phone number, read it and its verified flag together from `UserInfo` or from `IDTokenClaims`. Before you use `UserInfo` directly, check that its `Subject` equals the ID token's |
 
 Introspection does not fill `Groups` or `Custom`, and uses the response's
 `username` when it has no `sub`.
@@ -91,7 +95,7 @@ the claim was absent.
 | `Nonce` | `nonce` | `string` | Compared when `ValidateNonce` is on |
 | `ACR` | `acr` | `string` | Compared with `ACRValues` when `RequireACR` is on |
 | `AMR` | `amr` | `[]string` | A single string becomes one element. Not checked |
-| `AZP` | `azp` | `string` | Authorized party |
+| `AZP` | `azp` | `string` | Authorized party. When present and the token has more than one audience, it must equal `ClientID` |
 | `AtHash` | `at_hash` | `string` | Compared when `ValidateAtHash` is on |
 | `CHash` | `c_hash` | `string` | Not checked |
 
@@ -144,8 +148,9 @@ Profile claims, with the same Go field in `IDTokenClaims`, `UserInfo` and
 | `AMR` | `amr` | `[]string` | ID token only |
 
 - A claim of the wrong JSON type is handled differently in the two sources. In
-  an ID token the field stays empty. In a UserInfo response the whole call fails
-  with `ErrOIDCInvalidUserInfo`.
+  an ID token the field stays empty, but a wrong type for `iss` or `aud` fails
+  with `ErrOIDCInvalidIDToken`. In a UserInfo response the whole call fails with
+  `ErrOIDCInvalidUserInfo`.
 - A UserInfo response must be plain JSON. A signed or encrypted one fails with
   the same error.
 - When the UserInfo subject differs from the ID token's, `IdentityClaims` has no
@@ -188,7 +193,7 @@ to supply an implementation.
   `oauth.Verifier(redacted)`, for `%v`, `%s` and `%#v`.
 - `HTTPClient.Do(req)` has the same signature as `http.Client.Do`. The built-in
   implementation passes the request to the client described in
-  [HTTP behaviour](#http-behaviour).
+  [HTTP behavior](#http-behavior).
 
 ## Configuration
 
@@ -224,9 +229,13 @@ to supply an implementation.
   constructor requires the secret for `ValidationIntrospection`. For hybrid it
   does not, and without one every fallback fails with
   `ErrCredentialUnavailable`.
-- `ClockSkew` does not extend the life of a JWT: the parser applies `exp` and
-  `nbf` with no tolerance first. It applies to cached claims and to the ID
-  token's `iat` and maximum age.
+- `ClockSkew` does not extend the life of a JWT that is parsed: the parser
+  applies `exp` and `nbf` with no tolerance first. A cached result is checked
+  with the tolerance, so a token cached before it expires is accepted until
+  `exp` plus `ClockSkew` (60 seconds by default) or the end of the cache TTL,
+  whichever is first. For a strict cutoff, leave the cache off or compare
+  `claims.ExpiresAt` with the time on every request. `ClockSkew` also applies
+  to the ID token's `iat` and maximum age.
 - A JWT with no `exp` is accepted, and so is an ID token. Add `exp` to
   `RequiredClaims` to refuse it.
 - `RequiredClaims` cannot check everything. `email_verified` always counts as
@@ -242,7 +251,7 @@ to supply an implementation.
 |---|---|---|
 | `DiscoveryURL` | derived from an issuer | Always set it to your provider's discovery document |
 | `SkipDiscovery`, `Discovery` | false, nil | Use a fixed document instead |
-| `DiscoveryCacheTTL` | 24 hours | An expired document is still used if the refetch fails |
+| `DiscoveryCacheTTL` | 24 hours | An expired document is still used if the refetch fails, but not if the new document is incomplete |
 | `ValidateNonce`, `NonceLifetime` | false, 10 minutes | Without `ValidateNonce`, `GenerateNonce` returns an empty string |
 | `RequireIDToken` | false | Makes `GetIdentityClaims` refuse a response with no ID token |
 | `ValidateAtHash` | false | Checked when the claim is present and an access token is passed |
@@ -345,8 +354,8 @@ This cache is separate from `Config.Cache` and has no off switch.
   panics.
 - `Close` destroys the client secret and both caches. A request in flight cannot
   add an entry afterwards.
-- With `ValidateNonce`, a nonce is accepted once, only by the process that
-  generated it, and a token that carries a nonce is refused if the caller passes
+- With `ValidateNonce`, a nonce is accepted once, only by the `Authenticator`
+  that generated it, and a token that carries a nonce is refused if the caller passes
   none. A caller that passes no nonce for a token without one gets no nonce check.
 - `GetIdentityClaims` ignores a UserInfo failure. Without `RequireIDToken` and
   without an ID token, the result can have an empty `Subject`. Callers must
@@ -361,16 +370,20 @@ expiry, overwrite, clearing and `Close` all destroy the entry's enclave.
 
 `ValidateToken` after `Close` fails with `ErrJWKSFetchFailed` (JWT, and hybrid
 without an introspection URL) or `ErrIntrospectionFailed` (the others).
-`ErrCacheClosed` is seen only by a call that was in progress during `Close`.
+`ErrCacheClosed` can be returned by a call that was in progress during `Close`,
+and by `GetUserInfo` called after it.
 
-## HTTP behaviour
+## HTTP behavior
 
 One pooled client serves all calls except the JWKS fetch: 100 idle connections,
 10 per host, proxy settings from the environment. Network errors, 5xx and 429
 are tried up to three times, with waits of 100 ms and 200 ms that do not stop
 early on cancellation. The request body is not rewound between attempts, so do
 not rely on this for token and introspection requests. If every attempt gets
-5xx or 429, the error is `http.ErrHandlerTimeout` and the status is lost.
+5xx or 429, the call fails with its own error, such as `ErrTokenExchangeFailed`
+or `ErrIntrospectionFailed`. The text ends in "http: Handler timeout", and the
+status is lost. `errors.Is` does not match `http.ErrHandlerTimeout`, or a
+context error that occurs during a request.
 
 The JWKS client is separate and does not use `Timeout`, `TLSConfig` or
 `InsecureSkipVerify`. A private certificate authority for the JWKS host must be
@@ -388,21 +401,21 @@ others are in `pkg/oauth/errors.go`.
 | Error | Meaning |
 |---|---|
 | `ErrMissingToken` | No token, an empty one or a destroyed one |
-| `ErrInvalidToken` | Bad signature, algorithm, issuer or audience, signing key not available, or inactive at the provider |
+| `ErrInvalidToken` | Malformed or not yet valid (`nbf`), bad signature, algorithm, issuer or audience, signing key not available, or inactive at the provider |
 | `ErrExpiredToken` | Expired JWT. In hybrid mode with an introspection URL, the introspection error is returned instead |
-| `ErrInvalidClaims` | A required claim is missing |
+| `ErrInvalidClaims` | A required claim is missing from an access token. For an ID token the error is `ErrOIDCInvalidIDToken` |
 | `ErrIntrospectionFailed` | Introspection request failed or its response cannot be read |
 | `ErrJWKSFetchFailed` | Key set URL unusable, or the authenticator is closed. Not returned when the key set cannot be fetched |
 | `ErrInvalidConfiguration`, `ErrFlowNotSupported` | Bad `Config` or arguments; wrong flow |
 | `ErrTokenExchangeFailed`, `ErrMalformedTokenResponse` | Token endpoint refusal, or a response that cannot be read |
-| `ErrVerifierConsumed` | The PKCE verifier was already used. Also matches `ErrTokenExchangeFailed` |
-| `ErrCredentialUnavailable`, `ErrCredentialChanged` | A credential was missing or destroyed, or changed while a request was built |
+| `ErrVerifierConsumed` | The PKCE verifier was already used or destroyed, or is nil. Also matches `ErrTokenExchangeFailed` |
+| `ErrCredentialUnavailable`, `ErrCredentialChanged` | The client secret was missing or destroyed, or a credential changed while a request was built. A missing password or refresh token gives only `ErrTokenExchangeFailed`; a missing access token for `GetUserInfo` gives `ErrOIDCUserInfoFailed` |
 | `ErrCacheClosed`, `ErrRequestBodyReleased` | Use after close or release |
 | `ErrProviderNotSupported` | Declared, but never returned |
 | `ErrOIDCNotEnabled` | OIDC, or its UserInfo part, is off |
-| `ErrOIDCDiscoveryFailed`, `ErrOIDCInvalidDiscovery` | Discovery document unreachable or incomplete |
+| `ErrOIDCDiscoveryFailed`, `ErrOIDCInvalidDiscovery` | Discovery document unreachable; incomplete. For an incomplete one, `ValidateIDToken` and `GetIdentityClaims` return `ErrOIDCDiscoveryFailed`, and `GetUserInfo` returns `ErrOIDCUserInfoFailed` |
 | `ErrOIDCMissingIDToken`, `ErrOIDCInvalidIDToken` | No ID token, or it failed validation. An expired one is `ErrOIDCInvalidIDToken`, not `ErrExpiredToken` |
-| `ErrOIDCInvalidNonce`, `ErrOIDCNonceNotFound`, `ErrOIDCNonceExpired` | Nonce mismatch; unknown or used; too old |
+| `ErrOIDCInvalidNonce`, `ErrOIDCNonceNotFound`, `ErrOIDCNonceExpired` | Nonce mismatch; unknown, used, or too old and already removed; too old but not yet removed |
 | `ErrOIDCInvalidAtHash`, `ErrOIDCUnsupportedAtHashAlgorithm` | The access token does not belong to the ID token, or this cannot be checked |
 | `ErrOIDCAuthTimeTooOld`, `ErrOIDCInvalidACR` | `MaxAge` or ACR requirement not met |
 | `ErrOIDCUserInfoFailed`, `ErrOIDCInvalidUserInfo` | UserInfo request failed, or the response has no subject |

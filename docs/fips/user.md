@@ -64,6 +64,9 @@ auth, err := radius.NewAuthenticator(addr, sharedSecret) // sharedSecret: enclav
 if errors.Is(err, radius.ErrFIPSUnsupported) {
 	// FIPS is activated. RADIUS cannot be offered in this deployment.
 }
+if err != nil {
+	return err
+}
 ```
 
 Each package has its own value: `radius.ErrFIPSUnsupported`,
@@ -96,6 +99,9 @@ auth, err := otp.NewAuthenticator(otp.Config{
 	AccountName: "alice@example.com",
 	Algorithm:   otp.AlgorithmSHA256,
 })
+if err != nil {
+	return err
+}
 ```
 
 See the [OTP guide](../otp/user.md) for the full enrollment steps.
@@ -121,7 +127,7 @@ the package default is used, which is YubiCloud unless you replaced it. See the
 | Symptom | What to check |
 |---|---|
 | An error matching `radius.ErrFIPSUnsupported` or `tacacs.ErrFIPSUnsupported` | FIPS is activated. These backends cannot run; use another one |
-| An error matching `yubikey.ErrFIPSUnsupported` | The authenticator uses the YubiCloud validator. Supply your own |
+| An error matching `yubikey.ErrFIPSUnsupported` | The authenticator uses the built-in `HTTPValidator`, which is the default. Supply your own |
 | An error matching `otp.ErrFIPSUnsupported` | Read the message: the algorithm is SHA-1 or not set, or the seed is too short |
 | Refusals, but `GODEBUG` is not set in the environment | The main package may contain a `//go:debug fips140=only` directive |
 | No refusal although the binary was built with `GOFIPS140=latest` | That build setting alone gives `fips140=on`, which still permits MD5 and SHA-1 |

@@ -114,9 +114,9 @@ application is accepted. If you rely on `claims.Email`, check
 
 | Method | Use it when | Also set |
 |---|---|---|
-| `ValidationJWT` | Tokens are JWTs. Fastest, but a revoked token works until it expires | `JWKSURL` |
+| `ValidationJWT` | Tokens are JWTs. Fastest, but a revoked token works until it expires, and up to `ClockSkew` longer if it is cached | `JWKSURL` |
 | `ValidationIntrospection` | Tokens are opaque, or revocation must take effect at once | `IntrospectionURL`, `ClientSecret` |
-| `ValidationHybrid` | You receive both kinds | `JWKSURL`, `IntrospectionURL`, `ClientSecret` |
+| `ValidationHybrid` | You receive both kinds. A revoked JWT is still accepted, as with `ValidationJWT` | `JWKSURL`, `IntrospectionURL`, `ClientSecret` |
 
 With introspection, including the hybrid fallback, the provider decides whether
 a token is good, and `RequiredClaims` still applies. The configured issuer and
@@ -133,9 +133,10 @@ Cache: oauth.CacheConfig{
 },
 ```
 
-A revoked token is accepted until its entry expires, so keep the TTL as short as
-you need revocation to be fast. `auth.ClearCache()` empties the cache. Each entry
-uses locked memory.
+With introspection, a revoked token is accepted until its entry expires, so keep
+the TTL as short as you need revocation to be fast. A short TTL does not help
+for a token validated as a JWT: revocation is never checked for it.
+`auth.ClearCache()` empties the cache. Each entry uses locked memory.
 
 ## Get a token for a service
 
@@ -168,6 +169,9 @@ err = token.AccessToken().WithBytes(func(access []byte) error {
     req.Header.Set("Authorization", "Bearer "+string(access))
     return nil
 })
+if err != nil {
+    return err // the header is not set: do not send the request
+}
 ```
 
 Get a new token when `token.Expired()` is true.
@@ -222,9 +226,10 @@ if err != nil {
 // Keep nonce and verifier in memory under state, then redirect to authURL.
 ```
 
-The verifier cannot be serialized, and the nonce is known only to this process.
-The callback must therefore reach the same process. Call `verifier.Destroy()` for
-logins that are never finished.
+The verifier cannot be serialized, and the nonce is known only to the
+`Authenticator` that made it. The callback must therefore reach the same
+`Authenticator` in the same process. Call `verifier.Destroy()` for logins that
+are never finished.
 
 **2. Handle the callback.** Check that `state` belongs to this browser session,
 look up the nonce and verifier, and remove them:
@@ -248,10 +253,13 @@ if identity.Subject == "" {
 
 Use the subject, not an email address or phone number, to recognize a user. If
 you must rely on an address or number, take it and its verified flag together
-from one source: the result of `GetUserInfo` or of `ValidateIDToken`.
+from one source. With `GetUserInfo`, first check that its `Subject` equals
+`identity.Subject`. With `ValidateIDToken`, call it instead of
+`GetIdentityClaims`, not after it: the nonce works only once.
 
 For a provider without OpenID Connect, such as GitHub, leave out `OIDC` and
-`Validation`, and call the provider's own API with the access token.
+`Validation`. Also leave out the nonce and `GetIdentityClaims`, which return
+`ErrOIDCNotEnabled`. Call the provider's own API with the access token.
 
 ### Refresh
 
@@ -276,7 +284,13 @@ Use this only for trusted first-party applications that cannot open a browser.
 Set `Flow` to `oauth.FlowPassword` and supply a `ClientSecret`, then:
 
 ```go
+defer password.Destroy() // the call only borrows it
+
 token, err := auth.AuthenticatePassword(ctx, username, password)
+if err != nil {
+    return err
+}
+defer token.Destroy()
 ```
 
 ## Use it with the login service
@@ -284,6 +298,8 @@ token, err := auth.AuthenticatePassword(ctx, username, password)
 See the [service guide](../service-api/user.md) for the service itself.
 
 ```go
+defer bearer.Destroy() // also covers an early return
+
 service, err := api.NewService(api.Config{
     Backends: []api.Backend{{Name: api.BackendOAuth, Handler: api.OAuth(auth)}},
 })
@@ -296,6 +312,9 @@ err = service.Login(ctx, api.LoginRequest{
     Username: "oauth-user", // required, but not checked against the token
     Password: bearer,       // the bearer token
 })
+if err != nil {
+    return err // refuse the request
+}
 ```
 
 `Login` destroys the enclaves in the request, so pass a copy if you still need
@@ -313,19 +332,21 @@ returns only success or failure.
   response; log which error it matches instead.
 - Destroy every token, and close the authenticator at shutdown.
 - Rotate the client secret, and build a new authenticator with the new one.
+  Logins in progress on the old one fail and must start again.
 
 ## Troubleshooting
 
 | Symptom | Cause |
 |---|---|
-| `ErrInvalidConfiguration` at startup | The message names the missing setting. `JWKSURL` and `IntrospectionURL` are not filled in from the provider |
-| `ErrJWKSFetchFailed` | The key URL is empty or malformed, or the authenticator is closed |
-| `ErrInvalidToken` for good tokens | Issuer or audience differs from the token (compare trailing slashes), or the signature algorithm is not RS, ES or PS, or the signing keys could not be fetched (look for `Failed to refresh HTTP JWK Set` in the default `slog` output) |
-| `ErrExpiredToken` for new tokens | The server clock is wrong. `ClockSkew` does not extend a JWT's expiry |
+| `ErrInvalidConfiguration` at startup | The message names the missing setting, such as an empty `JWKSURL` for JWT or hybrid validation in the token validation flow. `JWKSURL` and `IntrospectionURL` are not filled in from the provider |
+| `ErrJWKSFetchFailed` at startup | The key URL is malformed or, in a flow other than token validation, empty |
+| `ErrJWKSFetchFailed` from `ValidateToken` | The authenticator is closed |
+| `ErrInvalidToken` for good tokens | Issuer or audience differs from the token (compare trailing slashes), or the signature algorithm is not RS, ES or PS, or the signing keys could not be fetched (look for `Failed to refresh HTTP JWK Set` in the default `slog` output), or the server clock is behind |
+| `ErrExpiredToken` for new tokens | The server clock is wrong. `ClockSkew` does not extend the expiry of a JWT that is not cached |
 | `ErrInvalidClaims` with `groups` or `scope` required | These cannot be required; check `claims.Groups` and `claims.Scopes` |
 | `ErrCredentialUnavailable` | No client secret, or it was destroyed, or the authenticator is closed |
 | `ErrVerifierConsumed` | The callback was handled twice |
-| `ErrOIDCNonceNotFound` | The callback reached another process, or the nonce was already used |
+| `ErrOIDCNonceNotFound` | The nonce was already used, the login took longer than `NonceLifetime` (10 minutes by default), or the callback reached another process or another `Authenticator` |
 | `ValidateIDToken` or `GetIdentityClaims` panics | `Validation.Method` is not set. Set it to JWT or hybrid |
 | Certificate error in the log for the key URL only | A private CA must be in the system trust store; `TLSConfig` does not cover this request |
 | `ErrLockedMemoryUnavailable` | Raise the locked-memory limit, or lower the cache size |

@@ -12,9 +12,11 @@ Accept a login only if this machine's TPM releases a sealed object.
 - Permission to open it. Many distributions grant this to the `tss` group.
 - `tpm2-tools`, to seal the object.
 - A TPM provider in your application. go-auth does not include one. The
-  [integration test](../../test/integration/tpm2/tpm2_integration_test.go) has a
-  working example to start from, and
-  [the provider contract](engineering.md#provider-contract) lists the rules.
+  [integration test](../../test/integration/tpm2/tpm2_integration_test.go) shows
+  the TPM calls, but do not copy it unchanged. It ignores the context, and it
+  maps errors by their text, so it can report another failure, such as a TPM
+  lockout, as a wrong password. Follow
+  [the provider contract](engineering.md#provider-contract).
 
 ## Seal an object
 
@@ -120,7 +122,8 @@ service, err := api.NewService(api.Config{
 	},
 })
 if err != nil {
-	return err
+	// Login was not reached, so the password is still yours to destroy.
+	return errors.Join(err, password.Destroy())
 }
 
 err = service.Login(ctx, api.LoginRequest{

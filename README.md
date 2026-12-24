@@ -81,17 +81,20 @@ func main() {
 		Backends: []api.Backend{{Name: api.BackendOTP, Handler: api.OTP(totp)}},
 	})
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 
 	// Stand in for the code a user reads from an authenticator app.
 	code, err := totp.Generate()
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 	submitted, err := enclave.NewMemory([]byte(code))
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 
 	// Login owns the submitted code and destroys it before returning.
@@ -101,7 +104,8 @@ func main() {
 		Password: submitted,
 	})
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 	fmt.Println("authenticated")
 }

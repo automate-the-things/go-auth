@@ -63,13 +63,16 @@ must read it as SHA-256.
   a nil error counts as success.
 - Map failures to `ErrTPMUnavailable`, `ErrInvalidPassword`, `ErrPCRMismatch`
   and `ErrInvalidHandle` where they apply.
-- `Close` runs once after each successful `Open`.
-- Honor the context. The authenticator checks it only before `Open`.
+- `Close` runs once after each successful `Open`. It gets the login's context,
+  which may already be done. Release the session anyway.
+- Honor the context in `Open` and `Unseal`. The authenticator checks it only
+  before `Open`.
 - Be safe for concurrent use if the application authenticates concurrently.
 
-`test/integration/tpm2/tpm2_integration_test.go` holds a working provider over
-`github.com/google/go-tpm`. When an object has a policy, that provider runs
-only the PCR policy and does not present the password. A provider that must
+`test/integration/tpm2/tpm2_integration_test.go` holds a test provider over
+`github.com/google/go-tpm`. It does not meet every rule above: it ignores the
+context and maps errors by their text. When an object has a policy, that provider
+runs only the PCR policy and does not present the password. A provider that must
 enforce both has to satisfy a policy that includes the authorization value.
 
 ## Invariants
@@ -118,6 +121,8 @@ unsealed data.
   `integration`) against a software TPM in Docker. It covers right and wrong
   passwords, PCR policies, hash algorithms, bad handles, an absent device,
   contexts and concurrent logins, all through the test's own provider.
+  The tests for several PCRs and for a bad handle check that the login fails, not
+  which error it returns.
 - The same tests can use a [host TPM](#run-with-a-host-tpm). Tests that need the
   device skip when `/dev/tpmrm0` is absent.
 

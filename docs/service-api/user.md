@@ -49,6 +49,9 @@ service, err := api.NewService(api.Config{
 		{Name: api.BackendOTP, Handler: api.OTP(totp)},
 	},
 })
+if err != nil {
+	return err
+}
 ```
 
 An OTP authenticator holds one seed, so it serves one account.
@@ -107,15 +110,16 @@ err := service.Login(ctx, api.LoginRequest{
 	Backend: api.BackendLDAP, Username: "jdoe", Password: password,
 })
 if err != nil {
-	return err
+	// The second call never runs, so nothing else destroys the code.
+	return errors.Join(err, code.Destroy())
 }
 return service.Login(ctx, api.LoginRequest{
 	Backend: api.BackendOTP, Username: "jdoe", Password: code,
 })
 ```
 
-If the first call can fail, destroy `code` yourself on that path, because only
-the second call takes ownership of it.
+Each call destroys only the credentials passed to it. If the first call fails,
+destroy `code` yourself, as shown.
 
 ## Add your own backend
 
@@ -148,7 +152,8 @@ switch {
 case err == nil:
 	// Authenticated.
 case errors.Is(err, context.DeadlineExceeded):
-	// A backend timed out. LDAP and OAuth do not report it this way.
+	// The deadline passed. Some backends, such as LDAP, PAM and OAuth, can
+	// report another error, or none, when it passes during a call.
 case errors.Is(err, radius.ErrRejected):
 	// The RADIUS server refused the credentials.
 default:

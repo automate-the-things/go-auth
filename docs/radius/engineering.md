@@ -31,7 +31,7 @@ type EAPTLSConfig struct {
 | `WithTLSConfig(*tls.Config)` | off | Turns on RadSec. The configuration is cloned; nil is an error |
 | `WithEAPTLS(*EAPTLSConfig)` | off | Uses EAP-TLS in place of PAP. **Nil leaves PAP in force, without an error** |
 | `WithRetry(time.Duration)` | no resending | Interval at which an unanswered request is resent |
-| `WithMaxPacketErrors(int)` | no limit | Number of malformed or unverifiable replies that ends an exchange |
+| `WithMaxPacketErrors(int)` | no limit | Number of malformed replies, or replies that fail the Response Authenticator check, that ends an exchange. EAP-TLS replies that fail only the Message-Authenticator check are not counted |
 | `WithDialTimeout(time.Duration)` | none | Bounds connecting (with RadSec, the TLS handshake too), not waiting for a reply |
 | `WithInsecureSkipVerify(bool)` | `false` | Skips the Response Authenticator check. It affects neither TLS verification nor the EAP-TLS Message-Authenticator check |
 | `WithTLSDialer(dialContext)` | `tls.Dialer` | Test seam. Replaces the RadSec dialer, TLS included: a plain dialer means no TLS |

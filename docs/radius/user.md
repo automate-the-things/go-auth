@@ -156,7 +156,8 @@ service, err := api.NewService(api.Config{
 	Backends: []api.Backend{{Name: api.BackendRADIUS, Handler: api.RADIUS(auth)}},
 })
 if err != nil {
-	log.Fatal(err)
+	// Login was not reached, so the password is still yours to destroy.
+	return errors.Join(err, password.Destroy())
 }
 err = service.Login(ctx, api.LoginRequest{
 	Backend:  api.BackendRADIUS,

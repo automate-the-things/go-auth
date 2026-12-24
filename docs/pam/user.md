@@ -104,7 +104,8 @@ service, err := api.NewService(api.Config{
 	},
 })
 if err != nil {
-	return err
+	// Login was not reached, so the password is still yours to destroy.
+	return errors.Join(err, password.Destroy())
 }
 
 // Login takes ownership of the password and destroys it.

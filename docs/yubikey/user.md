@@ -141,7 +141,8 @@ service, err := api.NewService(api.Config{
 	},
 })
 if err != nil {
-	return err
+	// Login was not reached, so the credentials are still yours to destroy.
+	return errors.Join(err, password.Destroy(), otp.Destroy())
 }
 
 err = service.Login(ctx, api.LoginRequest{
@@ -152,7 +153,10 @@ err = service.Login(ctx, api.LoginRequest{
 })
 ```
 
-`Login` takes ownership of both credentials and destroys them.
+`Login` takes ownership of both credentials and destroys them. Read the public
+ID and compare it with the account's keys before you call `Login`; afterwards the
+OTP is gone. If the ID does not match, do not call `Login`; destroy both
+credentials yourself.
 
 **Listing a password backend next to this one does not give two factors.** The
 service accepts the first backend that succeeds. To require both, make one login
@@ -170,7 +174,7 @@ each request.
 | Message | What to do |
 |---|---|
 | `yubikey: invalid OTP` | Touch the key again; an OTP works once. Check that all 44 characters arrived and use only `cbdefghijklnrtuv`. If every OTP fails, check the client ID, the API key and the service: their failures give the same message. |
-| `yubikey: response signature invalid` | Check that the API key was copied completely and belongs to the client ID, and that no proxy alters responses. |
+| `yubikey: response signature invalid` | The service answered `OK`, but the answer is not signed with your API key. Check the endpoint, and that no proxy alters responses. A wrong API key normally gives `yubikey: invalid OTP` instead. |
 | `yubikey: response nonce mismatch`, `yubikey: response otp mismatch` | The answer belongs to another request. Check for a caching proxy or a wrong endpoint. |
 | `context deadline exceeded` | Check that outbound HTTPS to the service is allowed, then raise the timeout if needed. |
 | `yubikey: authenticator is closed` | Do not call `Close` until the last login is done. |

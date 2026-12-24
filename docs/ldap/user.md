@@ -44,12 +44,14 @@ func main() {
 	// NewMemory wipes it.
 	password, err := enclave.NewMemory([]byte("password"))
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 	defer password.Destroy()
 
 	if err := auth.Authenticate(context.Background(), "alice", password); err != nil {
-		log.Fatalf("login refused: %v", err)
+		log.Printf("login refused: %v", err)
+		return
 	}
 	log.Println("login accepted")
 }
@@ -169,7 +171,8 @@ service, err := api.NewService(api.Config{
 	Backends: []api.Backend{{Name: api.BackendLDAP, Handler: api.LDAP(auth)}},
 })
 if err != nil {
-	log.Fatal(err)
+	// Login was not reached, so the password is still yours to destroy.
+	return errors.Join(err, password.Destroy())
 }
 err = service.Login(ctx, api.LoginRequest{
 	Backend:  api.BackendLDAP,

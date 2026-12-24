@@ -156,6 +156,9 @@ See the [service guide](../service-api/user.md) for the service itself.
 service, err := api.NewService(api.Config{
     Backends: []api.Backend{{Name: api.BackendOTP, Handler: api.OTP(auth)}},
 })
+if err != nil {
+    return err
+}
 ```
 
 The code goes in the `OTP` field of the login request, or in `Password` if `OTP`
@@ -172,7 +175,7 @@ configured counter is tried, so call `ValidateCounter` yourself instead.
 | HOTP worked, then stopped | The counter was not stored, or the device is ahead |
 | `ErrFIPSUnsupported` | FIPS is enforced and the enrollment uses SHA-1, names no algorithm, or has a seed under 14 bytes |
 | `ErrLockedMemoryUnavailable` | The locked-memory limit is too low; see [credential memory](../credential-memory/user.md#operational-requirements) |
-| `ErrEnclaveDestroyed` | The authenticator was closed, or a seed was used after being handed over |
+| `ErrEnclaveDestroyed` | The authenticator was closed, or a seed or code was used after it was destroyed. If `ErrMissingCode` is also present, it is the code |
 | `ErrInvalidConfig` from `DecodeSeed` | The stored seed is not clean base32; remove spaces inside it |
 
 Runnable programs: [totp_example.go](../../examples/otp/totp_example.go) and

@@ -105,7 +105,7 @@ lifecycle bug. Do not depend on the joined error in these places, which can
 return the sentinel alone:
 
 - `ValidateToken` in `pkg/oauth`;
-- the `pkg/api` handlers for OTP, PKCS #11, YubiKey and TPM2.
+- every `pkg/api` handler except LDAP, when you call it directly.
 
 ### After Close
 

@@ -60,8 +60,9 @@ The general model is in [credential memory](../credential-memory/architecture.md
   fallback, its `active` answer decides. The caller compares issuer and audience.
 - **The discovery URL is configuration.** Set it explicitly. Signing keys always
   come from the configured JWKS URL.
-- **A cached validation is trusted until its TTL ends.** A token revoked in that
-  time is still accepted.
+- **A cached validation is trusted until its TTL ends or the token expires (plus
+  `ClockSkew`), whichever is first.** A token revoked in that time is still
+  accepted.
 - **Copies outside locked memory:** `net/http` and `crypto/tls` hold request and
   response bytes and `Authorization` headers, and the JWT parser accepts only
   strings. These are the R5 entries of the
@@ -73,7 +74,7 @@ The general model is in [credential memory](../credential-memory/architecture.md
 |---|---|
 | Return tokens and verifiers as strings | A Go string cannot be wiped |
 | Let the caller read a verifier back out, for an external session store | It would produce such a string and undo what the enclave is for. A caller with its own sealed copy hands it in instead |
-| Escape the verifier when building the request | Escaping would put a copy on the ordinary heap. The verifier is checked against the RFC 7636 character set instead, which needs no escaping |
+| Escape the verifier with `url.QueryEscape` | It returns a string, which is a copy on the ordinary heap. Values are escaped from one locked buffer into another instead. The verifier is also checked against the RFC 7636 character set |
 | Let `additionalParams` override protocol parameters | An overridden challenge no longer matches the verifier. The login then fails later, at the token endpoint, with nothing pointing at the cause |
 | Accept unsigned or HMAC-signed tokens | A token could choose an algorithm that turns a public key into a shared secret |
 | Skip an `at_hash` check that cannot be done | It would fail open. The ID token is refused |

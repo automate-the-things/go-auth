@@ -93,10 +93,14 @@ pkcs11.ErrInvalidPIN)` does not match with the built-in provider.
 import p11 "github.com/miekg/pkcs11"
 
 switch {
+case err == nil:
+	// logged in
 case errors.Is(err, p11.Error(p11.CKR_PIN_INCORRECT)):
 	// wrong PIN; the token may count this attempt
 case errors.Is(err, p11.Error(p11.CKR_PIN_LOCKED)):
 	// too many failures; the PIN must be reset
+default:
+	// not logged in: the module, the token or the deadline failed
 }
 ```
 
@@ -108,8 +112,9 @@ defer cancel()
 err := auth.Authenticate(ctx, pin)
 ```
 
-The deadline is checked before the module is opened and before the login. It
-does not interrupt a token that is slow to answer.
+The deadline is checked before the module is opened, before the login and before
+the logout. If it passes during the login, the call fails even when the token
+accepted the PIN. It does not interrupt a token that is slow to answer.
 
 ## Serve several logins
 
@@ -124,7 +129,8 @@ service, err := api.NewService(api.Config{
 	},
 })
 if err != nil {
-	return err
+	// Login was not reached, so the PIN is still yours to destroy.
+	return errors.Join(err, pin.Destroy())
 }
 
 err = service.Login(ctx, api.LoginRequest{

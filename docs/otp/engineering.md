@@ -25,7 +25,7 @@ func DecodeSeed(encoded string) (enclave.ByteAccess, error)
 func EncodeSecret(seed enclave.ByteAccess) (string, error)
 ```
 
-| Call | Behaviour |
+| Call | Behavior |
 |---|---|
 | `Authenticate` | TOTP: checks the current step and `Skew` steps each side. HOTP: checks at `Config.Counter`, which never advances |
 | `ValidateCounter` | HOTP only. Returns `counter + 1` on success and 0 on any error |
@@ -79,7 +79,7 @@ Match with `errors.Is`.
 | `ErrExpiredCode` | Declared, but never returned. A code outside the window is `ErrInvalidCode` |
 
 The seed constructors return `enclave.ErrLockedMemoryUnavailable` when memory
-cannot be locked. There is no fallback to ordinary memory. A cancelled context
+cannot be locked. There is no fallback to ordinary memory. A canceled context
 is returned as the context's own error.
 
 ## FIPS

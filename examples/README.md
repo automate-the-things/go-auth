@@ -14,7 +14,7 @@ login to succeed. The [user guides](../docs/README.md) explain each backend.
 | Service API | `api/multi_backend_example.go` | OTP and OAuth backends, fallback and choosing a backend | [libpam headers or no cgo](#programs-that-import-the-service-api) | [service API](../docs/service-api/user.md) |
 | OAuth | `oauth/token_validation_example.go` | Validating a JWT with JWKS, directly and through the service API | A token from your provider; [libpam headers or no cgo](#programs-that-import-the-service-api) | [OAuth](../docs/oauth/user.md) |
 | | `oauth/client_credentials_example.go` | Getting a token for a service | A client ID and secret | [OAuth](../docs/oauth/user.md#get-a-token-for-a-service) |
-| | `oauth/pkce_example.go` | Authorization code login with PKCE | A client with a redirect URI | [OAuth](../docs/oauth/user.md#log-a-user-in) |
+| | `oauth/pkce_example.go` | Building the login URL with PKCE; the callback and code exchange are shown only as text | A client with a redirect URI | [OAuth](../docs/oauth/user.md#log-a-user-in) |
 | OTP | `otp/totp_example.go` | Time-based codes | Nothing | [OTP](../docs/otp/user.md) |
 | | `otp/hotp_example.go` | Counter-based codes | Nothing | [OTP](../docs/otp/user.md) |
 | PAM | `pam/basic_example.go` | A system login | cgo, the libpam headers, a system user | [PAM](../docs/pam/user.md) |
