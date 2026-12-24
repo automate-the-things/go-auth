@@ -206,7 +206,7 @@ func (a *Authenticator) Close() error {
 // Authenticate binds to LDAP using the derived user DN, after the service
 // bind if WithServiceAccount is configured.
 //
-// ctx is checked on entry; cancelling it later does not stop a login in
+// ctx is checked on entry; canceling it later does not stop a login in
 // progress. A nil ctx means context.Background().
 //
 // It returns ErrClosed, ErrMissingCredentials or ErrMissingTemplate before
