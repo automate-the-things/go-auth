@@ -32,6 +32,8 @@ errors and tests.
 - [Credential residue register](security/credential-residues.md): the places
   where a dependency forces plaintext out of locked memory.
 - [FIPS 140-3](fips.md): how to activate it, and which backends refuse to run.
+- [Standards reference](reference/README.md): the standards go-auth implements,
+  and which package or dependency implements each.
 
 ## Examples
 
