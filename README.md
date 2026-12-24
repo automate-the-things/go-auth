@@ -34,7 +34,7 @@ permissions.
 go get github.com/jeremyhahn/go-auth
 ```
 
-go-auth needs Go 1.27.4 or newer, and a host that lets the process lock
+go-auth needs Go 1.27.5 or newer, and a host that lets the process lock
 memory. If memory cannot be locked, building a credential fails with
 `enclave.ErrLockedMemoryUnavailable`; see
 [Operational requirements](docs/credential-memory/user.md#operational-requirements) for

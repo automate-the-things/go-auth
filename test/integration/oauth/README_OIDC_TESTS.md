@@ -25,7 +25,7 @@ clients and how to run a single test in the container.
 
 You need:
 
-- Go 1.27.4 or later
+- Go 1.27.5 or later
 - the `hydra` command and `jq`
 - Hydra running with its public endpoint at `http://127.0.0.1:4444`, its admin
   endpoint at `http://127.0.0.1:4445`, and `http://127.0.0.1:4444/` as its

@@ -28,7 +28,7 @@ login to succeed. The [user guides](../docs/README.md) explain each backend.
 
 ## Run an example
 
-You need Go 1.27.4 or later. Run a program by its file name, from its own
+You need Go 1.27.5 or later. Run a program by its file name, from its own
 directory:
 
 ```bash
