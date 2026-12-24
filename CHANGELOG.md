@@ -52,7 +52,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- `make lint` runs actionlint over `.github/workflows/` ([#66]), so workflow
+- `make lint` runs actionlint over `.github/workflows/` ([#70]), so workflow
   syntax, expressions and runner labels are checked before CI reads them. The
   new `actionlint` target fails when actionlint or shellcheck is absent:
   without shellcheck actionlint silently disables its `run:` script checks.
@@ -63,7 +63,7 @@ All notable changes to this project are documented here. The format follows
   present the scan is unchanged: `vuln,secret` scanners, CRITICAL/HIGH,
   exit code 1.
 
-[#66]: https://github.com/jeremyhahn/go-auth/issues/66
+[#70]: https://github.com/jeremyhahn/go-auth/issues/70
 
 ## [0.5.0-alpha] - 2026-10-08
 
@@ -71,8 +71,8 @@ All notable changes to this project are documented here. The format follows
 
 - CI tool pins move to the upstream latest, in step with the CI image:
   golangci-lint `v2.13.2` → `v2.14.0` (govulncheck `v1.8.0`, gosec `v2.29.0`
-  and Go `1.27.1` are the baked versions) ([#60]).
-- go-enclave `v0.6.1-alpha` → `v0.8.0-alpha` ([#62]).
+  and Go `1.27.1` are the baked versions) ([#64]).
+- go-enclave `v0.6.1-alpha` → `v0.8.0-alpha` ([#66]).
   Every caller of a removed or changed go-enclave API is migrated:
   `NewMemoryEnclaveFromString(s)` → `NewMemoryEnclave([]byte(s))`,
   `OpenString()` → a copy taken inside `WithBytes`, `DestroyErr()` → `Destroy()`,
@@ -95,7 +95,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - **BREAKING — the `fips140only` build tag no longer exists for RADIUS,
-  TACACS+, the YubiCloud validator or `pkg/api` ([#20]).** There is
+  TACACS+, the YubiCloud validator or `pkg/api` ([#24]).** There is
   one FIPS-capable artifact: build with `GOFIPS140=latest`
   and activate FIPS at deployment with `GODEBUG=fips140=only`. `pkg/radius`,
   `pkg/tacacs`, the YubiCloud `HTTPValidator` and the RADIUS/TACACS+ assertions
@@ -112,22 +112,22 @@ All notable changes to this project are documented here. The format follows
 - `pkg/tacacs`: `NewAuthenticator` returns the
   new typed `tacacs.ErrFIPSUnsupported` when FIPS is activated, ahead of every
   argument check and before the shared secret is sealed or locked, and
-  `Authenticate` returns it before building a packet ([#20]). RFC 8907 §4.5
+  `Authenticate` returns it before building a packet ([#24]). RFC 8907 §4.5
   obfuscates every packet body with an MD5 keystream, so without the refusal a
   FIPS-activated process panicked inside `crypto/md5` on the first login. Same
   shape as `radius.ErrFIPSUnsupported`.
-- `pkg/yubikey`: new typed `yubikey.ErrFIPSUnsupported` ([#20]). Under FIPS
+- `pkg/yubikey`: new typed `yubikey.ErrFIPSUnsupported` ([#24]). Under FIPS
   activation `NewAuthenticator` returns it — ahead of the configuration checks
   — when the validator it would use is the YubiCloud `HTTPValidator`, passed
   explicitly or as the package default, and `HTTPValidator.Validate`
   returns it before any request is built. Yubico
   Validation Protocol 2.0 signs with HMAC-SHA-1. An injected `OTPValidator`
   for an approved service keeps working under FIPS activation.
-- CI's `fips` job no longer passes `-tags fips140only` ([#20]). It builds and
+- CI's `fips` job no longer passes `-tags fips140only` ([#24]). It builds and
   tests the whole module under `GOFIPS140=latest` and `GODEBUG=fips140=only`,
   so it proves every backend either works or refuses with its typed error.
 - **BREAKING:** `pkg/otp`: the OTP seed lives only in a go-enclave
-  `*enclave.MemoryEnclave`, as `Config.Seed` ([#46], [#3](https://github.com/jeremyhahn/go-auth/issues/3)). The plaintext `Config.Secret string` path is removed outright, as
+  `*enclave.MemoryEnclave`, as `Config.Seed` ([#50], [#7](https://github.com/jeremyhahn/go-auth/issues/7)). The plaintext `Config.Secret string` path is removed outright, as
   is `Config.SecretKey *secret.Secret`; `pkg/otp` no longer imports
   `pkg/secret`.
 - **BREAKING:** `pkg/otp`: `NewAuthenticator` takes ownership of `Config.Seed`
@@ -140,7 +140,7 @@ All notable changes to this project are documented here. The format follows
   `NewProtectedSecret`; `GenerateProtectedSecret` and `EncodeSecret` keep their
   names and now return / take `*enclave.MemoryEnclave`.
 - **BREAKING:** `pkg/otp`: the `fips140only` build tag is gone from the package
-  (go-auth#20). FIPS 140-only mode is detected at runtime by probing
+  (go-auth#24). FIPS 140-only mode is detected at runtime by probing
   HMAC-SHA-1, as `pkg/radius` does; under it `Config.Algorithm` must be set
   explicitly to SHA-256 or SHA-512 — `NewAuthenticator` refuses SHA-1, an
   omitted algorithm, and seeds under 112 bits with the new typed
@@ -171,7 +171,7 @@ Migration for `pkg/otp` consumers:
 | `-tags fips140only` build of `pkg/otp` (omitted algorithm → SHA-256) | no tag; activate with `GODEBUG=fips140=only`; set `Algorithm: otp.AlgorithmSHA256` or `AlgorithmSHA512` explicitly; handle `otp.ErrFIPSUnsupported` |
 | `otp.Algorithm*`, `otp.TypeTOTP`, `otp.TypeHOTP` | unchanged |
 - **BREAKING:** `pkg/oauth`: `Config.ClientSecret` is a go-enclave
-  `*enclave.MemoryEnclave`; the `string` field is removed ([#47]).
+  `*enclave.MemoryEnclave`; the `string` field is removed ([#51]).
   `NewAuthenticator` takes ownership of it on every return path — it destroys
   the enclave itself before returning an error — and `Authenticator.Close`
   destroys it. Requests made after `Close` fail with the new
@@ -180,22 +180,22 @@ Migration for `pkg/otp` consumers:
   `Token.IDToken` are no longer `string` fields. They are accessor methods
   returning the `*enclave.MemoryEnclave` the `Token` owns (nil when the provider
   issued none), and `Token.Destroy()` wipes all three. `TokenType`, `Expiry`
-  and `Scopes` stay plain fields ([#47]).
+  and `Scopes` stay plain fields ([#51]).
 - **BREAKING:** `pkg/oauth`: every method that took a token or password as a
   `string` takes a borrowed `*enclave.MemoryEnclave` and never destroys it:
   `RefreshToken(ctx, refreshToken)`, `ValidateToken(ctx, token)`,
   `AuthenticatePassword(ctx, username, password)`,
   `ValidateIDToken(ctx, idToken, nonce, accessToken)` and
-  `GetUserInfo(ctx, accessToken)` ([#47]).
+  `GetUserInfo(ctx, accessToken)` ([#51]).
 - **BREAKING:** `pkg/oauth`: the string PKCE path is removed.
   `BuildAuthURL(state, additionalParams)` builds a URL without PKCE and returns
   no verifier; `ExchangeAuthorizationCode(ctx, code)` exchanges without one.
   PKCE is `BuildAuthURLPKCE` / `ExchangeAuthorizationCodePKCE`, unchanged.
   `NewVerifier` takes an `*enclave.MemoryEnclave` (and owns it) instead of a
-  `string` ([#47]).
+  `string` ([#51]).
 - **BREAKING:** `pkg/oauth`: `TokenCache.Set` returns an `error` — the claims
   could not be sealed into locked memory — and `ValidateToken` fails rather
-  than caching them in the clear ([#47]). Both caches are closed for good by
+  than caching them in the clear ([#51]). Both caches are closed for good by
   `Close`: an insert after it — including one from a `ValidateToken` or
   `GetUserInfo` that was in flight across `Close` — allocates nothing and
   fails with the new `ErrCacheClosed`. Expired entries are reclaimed before a
@@ -210,11 +210,11 @@ Migration for `pkg/otp` consumers:
   access tokens. New `UserInfoConfig.CacheMaxSize` (default 1000, set by
   `Config.Validate` and `DefaultOIDCConfig`) caps it with LRU eviction. The
   claims cache and the UserInfo cache now share one implementation, so they
-  share every lifecycle rule above ([#47]).
+  share every lifecycle rule above ([#51]).
 - `pkg/oauth` no longer imports `pkg/secret` or `golang.org/x/oauth2`; the
   PKCE verifier is generated with go-enclave directly (`NewMemoryEnclaveSized`
   filled from `crypto/rand` inside `WithBytes`, then frozen), and the unused
-  `x/oauth2` config is gone, so the module drops that dependency ([#47]).
+  `x/oauth2` config is gone, so the module drops that dependency ([#51]).
   `Authenticator.Authenticate(ctx, username, token string)`, the `pkg/api`
   adapter, keeps its signature and seals the token on arrival.
 
@@ -234,7 +234,7 @@ refresh surface:
 | `oauth.FlowAuthorizationCode`, `oauth.FlowClientCredentials` | unchanged |
 - **BREAKING:** one credential type across the library: every password, PIN,
   one-time password, shared secret, service-account password and API key is a
-  go-enclave `*enclave.MemoryEnclave` ([#48], [#3](https://github.com/jeremyhahn/go-auth/issues/3)). Every plaintext-`string` credential path is removed, with no
+  go-enclave `*enclave.MemoryEnclave` ([#52], [#7](https://github.com/jeremyhahn/go-auth/issues/7)). Every plaintext-`string` credential path is removed, with no
   deprecated shims. Usernames, DNs and client IDs stay `string`.
 - **BREAKING:** the common authenticator interface is
   `Authenticate(ctx, username string, password *enclave.MemoryEnclave) error`
@@ -243,14 +243,14 @@ refresh surface:
   single credential as `*enclave.MemoryEnclave`. Per-call credentials are
   **borrowed**: the callee reads them inside `WithBytes` and never destroys
   them. A nil credential fails with the package's typed sentinel; a destroyed
-  one fails with that sentinel joined with `enclave.ErrEnclaveDestroyed` ([#48]).
+  one fails with that sentinel joined with `enclave.ErrEnclaveDestroyed` ([#52]).
 - **BREAKING:** `pkg/api`: `Handler.Authenticate` and `HandlerFunc` take
   `(ctx, username string, password, otp *enclave.MemoryEnclave)`;
   `LoginRequest.Password` and `LoginRequest.OTP` are `*enclave.MemoryEnclave`.
   `Service.Login` **takes ownership** of both and destroys them when the
   attempt completes — on success, on failure and on every refusal
   (`ErrNoBackends`, `ErrMissingCredentials`, `ErrBackendNotFound`, a canceled
-  context) ([#48]).
+  context) ([#52]).
 - **BREAKING:** shared and service secrets are enclave-only and **owned** by
   the authenticator: `radius.NewAuthenticator`, `tacacs.NewAuthenticator`,
   `ldapauth.WithServiceAccount` and `yubikey.Config.APIKey` take an
@@ -259,25 +259,25 @@ refresh surface:
   error` on each authenticator destroys it once every in-flight call has
   returned — a YubiCloud response that arrives after `Close` was called is
   still verified with the API key; use after `Close` fails with the package's
-  new `ErrClosed` ([#48]).
+  new `ErrClosed` ([#52]).
 - **BREAKING:** `pkg/yubikey`: `OTPValidator.Validate` is
   `Validate(ctx, clientID string, apiKey, otp *enclave.MemoryEnclave) error`;
   `ProtectedOTPValidator` and `HTTPValidator.ValidateProtected` are removed
-  ([#48]).
+  ([#52]).
 - **BREAKING:** collaborator interfaces carry enclaves:
   `pam.Session.Authenticate(ctx, password *enclave.MemoryEnclave)`,
   `pkcs11.Session.Login(ctx, pin *enclave.MemoryEnclave)`, and
   `tpm2.TPMSession.Unseal(ctx, handle, password *enclave.MemoryEnclave)
   (*enclave.MemoryEnclave, error)` — the unsealed data now comes back in an
   enclave, which `tpm2.Authenticator.Authenticate` destroys before returning,
-  on every path ([#48]).
+  on every path ([#52]).
 - **BREAKING:** `pkg/secret` is deleted, with `docs/secret.md`. go-enclave is
-  the single implementation ([#48]); see `docs/credential-memory/`.
+  the single implementation ([#52]); see `docs/credential-memory/`.
 - `pkg/tacacs` now has a release point for its shared secret. tacplus v0.0.3
   reads `ConnConfig.Secret` only on the goroutine that calls `SendAuthenStart`
   / `Continue`, so the authenticator lends it the locked pages for one
   `Authenticate` and `Close` destroys them; the never-released locked copy is
-  gone ([#48]).
+  gone ([#52]).
 - New typed sentinels replace ad-hoc errors on the touched paths:
   `ldapauth.ErrEmptyURL`, `ErrMissingCredentials`, `ErrServicePasswordRequired`,
   `ErrClosed`; `radius.ErrEmptyAddress`, `ErrMissingSharedSecret`,
@@ -288,7 +288,7 @@ refresh surface:
   `yubikey.ErrNilAuthenticator`, `ErrMissingClientID`, `ErrMissingAPIKey`,
   `ErrMissingOTP`, `ErrClosed`, `ErrResponseNonceMismatch`,
   `ErrResponseOTPMismatch`, `ErrResponseSignatureInvalid`; `otp.ErrMissingCode`
-  (joined with `ErrInvalidCode`) ([#48]).
+  (joined with `ErrInvalidCode`) ([#52]).
 
 Migration:
 
@@ -333,12 +333,12 @@ Migration:
   every step in its window. The remaining residues are the documented ones:
   `ProvisioningURI` and `EncodeSecret` return the seed as a string because QR
   rendering and storage need it, and `DecodeSeed`'s input is a string the
-  caller already holds ([#46]).
+  caller already holds ([#50]).
 - `pkg/otp`: a FIPS-activated process can no longer be made to panic in
   `crypto/hmac` by an OTP configuration. SHA-1, an omitted algorithm and short
   seeds are refused at construction, and the derivation re-checks before every
-  HMAC ([#46]).
-- `pkg/oauth` holds no OAuth credential as a plaintext `string` ([#47]): the
+  HMAC ([#50]).
+- `pkg/oauth` holds no OAuth credential as a plaintext `string` ([#51]): the
   client secret, the access, refresh and ID tokens, a validated bearer token,
   a password, the PKCE verifier, and the validated-claims and UserInfo caches
   all live in go-enclave locked memory. Cache entries are destroyed on
@@ -350,8 +350,8 @@ Migration:
   ordinary memory. What remains is documented at each site: residue R5
   (`net/http` / `crypto/tls` internal copies, and the Basic and Bearer
   `Authorization` header strings), the golang-jwt parse boundary, and the
-  `pkg/api` string boundary that #48 removes.
-- `pkg/oauth`: OIDC ID-token validation no longer fails open ([#47]):
+  `pkg/api` string boundary that #52 removes.
+- `pkg/oauth`: OIDC ID-token validation no longer fails open ([#51]):
   - `at_hash` is checked whenever an access token is supplied. Only a nil
     enclave means "not supplied"; a destroyed one is rejected instead of
     silently skipping the check.
@@ -365,24 +365,24 @@ Migration:
   - ID tokens are parsed with the same asymmetric algorithm allowlist as
     access tokens (one shared list), so `none` and HMAC-signed ID tokens are
     refused (alg confusion).
-- No credential in go-auth is a plaintext Go `string` any more ([#48]). The
+- No credential in go-auth is a plaintext Go `string` any more ([#52]). The
   places where a third-party API still forces plaintext out of locked memory
   are finite and enumerated in `docs/security/credential-residues.md` (R1
   go-ldap bind, R2 layeh MD5/HMAC-MD5 state, R3 tacplus, R5 `net/http` /
   `crypto/tls` / golang-jwt, R6 msteinert/pam and miekg/pkcs11 cgo copies, R7
-  configuration origin, R8 OTP enrollment text and codes; R4 closed by #46).
+  configuration origin, R8 OTP enrollment text and codes; R4 closed by #50).
   Where a dependency demands a `string`, go-auth lends one backed by a buffer
   it zeroes as soon as the dependency returns, instead of an immutable copy.
 - CI gate: `test/ci/credential_residue_test.go` enumerates every
   `WithBytes` / `OpenString` / `Open` call and every
   `credential.WithTransientString` call in `pkg/` — cgo files included — and
   fails on any site not listed in `test/ci/testdata/credential-residues.allow`
-  with a residue ID, or listed but gone ([#48]).
+  with a residue ID, or listed but gone ([#52]).
 - RADIUS PAP passwords are obfuscated straight out of their borrow
   (`rfc2865.UserPassword_Set`); no plaintext copy of the password is made.
 - TPM 2.0 unsealed material no longer reaches the garbage-collected heap
   through go-auth: it comes back in an enclave and is destroyed before
-  `Authenticate` returns ([#48]).
+  `Authenticate` returns ([#52]).
 - `MemoryEnclave` is locked-only (mlock, guard pages, canary, wipe — no
   cryptography) and fails closed with `enclave.ErrLockedMemoryUnavailable`; no
   path falls back to ordinary memory.
@@ -391,18 +391,18 @@ Migration:
 
 - `pkg/radius`: a RADIUS/TLS exchange cancelled by its caller now always
   returns `context.Canceled` (or the deadline error) instead of sometimes
-  `io.EOF` ([#53]). `context` closes a parent's `Done` channel before it
+  `io.EOF` ([#57]). `context` closes a parent's `Done` channel before it
   cancels the children, so a peer that closed the connection in reaction to
   the caller's cancellation could fail the read while the exchange's derived
   context still read as live. The read error is now judged against the
   caller's context. A deterministic regression test reproduces the losing
   order with a parent context that withholds propagation.
 
-[#20]: https://github.com/jeremyhahn/go-auth/issues/20
-[#46]: https://github.com/jeremyhahn/go-auth/issues/46
-[#47]: https://github.com/jeremyhahn/go-auth/issues/47
-[#48]: https://github.com/jeremyhahn/go-auth/issues/48
-[#53]: https://github.com/jeremyhahn/go-auth/issues/53
+[#24]: https://github.com/jeremyhahn/go-auth/issues/24
+[#50]: https://github.com/jeremyhahn/go-auth/issues/50
+[#51]: https://github.com/jeremyhahn/go-auth/issues/51
+[#52]: https://github.com/jeremyhahn/go-auth/issues/52
+[#57]: https://github.com/jeremyhahn/go-auth/issues/57
 
 ## [0.3.0-alpha] - 2026-10-01
 
@@ -413,7 +413,7 @@ Migration:
   `v2.12.2` cannot lint Go 1.27, and on a self-hosted runner it uses the CI image's
   baked golangci-lint, gosec and govulncheck instead of installing over them,
   failing if a tool is absent or golangci-lint is not the pinned version
-  ([#26]). The checks are `make verify-lint-tool` and
+  ([#30]). The checks are `make verify-lint-tool` and
   `make verify-security-tools` (`scripts/verify-ci-tools.sh`); the pin lives
   in the Makefile, and `test/ci` covers the fail-closed paths and the
   workflow's wiring.
@@ -427,16 +427,16 @@ Migration:
   `RLIMIT_MEMLOCK` exhaustion now returns a typed error matching
   `enclave.ErrLockedMemoryUnavailable` from the constructor instead of purging
   every protected buffer in the process and panicking — closing the login-path
-  memlock-exhaustion DoS ([#21]). `Destroy` now wipes and unmaps the region
+  memlock-exhaustion DoS ([#25]). `Destroy` now wipes and unmaps the region
   rather than dropping the reference. The public constructors, `Open`,
   `OpenString`, `Scratch`, `Lock`, `Size` and the redaction behaviour are
   unchanged, so backends are unaffected.
 - The Go toolchain moves to `1.27.1` in one pass: the module's `go`
   directive, `GO_VERSION` in `ci.yml` and `integration.yml`, and every
-  integration image under `pkg/` (`FROM golang:1.27.1-bookworm`) ([#43]).
+  integration image under `pkg/` (`FROM golang:1.27.1-bookworm`) ([#47]).
   Consumers now need Go 1.27.1.
 - `pkg/secret`: go-enclave is raised from `v0.3.0-alpha` to `v0.6.1-alpha`
-  ([#43]). The `MemoryEnclave` calls this package makes — `NewMemoryEnclave`,
+  ([#47]). The `MemoryEnclave` calls this package makes — `NewMemoryEnclave`,
   `NewMemoryEnclaveSized`, `WithBytes`, `Open`, `IsAlive`, `Size` and
   `Destroy` — have the same signatures and the same wipe-on-construct,
   wipe-and-unmap-on-destroy semantics, so `pkg/secret` needed no code change
@@ -444,7 +444,7 @@ Migration:
   with it: an enclave whose release failed after its material was wiped now
   reports itself destroyed, so `Open` on such a `Secret` returns
   `ErrDestroyed` rather than handing back zeroes.
-- Every third-party module is brought to its latest release ([#43]):
+- Every third-party module is brought to its latest release ([#47]):
   `golang.org/x/crypto` `v0.57.0`, `golang.org/x/sys` `v0.48.0`,
   `golang.org/x/oauth2` `v0.37.0`, `golang.org/x/time` `v0.16.0`,
   `github.com/go-ldap/ldap/v3` `v3.4.14`, `github.com/go-asn1-ber/asn1-ber`
@@ -459,14 +459,14 @@ Migration:
   that commit raised the `go` directive to `1.26.7` while all seven
   integration images still built `FROM golang:1.26.6-bookworm`, and those
   images run with `GOTOOLCHAIN=local`, so no Docker-backed suite could build
-  the module ([#25]). The Go 1.27.0 move put go.mod, the images and the
+  the module ([#29]). The Go 1.27.0 move put go.mod, the images and the
   workflow back in step. `test/ci` now fails when any `golang:` base image
   under `pkg/` or `integration.yml`'s `GO_VERSION` differs from the go
   directive, so the per-push gate catches this drift instead of the nightly
   integration run.
 - Build: `make release-alpha` is replaced by a shared release-alpha
   template v2.3.9, vendored unmodified at `mk/release-alpha.mk` with its
-  regression harness ([#22]). The old recipe guessed a patch-only bump,
+  regression harness ([#26]). The old recipe guessed a patch-only bump,
   created lightweight unsigned tags as the local git identity, pushed every
   local tag to a `dev` remote this repo does not have, and let `|| true` hide
   a failed VERSION commit. A release is now
@@ -483,7 +483,7 @@ Migration:
   that would be stranded beside an existing section. `test/ci` runs the real
   Makefile against a throwaway remote, including a signing wrapper that
   rejects each commit, plus the template's own harness.
-- CI: the `Integration` workflow is green again ([#42]). Every integration
+- CI: the `Integration` workflow is green again ([#46]). Every integration
   image build failed at `RUN go mod download`: `go.mod` requires the private
   `github.com/jeremyhahn/go-enclave`, and `docker build` inherits none of the
   job's private-module configuration. The seven integration images now build
@@ -514,20 +514,20 @@ Migration:
 ### Security
 
 - The dependency moves clear three advisories govulncheck reported against
-  this module ([#43]): GO-2026-5543, a panic on a malformed NTLM challenge in
+  this module ([#47]): GO-2026-5543, a panic on a malformed NTLM challenge in
   `github.com/Azure/go-ntlmssp`, whose package `pkg/ldap` imports through
   go-ldap (fixed in `v0.1.1`); and GO-2026-6354 and GO-2026-6355 in
   `golang.org/x/crypto` `v0.55.0` (fixed by `v0.57.0`). govulncheck found no
   call path to any of them from this module's code.
 
-[#21]: https://github.com/jeremyhahn/go-auth/issues/21
 [#25]: https://github.com/jeremyhahn/go-auth/issues/25
+[#29]: https://github.com/jeremyhahn/go-auth/issues/29
+[#30]: https://github.com/jeremyhahn/go-auth/issues/30
 [#26]: https://github.com/jeremyhahn/go-auth/issues/26
-[#22]: https://github.com/jeremyhahn/go-auth/issues/22
-[#42]: https://github.com/jeremyhahn/go-auth/issues/42
-[#43]: https://github.com/jeremyhahn/go-auth/issues/43
-[#60]: https://github.com/jeremyhahn/go-auth/issues/60
-[#62]: https://github.com/jeremyhahn/go-auth/issues/62
+[#46]: https://github.com/jeremyhahn/go-auth/issues/46
+[#47]: https://github.com/jeremyhahn/go-auth/issues/47
+[#64]: https://github.com/jeremyhahn/go-auth/issues/64
+[#66]: https://github.com/jeremyhahn/go-auth/issues/66
 
 ## [0.2.0-alpha] - 2026-08-19
 

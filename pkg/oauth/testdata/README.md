@@ -5,8 +5,8 @@
 
 The OAuth integration tests run against a real ORY Hydra v2.2.0 server.
 `setup-hydra.sh`, in this directory, registers the clients they use. The tests
-are in `test/integration/oauth`; the OpenID Connect ones have
-[their own page](../../../test/integration/oauth/README_OIDC_TESTS.md).
+are in `test/integration/oauth`. Some OpenID Connect tests
+[skip as expected](../../../docs/oauth/engineering.md#expected-skips).
 
 ## Run the tests
 
@@ -37,7 +37,7 @@ docker run --rm go-auth-oauth-integration:latest bash -c '
 ```
 
 To use a Hydra that is already running, follow
-[Run without Docker](../../../test/integration/oauth/README_OIDC_TESTS.md#run-without-docker).
+[Run without Docker](../../../docs/oauth/engineering.md#run-without-docker).
 
 ## Test clients
 

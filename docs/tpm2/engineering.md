@@ -118,7 +118,60 @@ unsealed data.
   `integration`) against a software TPM in Docker. It covers right and wrong
   passwords, PCR policies, hash algorithms, bad handles, an absent device,
   contexts and concurrent logins, all through the test's own provider.
-- The same tests can use a host TPM. `pkg/tpm2/setup-host-tpm.sh` provisions
-  the objects and **replaces the persistent handles `0x81000000` to
-  `0x81000004`**; `pkg/tpm2/cleanup-host-tpm.sh` removes them. Tests that need
-  the device skip when `/dev/tpmrm0` is absent.
+- The same tests can use a [host TPM](#run-with-a-host-tpm). Tests that need the
+  device skip when `/dev/tpmrm0` is absent.
+
+### Run with a host TPM
+
+You need `/dev/tpmrm0`, permission to open it, and `tpm2-tools`. Run every
+command from the repository root.
+
+> **Warning:** the setup script removes whatever is stored at persistent handles
+> `0x81000000` to `0x81000004`, then creates the test objects there. Check
+> first with `tpm2_getcap handles-persistent`. The tests also reset the TPM's
+> dictionary-attack lockout counter.
+
+1. Create the test objects. The script asks for confirmation; answer `yes`.
+
+   ```bash
+   sudo ./pkg/tpm2/setup-host-tpm.sh
+   ```
+
+2. Run the tests:
+
+   ```bash
+   go test -v -tags integration ./test/integration/tpm2
+   ```
+
+3. Remove the objects when you are done:
+
+   ```bash
+   sudo ./pkg/tpm2/cleanup-host-tpm.sh
+   ```
+
+Some tests fail a login on purpose. Afterwards they reset the lockout counter,
+so that later logins are not refused. They run the script named in
+`TPM_LOCKOUT_RESET_SCRIPT` if it is set, as it is in the Docker image, and
+otherwise `tpm2_dictionarylockout -c`.
+
+### Test objects
+
+Both the image and the setup script create these. The passwords are public test
+values. Use neither the objects nor the passwords for anything else.
+
+| Handle | Object | Password |
+|---|---|---|
+| `0x81000000` | RSA primary key, parent of the others | none |
+| `0x81000001` | sealed data, SHA-256 | `test-password-123` |
+| `0x81000002` | sealed data, SHA-256 | `different-password` |
+| `0x81000003` | sealed data, SHA-256, created with a policy for PCR 7 | `test-password-123` |
+| `0x81000004` | sealed data, SHA-384 | `test-password-123` |
+
+### Integration test troubleshooting
+
+| Message | What to do |
+|---|---|
+| `TPM device not available at /dev/tpmrm0` | The test was skipped. Use Docker, or a host that has this device. The tests do not try `/dev/tpm0`. |
+| `failed to open TPM device` | Check `ls -l /dev/tpmrm0`. Many distributions grant access to the `tss` group; log in again after you join it. |
+| `tpm2: invalid sealed object handle` | List the handles with `tpm2_getcap handles-persistent`. If the test objects are missing, run the setup script. |
+| `swtpm sockets failed to appear after 30 retries` | Check that Docker has enough resources. The limit is `MAX_RETRIES`, set twice in `pkg/tpm2/Dockerfile`: once for the build and once for the test run. |

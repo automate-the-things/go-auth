@@ -446,3 +446,39 @@ copy taken out of its enclave does not have that protection.
 - Caches: `TestLRUCacheRefusesInsertsAfterClose`,
   `TestLRUCacheFailsClosedWhenTheRetryIsRefused`,
   `TestUserInfoInFlightDuringCloseCannotOutliveIt`.
+
+The [test setup page](../../pkg/oauth/testdata/README.md) describes the Docker
+image, the test clients and how to run a single test.
+
+### Run without Docker
+
+You need the `hydra` command, `jq`, and Hydra running with its public endpoint
+at `http://127.0.0.1:4444`, its admin endpoint at `http://127.0.0.1:4445`, and
+`http://127.0.0.1:4444/` as its issuer, including the final slash.
+`pkg/oauth/Dockerfile` shows the settings the image uses. From the repository
+root:
+
+```bash
+bash pkg/oauth/testdata/setup-hydra.sh
+source /tmp/oauth-test-env.sh
+
+# Only the OpenID Connect tests
+go test -v -tags integration ./test/integration/oauth -run TestOIDC
+
+# Every OAuth integration test
+go test -v -tags integration ./test/integration/oauth
+```
+
+Run the setup script again if Hydra restarts with in-memory storage.
+
+### Expected skips
+
+The tests get tokens with the client credentials grant, because Hydra does not
+support the password grant and an authorization code login needs a browser. That
+grant has no end user, so Hydra returns no ID token and may refuse a UserInfo
+request. `TestOIDC_IDTokenValidation`, `TestOIDC_IDTokenParsing`,
+`TestOIDC_ClaimsValidation` and `TestOIDC_UserInfo` then skip. The unit tests
+cover ID tokens without a server.
+
+The integration tests do not cover an authorization code login, token refresh,
+the nonce of an ID token, `at_hash`, `acr` or `max_age`.

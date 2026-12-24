@@ -8,7 +8,7 @@ TLS client private keys and the few values that cross the API as strings
 ([credential memory](architecture.md)). This register lists every place where
 plaintext must nevertheless leave locked memory because a dependency accepts
 it only as a `string`, keeps its own copy, or derives state from it. The rule
-([#3](https://github.com/jeremyhahn/go-auth/issues/3)) is
+([#7](https://github.com/jeremyhahn/go-auth/issues/7)) is
 **accept, document, gate** — fix what go-auth owns, register what third-party
 APIs force, and do not fork upstream libraries.
 
