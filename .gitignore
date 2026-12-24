@@ -1,2 +1,6 @@
 go.work
 go.work.sum
+
+# Test keys and certificates are generated, never committed
+*.key
+pkg/radius/testdata/certs/

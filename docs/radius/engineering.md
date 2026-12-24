@@ -107,7 +107,7 @@ look for its cause in the server's log.
 | `make radius-test` | Unit tests, with cgo off |
 | `make radius-integration-test` | Integration tests against FreeRADIUS, in Docker |
 
-The integration tests carry the `integration` build tag and live in `test/integration/radius`. They expect FreeRADIUS on the loopback interface, at UDP port 1812 and RadSec port 2083. The Docker image provides it, configured from `pkg/radius/testdata/server`. Their certificates are the tracked files in `pkg/radius/testdata/certs`.
+The integration tests carry the `integration` build tag and live in `test/integration/radius`. They expect FreeRADIUS on the loopback interface, at UDP port 1812 and RadSec port 2083. The Docker image provides it, configured from `pkg/radius/testdata/server`. Their certificates are the tracked files in `pkg/radius/testdata/certs`. The client certificates in `pkg/radius/testdata/certs` are not tracked: the image issues a throwaway CA, server certificate and client certificate when it is built. The unit tests issue their own in memory.
 
 - **Unit:** options and defaults, both transports, cancellation, secret ownership, and closing during a call. EAP-TLS runs against an in-process fake server, including forged replies (`TestAuthenticateEAPTLSDiscardsForgedReject`, `TestAuthenticateEAPTLSDiscardsForgedChallenge`) and a handshake without an accept (`TestAuthenticateEAPTLSRequiresAccessAccept`).
 - **FIPS:** `TestFIPSActivationRefusesRADIUS` runs the test binary again with `GODEBUG=fips140=only` and expects the refusal.
