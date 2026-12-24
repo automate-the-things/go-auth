@@ -90,7 +90,8 @@ validator unavailable; configure a validator implementation`.
   against logins in progress, request and response signing, and the FIPS
   refusal.
 - `TestValidateRoundTrip` runs the whole `HTTPValidator` exchange against a
-  local test server that checks and produces signatures.
+  local test server that checks and produces signatures. No test covers the
+  refusal of a bad response.
 - `TestFIPSActivationRefusesYubiCloud` runs the test binary again with
   `GODEBUG=fips140=only`.
 - `make yubikey-integration-test` runs the same package tests with the

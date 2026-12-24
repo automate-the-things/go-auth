@@ -40,7 +40,7 @@ You destroy everything else that you create.
 | Provider | Call |
 |---|---|
 | Google | `oauth.Google()` |
-| Microsoft, any tenant | `oauth.Microsoft()` |
+| Microsoft, any tenant (issuer checks and ID tokens need a custom provider for your tenant) | `oauth.Microsoft()` |
 | GitHub, login only | `oauth.GitHub()` |
 | Okta | `oauth.Okta("example.okta.com")` |
 | Auth0 | `oauth.Auth0("example.auth0.com")` |

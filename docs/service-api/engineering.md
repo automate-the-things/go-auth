@@ -72,7 +72,8 @@ is called directly.
 ## Errors
 
 `NewService` returns `ErrNoBackends` for an empty list, and an untyped error
-for a nil handler or a duplicate name.
+for a nil handler or a duplicate name. An adapter over a nil authenticator is
+not detected.
 
 `Login` checks in this order:
 
@@ -107,7 +108,8 @@ not suitable for HOTP. Use a custom handler around
 ## Tests
 
 `pkg/api/api_test.go` covers selection, order, error aggregation and
-cancellation with stub handlers, each adapter with a fake authenticator, and
+cancellation with stub handlers, each adapter with a fake authenticator (what
+the TACACS+ and OAuth adapters forward is not asserted), and
 credential ownership on success and failure. The tests need no server:
 
 ```bash

@@ -89,8 +89,8 @@ func main() {
 Any error means the login must be refused. Log the detail, but show the user a
 generic message: the error can reveal whether an account exists.
 
-A deadline stops the login between steps. It cannot interrupt a PAM module that
-is already running, so set timeouts for slow directories in the module's own
+The context is checked before and after the PAM transaction opens, not once
+authentication starts. A deadline cannot interrupt a PAM module, so set timeouts for slow directories in the module's own
 configuration.
 
 [Credentials](../credential-memory/architecture.md) explains how to load passwords safely.

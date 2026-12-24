@@ -36,8 +36,8 @@ The backend deliberately does not:
 - pass on informational messages from modules. They are discarded;
 - tell modules the remote host or terminal, so rules that depend on them have
   nothing to match;
-- interrupt libpam. The context is checked between steps, but a module that is
-  already running finishes at its own pace.
+- interrupt libpam. The context is checked before and after the transaction
+  opens. Once PAM authentication starts, it runs to the end at its own pace.
 
 ## Trust boundaries
 

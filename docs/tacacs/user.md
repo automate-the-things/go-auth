@@ -153,7 +153,7 @@ err = service.Login(ctx, api.LoginRequest{
 |---|---|
 | `connection refused` | The address and port, that the server is running, and firewall rules for TCP 49 |
 | `tacacs: authentication failed` | The server rejected the login: check the password, the account and the privilege level it may use, then the server's log |
-| `bad secret or packet`, `session closed` or `tacacs: unsupported reply status` | Most often the shared secret differs from the server's, or the server does not know this client |
+| `bad secret or packet`, `session closed` or `tacacs: unsupported reply status` | Most often the shared secret differs from the server's, or the server does not know this client. `unsupported reply status` can also mean that the server sent FOLLOW, which points to another server |
 | `context deadline exceeded` | The server did not answer before your context deadline. Check its load and the network, or allow more time in the context. Raising `WithTimeout` does not help |
 | The call never returns | No deadline was set on the context |
 | `tacacs: session unexpectedly nil during restart` | The server asked to restart the login, which is not supported. Check that it allows ASCII logins |

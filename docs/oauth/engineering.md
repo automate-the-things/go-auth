@@ -210,7 +210,8 @@ local JWT validation fails with `ErrInvalidToken` until the keys can be fetched.
 
 ## Errors
 
-Match with `errors.Is`. All are in `pkg/oauth/errors.go`.
+Match with `errors.Is`. `ErrVerifierConsumed` is in `pkg/oauth/pkce.go`; the
+others are in `pkg/oauth/errors.go`.
 
 | Error | Meaning |
 |---|---|

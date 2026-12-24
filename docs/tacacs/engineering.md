@@ -94,7 +94,8 @@ errors to the standard library's default `log` logger.
 | `make tacacs-integration-test` | Tests with the `integration` build tag, in Docker, also against an in-process server: success, wrong password, unknown user |
 
 Prompt handling, deadlines, server errors, enclave ownership and `Close`
-ordering are covered by the unit tests. `TestFIPSActivationRefusesTACACS`
+ordering are covered by the unit tests. The GETUSER, RESTART and FOLLOW
+statuses are not tested over the wire. `TestFIPSActivationRefusesTACACS`
 re-runs the test binary under `GODEBUG=fips140=only`. No test uses a
 third-party TACACS+ server.
 

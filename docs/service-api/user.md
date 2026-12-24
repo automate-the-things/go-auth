@@ -148,7 +148,7 @@ switch {
 case err == nil:
 	// Authenticated.
 case errors.Is(err, context.DeadlineExceeded):
-	// A backend timed out.
+	// A backend timed out. LDAP and OAuth do not report it this way.
 case errors.Is(err, radius.ErrRejected):
 	// The RADIUS server refused the credentials.
 default:
