@@ -39,6 +39,9 @@ vendor/
 .DS_Store
 Thumbs.db
 
+# The RADIUS image issues its own test certificates; a host copy never goes in
+pkg/radius/testdata/certs/
+
 # Docker files themselves
 .dockerignore
 **/Dockerfile
