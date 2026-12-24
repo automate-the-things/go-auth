@@ -26,8 +26,9 @@ Authenticator ──> SessionProvider.Open ──> Session.Login / Session.Logou
   compiled only with cgo and the `pkcs11` build tag. Other builds contain the
   package without a default provider.
 
-A login succeeds when the token accepts the PIN and the session closes
-cleanly. The session is not handed to the caller.
+A login succeeds when the token accepts the PIN and the logout that follows
+succeeds. Errors from closing the session are ignored. The session is not
+handed to the caller.
 
 ## Trust boundaries
 

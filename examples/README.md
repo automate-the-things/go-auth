@@ -112,8 +112,9 @@ and 14, on `/dev/tpmrm0`. Change these values to match the object that you
 
 ## What the examples have in common
 
-- **Credentials.** Every credential is a go-enclave `enclave.ByteAccess`. The
-  authenticator takes ownership of a secret in its configuration.
+- **Credentials.** Passwords, PINs, codes, secrets and tokens are go-enclave
+  `enclave.ByteAccess` values. The authenticator takes ownership of a secret in
+  its configuration.
   `Authenticate` only borrows the credential of a login, so the caller destroys
   it. `Service.Login` is different: it destroys the credentials in the request.
   See [credentials](../docs/credential-memory/architecture.md).

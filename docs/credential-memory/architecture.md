@@ -16,6 +16,10 @@ A few values cross the API as strings because they start or end as text:
 - The output of `otp.EncodeSecret`, and of the OTP authenticator's `Generate`
   and `ProvisioningURI`.
 
+TLS client private keys are also outside this rule. A backend takes them in a
+`*tls.Config`, such as the RADIUS EAP-TLS client certificate, and they stay in
+ordinary Go memory.
+
 Identifiers are not credentials and stay `string`: usernames, bind DNs, OAuth
 client IDs, Yubico client IDs and token labels.
 
@@ -25,7 +29,7 @@ See [engineering.md](engineering.md) for the ownership contract and
 ## What a memory enclave is
 
 A memory enclave is an `enclave.ByteAccess` interface value with the methods
-`Size`, `IsAlive`, `Destroy`, `WithBytes` and `EqualTo`. `enclave.NewMemory`,
+`Size`, `IsAlive`, `Destroy`, `WithBytes`, `EqualTo` and `Backend`. `enclave.NewMemory`,
 `enclave.NewMemoryCopy` and `enclave.NewMemorySized` build one. It holds
 plaintext in a page-aligned region that is:
 

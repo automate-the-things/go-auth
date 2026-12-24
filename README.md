@@ -139,8 +139,8 @@ validator refuse to run when it is active; see [FIPS 140-3](docs/fips/architectu
 ```bash
 make build              # compile every package
 make lint               # formatting, linters and workflow checks
-make test               # lint, then the unit tests
-make integration-test   # the Docker-based suites
+make test               # lint, then the unit tests of the backend packages
+make integration-test   # integration suites; all but OTP and YubiKey need Docker
 ```
 
 ## Support

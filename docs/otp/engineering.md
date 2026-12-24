@@ -85,7 +85,7 @@ is returned as the context's own error.
 ## FIPS
 
 The package tests for enforcement by running HMAC-SHA-1 once per process
-(`pkg/otp/fips.go:65`). That operation is refused under
+(`pkg/otp/fips.go:72`). That operation is refused under
 `GODEBUG=fips140=only`, not under `fips140=on` or a `GOFIPS140` build alone.
 While enforced:
 

@@ -144,9 +144,10 @@ service, err := api.NewService(api.Config{
 ```
 
 The code goes in the `OTP` field of the login request, or in `Password` if `OTP`
-is empty. One authenticator holds one user's seed, and the username is not
-checked against it. For HOTP, only the configured counter is tried, so call
-`ValidateCounter` yourself instead.
+is empty. `Service.Login` always requires a username and a live `Password`,
+so set `Password` even when the code is in `OTP`. One authenticator holds one
+user's seed, and the username is not checked against it. For HOTP, only the
+configured counter is tried, so call `ValidateCounter` yourself instead.
 
 ## Troubleshooting
 

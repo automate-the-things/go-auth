@@ -3,7 +3,8 @@
 > **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-10-09
 > Conflicts with this document are defects. Fix them here first.
 
-go-auth holds every credential in a go-enclave `enclave.ByteAccess`
+go-auth holds every credential in a go-enclave `enclave.ByteAccess`, except
+TLS client private keys and the few values that cross the API as strings
 ([credential memory](architecture.md)). This register lists every place where
 plaintext must nevertheless leave locked memory because a dependency accepts
 it only as a `string`, keeps its own copy, or derives state from it. The rule

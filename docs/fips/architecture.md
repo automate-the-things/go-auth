@@ -107,8 +107,9 @@ specification that requires it and the exact scope of each refusal.
 
 ## Credentials in locked memory
 
-Every credential go-auth holds is an `enclave.ByteAccess` from go-enclave; see
-[credentials](../credential-memory/architecture.md). A memory enclave relies on locked pages,
+go-auth holds credentials as `enclave.ByteAccess` values from go-enclave; see
+[credentials](../credential-memory/architecture.md) for the exceptions, such as
+TLS client private keys. A memory enclave relies on locked pages,
 guard pages, a canary and a wipe. It uses no cipher, no hash and no key, so
 this layer runs no cryptographic primitive for FIPS activation to restrict.
 Activation restricts only the primitive that a backend keys with a borrowed
