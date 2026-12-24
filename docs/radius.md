@@ -695,8 +695,11 @@ Solutions:
 
 The integration tests (build tag `integration`) expect a RADIUS server on
 `127.0.0.1:1812` (RadSec on `127.0.0.1:2083`) and read their client certificates
-from `pkg/radius/testdata/certs`. `make radius-integration-test` builds and
-runs them in Docker:
+(`ca.pem`, `client.pem`, `client.key`) from `pkg/radius/testdata/certs`. That
+directory is not tracked: the Docker image issues a throwaway CA, server and
+client certificate when it is built and puts them there. The unit tests issue
+their own in a temporary directory. `make radius-integration-test` builds and
+runs the integration tests in Docker:
 
 ```bash
 make radius-integration-test
