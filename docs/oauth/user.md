@@ -305,15 +305,15 @@ returns only success or failure.
 | Symptom | Cause |
 |---|---|
 | `ErrInvalidConfiguration` at startup | The message names the missing setting. `JWKSURL` and `IntrospectionURL` are not filled in from the provider |
-| `ErrJWKSFetchFailed` | The key URL is empty or cannot be used |
-| `ErrInvalidToken` for good tokens | Issuer or audience differs from the token (compare trailing slashes), or the signature algorithm is not RS, ES or PS |
+| `ErrJWKSFetchFailed` | The key URL is empty or malformed, or the authenticator is closed |
+| `ErrInvalidToken` for good tokens | Issuer or audience differs from the token (compare trailing slashes), or the signature algorithm is not RS, ES or PS, or the signing keys could not be fetched (look for `Failed to refresh HTTP JWK Set` in the default `slog` output) |
 | `ErrExpiredToken` for new tokens | The server clock is wrong. `ClockSkew` does not extend a JWT's expiry |
 | `ErrInvalidClaims` with `groups` or `scope` required | These cannot be required; check `claims.Groups` and `claims.Scopes` |
 | `ErrCredentialUnavailable` | No client secret, or it was destroyed, or the authenticator is closed |
 | `ErrVerifierConsumed` | The callback was handled twice |
 | `ErrOIDCNonceNotFound` | The callback reached another process, or the nonce was already used |
-| `ValidateIDToken` or `GetIdentityClaims` panics | `Validation.Method` is not set to JWT or hybrid |
-| Certificate error on the key URL only | A private CA must be in the system trust store; `TLSConfig` does not cover this request |
+| `ValidateIDToken` or `GetIdentityClaims` panics | `Validation.Method` is not set. Set it to JWT or hybrid |
+| Certificate error in the log for the key URL only | A private CA must be in the system trust store; `TLSConfig` does not cover this request |
 | `ErrLockedMemoryUnavailable` | Raise the locked-memory limit, or lower the cache size |
 
 Runnable programs:

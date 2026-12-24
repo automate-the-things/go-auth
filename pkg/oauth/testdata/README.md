@@ -52,8 +52,10 @@ at `http://127.0.0.1:4445`. It registers three clients, all with the
 | `test-auth-code-client` | `test-auth-code-secret` | `authorization_code`, `refresh_token` | `code`, `id_token` | `openid`, `profile`, `email`, `offline` |
 
 - The names are not the client IDs. Hydra generates a new ID each time.
-- The OpenID Connect tests use `test-password-client` with the client
-  credentials grant, because Hydra does not support the password grant.
+- The OpenID Connect tests, except the discovery test, use
+  `test-password-client`, mostly with the client credentials grant, because Hydra
+  does not support the password grant. That grant returns no ID token, so the
+  tests that need one are skipped.
 - No test uses `test-auth-code-client`. Its redirect URIs are
   `http://127.0.0.1:8080/callback` and `http://localhost:8080/callback`.
 

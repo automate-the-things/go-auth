@@ -39,7 +39,8 @@ func (a *Authenticator) Close() error
 
 - `Authenticate` ignores the username and calls `ValidateToken`. It fits the
   `api.OAuth` adapter.
-- `RefreshToken` works with every flow except token validation.
+- `RefreshToken` works with every flow except token validation, where it returns
+  `ErrInvalidConfiguration`.
 - The authorization code methods need `FlowAuthorizationCode`; the others need
   their own flow. A mismatch is `ErrFlowNotSupported`.
 - `additionalParams` may not contain `client_id`, `redirect_uri`,
@@ -121,7 +122,7 @@ to supply an implementation.
 | `IntrospectionURL` | Required for introspection, optional for hybrid. Not taken from the provider |
 | `Issuer`, `Audience` | Checked on JWTs when set, not on introspection results |
 | `ClockSkew` | 60 seconds, for the token validation flow only |
-| `RequiredClaims` | JWT only. Presence, not value |
+| `RequiredClaims` | Checked on JWTs and introspection results. Presence, not value |
 
 - Introspection authenticates with `ClientID` and `ClientSecret`. The
   constructor requires the secret for `ValidationIntrospection`. For hybrid it
@@ -168,7 +169,8 @@ tokens too.
 - `ExchangeAuthorizationCodePKCE` consumes the verifier first, even if the call
   then fails.
 - An `Authenticator` is safe for concurrent use until `Close`. Call `Close` once,
-  after other calls have finished. With OIDC enabled a second `Close` panics.
+  after other calls have finished. With `ValidateNonce` on, a second `Close`
+  panics.
 - `Close` destroys the client secret and both caches. A request in flight cannot
   add an entry afterwards.
 - With `ValidateNonce`, a nonce is accepted once, only by the process that
@@ -183,8 +185,11 @@ tokens too.
 Both caches are bounded and evict the least recently used entry. Expired entries
 are removed before a new one is allocated. If the system refuses locked memory,
 the cache evicts one more entry, retries once and then fails the call. Eviction,
-expiry, overwrite, clearing and `Close` all destroy the entry's enclave. With the
-claims cache on, `ValidateToken` after `Close` returns `ErrCacheClosed`.
+expiry, overwrite, clearing and `Close` all destroy the entry's enclave.
+
+`ValidateToken` after `Close` fails with `ErrJWKSFetchFailed` (JWT, and hybrid
+without an introspection URL) or `ErrIntrospectionFailed` (the others).
+`ErrCacheClosed` is seen only by a call that was in progress during `Close`.
 
 ## HTTP behaviour
 
@@ -197,7 +202,9 @@ not rely on this for token and introspection requests. If every attempt gets
 
 The JWKS client is separate and does not use `Timeout`, `TLSConfig` or
 `InsecureSkipVerify`. A private certificate authority for the JWKS host must be
-in the system trust store.
+in the system trust store. If the first fetch fails, `NewAuthenticator` still
+succeeds: the library logs the failure to the default `slog` logger, and
+local JWT validation fails with `ErrInvalidToken` until the keys can be fetched.
 
 `http://` URLs are not refused.
 
@@ -208,10 +215,11 @@ Match with `errors.Is`. All are in `pkg/oauth/errors.go`.
 | Error | Meaning |
 |---|---|
 | `ErrMissingToken` | No token, an empty one or a destroyed one |
-| `ErrInvalidToken` | Bad signature, algorithm, issuer or audience, or inactive at the provider |
+| `ErrInvalidToken` | Bad signature, algorithm, issuer or audience, signing key not available, or inactive at the provider |
 | `ErrExpiredToken` | Expired JWT. In hybrid mode with an introspection URL, the introspection error is returned instead |
 | `ErrInvalidClaims` | A required claim is missing |
-| `ErrIntrospectionFailed`, `ErrJWKSFetchFailed` | Provider endpoint or key set problem |
+| `ErrIntrospectionFailed` | Introspection request failed or its response cannot be read |
+| `ErrJWKSFetchFailed` | Key set URL unusable, or the authenticator is closed. Not returned when the key set cannot be fetched |
 | `ErrInvalidConfiguration`, `ErrFlowNotSupported` | Bad `Config` or arguments; wrong flow |
 | `ErrTokenExchangeFailed`, `ErrMalformedTokenResponse` | Token endpoint refusal, or a response that cannot be read |
 | `ErrVerifierConsumed` | The PKCE verifier was already used. Also matches `ErrTokenExchangeFailed` |

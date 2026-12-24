@@ -36,8 +36,9 @@ Config ─▶ Authenticator ─┬─ token validator ─── JWKS, introspect
 
 ## Credential handling
 
-- Token requests are assembled in locked memory, and token responses are decoded
-  straight into enclaves.
+- Token requests are assembled in locked memory. A token response is read into
+  ordinary memory, its tokens are decoded into enclaves, and that buffer is then
+  wiped.
 - A `Token` owns its enclaves and lends them. It has no method that returns a
   token as a string.
 - The PKCE verifier is a bearer secret until the code is redeemed. It is created
