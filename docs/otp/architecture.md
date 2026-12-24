@@ -48,14 +48,16 @@ short seeds with an error instead of letting `crypto/hmac` panic during a login.
 The conditions are in [engineering.md](engineering.md#fips); the
 project-wide policy is in [FIPS 140-3](../fips/architecture.md).
 
-## Design choices
+## Rejected alternatives
 
-- The package implements TOTP and HOTP over the seed's raw bytes and uses no
-  third-party OTP library.
-- The HMAC is the standard library's.
-- When SHA-1 is refused, the call fails. The digest is never changed, because the
-  user's authenticator app was enrolled with it.
-- FIPS support is decided at run time by running the HMAC, not by a build tag.
+- **A third-party OTP library.** `github.com/pquerna/otp` takes the seed as a
+  base32 string, which cannot be wiped. The package implements TOTP and HOTP over
+  the seed's raw bytes, with the standard library's HMAC.
+- **Changing the digest when SHA-1 is refused.** The user's authenticator app was
+  enrolled with SHA-1, so every code would fail. The call fails instead.
+- **A build tag to select FIPS behavior.** One binary serves both modes.
+- **`fips140.Enabled()` to detect enforcement.** It is also true where SHA-1 still
+  works. The package runs the HMAC and sees whether it is refused.
 
 ## What it does not do
 

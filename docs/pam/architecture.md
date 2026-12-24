@@ -57,3 +57,10 @@ fails, the caller gets an error.
 **cgo alone selects the libpam implementation.** Without cgo the package still
 compiles, and asking for the default opener is an error at construction.
 
+## Rejected alternatives
+
+- **Giving libpam an ordinary Go string of the password.** A Go string cannot be
+  wiped by normal means. The copy used is backed by a buffer that is wiped when
+  the PAM calls return.
+- **Ignoring an error when the transaction closes.** The caller would see a
+  success that PAM did not finish.

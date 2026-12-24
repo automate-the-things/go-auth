@@ -1,6 +1,6 @@
 # Credential residue register
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 go-auth holds every credential in a go-enclave `enclave.ByteAccess`, except
@@ -37,7 +37,6 @@ dependency's own copies, not go-auth's.
 | R2 | `pkg/radius/eaptls.go:Authenticator.authenticateEAPTLS` (with `eap.go` `setMessageAuthenticator` / `verifyMessageAuthenticator`) | The RFC 2869 §5.14 / RFC 3579 §3.2 Message-Authenticator is HMAC-MD5 keyed by the shared secret: `crypto/hmac` derives ipad/opad blocks, and the request/response hashing above, for every round trip of the conversation. | One EAP-TLS conversation; derived state unwiped until collected. | As above, for HMAC-MD5. |
 | R3 | `pkg/tacacs/authenticator.go:Authenticator.Authenticate` | `github.com/nwaples/tacplus` v0.0.3 `ConnConfig.Secret []byte` is lent the locked pages for the exchange; its `crypt` (RFC 8907 §4.5) copies key and session id into a fresh heap buffer for **every packet** and hashes it with `crypto/md5`. tacplus reads the key only on the goroutine that called `SendAuthenStart` / `Continue`, so nothing reads it after `Authenticate` returns and `Close` can unmap it (re-verify on any tacplus upgrade). | Per-packet heap copies of the key, unwiped until collected. | A tacplus `crypt` that hashes from the key slice without copying and wipes its state. |
 | R3 | `pkg/tacacs/authenticator.go:Authenticator.handleReply` | tacplus `ClientSession.Continue(ctx, msg string)` takes the password reply as a string and appends it into the packet buffer. | go-auth's string: zeroed when `Continue` returns. tacplus's packet buffer holds the plaintext only between marshalling and `crypt`, which obfuscates it in place before the write. | `Continue` taking `[]byte`. |
-| R4 | `pkg/otp` (closed) | `github.com/pquerna/otp` took the seed as a base32 `string` on every validation. | — | **Removed** by [#46](https://github.com/jeremyhahn/go-auth/issues/46): in-repo RFC 4226 / RFC 6238 over the seed's borrow. No call site remains. |
 | R5 | `pkg/oauth/credential.go:withFormBody` | `net/http` / `crypto/tls`: token-request bodies (client secret, refresh token, password, code verifier) are assembled in a locked scratch enclave, then copied by the transport into its write and TLS record buffers; token responses pass through its read buffers before being decoded straight into enclaves. | One request; transport buffers are pooled and unwiped. | A transport that writes and encrypts from locked memory. |
 | R5 | `pkg/oauth/validator.go:tokenValidator.sendIntrospection` | `net/http` `Request.SetBasicAuth(clientID, secret string)`: the client secret becomes part of an `Authorization` header string. | One request; the header string is unwiped until collected. | A transport that renders headers from locked memory. |
 | R5 | `pkg/oauth/oidc_userinfo.go:userInfoClient.fetchUserInfo` | `net/http` header: `Authorization: Bearer <access token>` as a string. | One request; unwiped until collected. | As above. |

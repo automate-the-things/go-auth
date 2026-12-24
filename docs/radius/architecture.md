@@ -47,6 +47,12 @@ The backend stores nothing.
 - **EAP-TLS identity.** The identity is sent in clear, before the TLS handshake. Only RadSec hides it.
 - **Memory.** The shared secret stays in locked memory and is lent for the length of a login. What the MD5 and HMAC states keep is residue R2 in the [residue register](../credential-memory/residues.md).
 
+## Rejected alternatives
+
+- **RadSec as a way to run when FIPS is enforced.** The packet inside the TLS connection still uses MD5.
+- **Ending an EAP conversation on a reply that cannot be verified.** Anyone able to inject a packet could then end a login. RFC 3579 §3.2 requires the packet to be discarded.
+- **Treating a finished TLS handshake as success.** The server decides authorization, so only its verified Access-Accept counts.
+
 ## What it does not do
 
 - Act as a RADIUS server, or send accounting.

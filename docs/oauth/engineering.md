@@ -229,8 +229,8 @@ to supply an implementation.
   token's `iat` and maximum age.
 - A JWT with no `exp` is accepted. Add `exp` to `RequiredClaims` to refuse it.
 - `RequiredClaims` cannot check everything. `email_verified` always counts as
-  present; test `TokenClaims.EmailVerified`. `groups`, `scope` and `scp` never
-  count as present; test `Groups` and `Scopes`.
+  present; test `TokenClaims.EmailVerified`. `groups`, `scope`,
+  `scopes` and `scp` never count as present; test `Groups` and `Scopes`.
 
 ### OIDC
 

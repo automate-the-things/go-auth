@@ -51,6 +51,13 @@ The protocol mandates HMAC-SHA-1. When the process runs in FIPS 140-only mode,
 the package refuses to use `HTTPValidator` instead of failing in the middle of a
 login. Other validators keep working. See [FIPS](../fips/architecture.md).
 
+## Rejected alternatives
+
+- **A build tag that removes the HTTP validator from FIPS builds.** One binary
+  serves both modes, and a validator that the caller injects must keep working.
+- **Signing with another digest under FIPS.** The validation protocol fixes
+  HMAC-SHA-1, and the service accepts no other digest.
+
 ## What it does not do
 
 - It does not know which user a YubiKey belongs to. The application must bind
