@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// HTTPClient defines the interface for making HTTP requests.
-// This abstraction allows for testing and custom implementations.
+// HTTPClient makes HTTP requests. It is used internally; Config has no field
+// for a custom implementation.
 type HTTPClient interface {
+	// Do sends req and returns the response, as http.Client.Do does.
 	Do(req *http.Request) (*http.Response, error)
 }
 

@@ -43,7 +43,11 @@ const (
 
 // TokenValidationConfig contains settings for token validation.
 type TokenValidationConfig struct {
-	// Method determines how tokens are validated.
+	// Method determines how tokens are validated. Empty means ValidationHybrid
+	// for FlowTokenValidation. In every other flow, empty means no validator is
+	// created and ValidateToken fails with ErrInvalidConfiguration. Set it to
+	// ValidationJWT or ValidationHybrid, with JWKSURL, in any flow that calls
+	// ValidateIDToken or GetIdentityClaims with an ID token.
 	Method ValidationMethod
 
 	// JWKSURL is the URL to the provider's JWKS endpoint for JWT validation.
@@ -58,10 +62,16 @@ type TokenValidationConfig struct {
 	// Issuer specifies the expected issuer claim (optional).
 	Issuer string
 
-	// ClockSkew allows for clock drift between systems.
+	// ClockSkew is the tolerance for cached claims and for the iat and auth_time
+	// of an ID token. It does not extend the exp or nbf of a JWT, which are
+	// checked with no tolerance when the token is parsed. Zero or negative means
+	// 60 seconds for FlowTokenValidation and no tolerance in other flows.
 	ClockSkew time.Duration
 
-	// RequiredClaims specifies claim names that must be present in the token.
+	// RequiredClaims lists claim names that must be present; a missing one fails
+	// with ErrInvalidClaims. "scope", "scopes", "scp" and "groups" are never seen
+	// as present, and "email_verified" always is. With introspection only sub,
+	// iss, aud, exp, iat, nbf, email, email_verified and name can be satisfied.
 	RequiredClaims []string
 }
 
@@ -70,10 +80,12 @@ type CacheConfig struct {
 	// Enabled determines if caching is active.
 	Enabled bool
 
-	// MaxSize is the maximum number of tokens to cache (LRU eviction).
+	// MaxSize is the maximum number of tokens to cache (LRU eviction). Zero or
+	// negative means 1000.
 	MaxSize int
 
-	// TTL is how long to cache valid tokens.
+	// TTL is how long to cache valid tokens. A token revoked at the provider is
+	// still accepted until its entry expires. Zero or negative means 5 minutes.
 	TTL time.Duration
 }
 
@@ -111,22 +123,27 @@ type Config struct {
 	// Cache contains token caching settings.
 	Cache CacheConfig
 
-	// OIDC contains OpenID Connect specific configuration.
-	// When nil or OIDC.Enabled=false, operates in pure OAuth 2.0 mode.
-	// This is fully backward compatible - existing OAuth-only code is unaffected.
+	// OIDC contains OpenID Connect settings. When nil or OIDC.Enabled is false,
+	// only OAuth 2.0 is used and the OIDC methods fail with ErrOIDCNotEnabled.
 	OIDC *OIDCConfig
 
-	// Timeout is the HTTP client timeout for OAuth requests.
+	// Timeout is the HTTP client timeout for OAuth requests. It does not apply to
+	// JWKS fetches. Zero or negative means 30 seconds.
 	Timeout time.Duration
 
-	// TLSConfig allows custom TLS configuration.
+	// TLSConfig is the TLS configuration for OAuth requests. It is cloned, and a
+	// MinVersion below TLS 1.2 is raised to TLS 1.2. Nil means system roots and
+	// TLS 1.2 or later. It does not apply to JWKS fetches.
 	TLSConfig *tls.Config
 
 	// InsecureSkipVerify disables TLS certificate verification (not recommended).
+	// It does not apply to JWKS fetches.
 	InsecureSkipVerify bool
 }
 
-// Validate checks if the configuration is valid for the specified flow.
+// Validate checks the configuration for its Flow and writes defaults into unset
+// fields of c, so it must not run concurrently with other use of c. It fails
+// with ErrInvalidConfiguration, or ErrFlowNotSupported for an unknown Flow.
 func (c *Config) Validate() error {
 	if c == nil {
 		return fmt.Errorf("%w: config is nil", ErrInvalidConfiguration)

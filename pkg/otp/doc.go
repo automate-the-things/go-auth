@@ -7,9 +7,10 @@
 // used in hardware tokens and some mobile apps.
 //
 // Both are implemented in this package over the seed's raw bytes, borrowed
-// from a go-enclave memory enclave for the duration of one HMAC; there is no
-// third-party OTP dependency and no plaintext copy of the seed outside locked
-// memory.
+// from a go-enclave memory enclave for the duration of one HMAC. There is no
+// third-party OTP dependency. Two copies leave locked memory: the key blocks
+// crypto/hmac derives during a call, and the strings that EncodeSecret and
+// ProvisioningURI return.
 //
 // # Seeds and ownership
 //

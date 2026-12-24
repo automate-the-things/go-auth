@@ -56,9 +56,11 @@ type HTTPValidator struct {
 	endpoint string
 }
 
-// NewHTTPValidator constructs a validator that talks to the YubiCloud API. If
-// client is nil http.DefaultClient is used. Endpoint can be left empty to use
-// the default Yubico verify URL.
+// NewHTTPValidator constructs a validator that talks to the YubiCloud API. A
+// nil client selects http.DefaultClient, which has no timeout: pass a client
+// with one, or a context with a deadline to every login. An empty endpoint
+// selects the default Yubico verify URL. The validator is safe for concurrent
+// use.
 func NewHTTPValidator(client *http.Client, endpoint string) *HTTPValidator {
 	if client == nil {
 		client = http.DefaultClient

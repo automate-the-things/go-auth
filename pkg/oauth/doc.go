@@ -184,7 +184,8 @@
 //	}
 //	defer token.Destroy()
 //
-//	// Later: refresh with the borrowed refresh token, then drop the old Token.
+//	// Later: refresh with the borrowed refresh token. Destroy the old Token
+//	// only if next.RefreshToken() is not nil.
 //	next, err := auth.RefreshToken(ctx, token.RefreshToken())
 //
 // # Pre-configured Providers
@@ -225,8 +226,8 @@
 //
 // # Thread Safety
 //
-// The Authenticator is thread-safe and can be used concurrently.
-// It is immutable after construction and safe to share across goroutines.
+// The Authenticator is safe for concurrent use. It keeps the *Config it was
+// built from: do not modify that Config afterwards.
 //
 // # Security Considerations
 //
@@ -240,8 +241,8 @@
 //
 // # Integration with go-auth API
 //
-// The Authenticator implements the passwordAuthenticator interface
-// and can be used with the api package:
+// Wrap an Authenticator with api.OAuth to use it as a backend of the api
+// package:
 //
 //	import "github.com/jeremyhahn/go-auth/pkg/api"
 //

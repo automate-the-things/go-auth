@@ -29,6 +29,9 @@ type TPMSession interface {
 	// typed-nil pointer wrapped in the interface: the authenticator tells
 	// "absent" from "present" with a nil check, and a method call on a
 	// typed-nil enclave panics.
+	//
+	// A nil error means the user is authenticated, even when the returned enclave
+	// is nil. Return an error whenever the TPM did not unseal the data.
 	Unseal(ctx context.Context, handle Handle, password enclave.ByteAccess) (enclave.ByteAccess, error)
 	// Close terminates the TPM session.
 	Close(ctx context.Context) error
@@ -40,7 +43,10 @@ type TPMProvider interface {
 	Open(ctx context.Context, cfg Config) (TPMSession, error)
 }
 
-// Common errors returned by the TPM authenticator.
+// Sentinel errors. This package itself returns only ErrNilAuthenticator and
+// ErrEmptyPassword. ErrTPMUnavailable, ErrInvalidPassword, ErrPCRMismatch and
+// ErrInvalidHandle are for TPMProvider and TPMSession implementations to
+// return; Authenticate passes them through.
 var (
 	// ErrTPMUnavailable indicates the TPM device is not accessible.
 	ErrTPMUnavailable = errors.New("tpm2: device unavailable")
@@ -70,9 +76,10 @@ type Config struct {
 	// PCRSelection specifies which PCR registers must match for unsealing.
 	// PCR values 0-23 are typically available on TPM 2.0 devices.
 	PCRSelection []int
-	// HashAlgorithm specifies the hash algorithm for PCR banks.
-	// Supported values: "SHA1", "SHA256" (default), "SHA384", "SHA512".
-	// If empty, defaults to "SHA256".
+	// HashAlgorithm names the hash algorithm of the PCR bank: "SHA1", "SHA256",
+	// "SHA384" or "SHA512", in exactly that case. Any other non-empty value is
+	// refused. An empty value is passed to the provider as an empty string; no
+	// default is filled in, so the provider must choose one.
 	HashAlgorithm string
 }
 
@@ -112,7 +119,9 @@ var systemTPMProvider TPMProvider
 
 // SetSystemTPMProvider installs the default TPM provider used when callers
 // pass nil to NewAuthenticator. Primarily useful for tests or wiring concrete
-// implementations from hosting applications.
+// implementations from hosting applications. It is not safe for concurrent use
+// with NewAuthenticator; call it during program start. It does not affect
+// existing authenticators.
 func SetSystemTPMProvider(p TPMProvider) {
 	systemTPMProvider = p
 }
@@ -128,9 +137,9 @@ type Authenticator struct {
 // NewAuthenticator constructs a TPM 2.0 authenticator using the supplied configuration.
 // If provider is nil, the package-level system provider is used.
 //
-// The authenticator validates platform state by attempting to unseal data that was
-// sealed to specific PCR values. If the current platform state (PCR values) matches
-// the sealed policy, unsealing succeeds; otherwise it fails with ErrPCRMismatch.
+// The provider, not this package, applies PCRSelection and reports a PCR
+// mismatch. An invalid configuration, or a nil provider with none installed,
+// returns an error with no sentinel.
 func NewAuthenticator(cfg Config, provider TPMProvider) (*Authenticator, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -148,8 +157,9 @@ func NewAuthenticator(cfg Config, provider TPMProvider) (*Authenticator, error) 
 // The TPM automatically validates PCR policy during unsealing, providing hardware-based
 // verification that the platform is in a trusted state.
 //
-// Returns ErrPCRMismatch if the current PCR values don't match the sealed policy,
-// ErrInvalidPassword if the password is incorrect, or other errors for TPM failures.
+// Errors from the provider and session are returned unchanged, or joined with
+// a Close error. ErrPCRMismatch and ErrInvalidPassword appear only if the
+// implementation returns them.
 //
 // The password is BORROWED and never destroyed here. The unsealed data is only
 // the proof that unsealing succeeded; it is destroyed before Authenticate

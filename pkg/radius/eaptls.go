@@ -35,7 +35,21 @@ var (
 	errEAPTLSDiscardPacket = errors.New("radius: discarded unauthenticated response")
 )
 
-// EAPTLSConfig configures EAP-TLS authentication.
+// EAPTLSConfig configures EAP-TLS authentication. The authenticator keeps the
+// pointer; do not modify the configuration after passing it to WithEAPTLS.
+//
+// TLSConfig holds the client certificate and the server verification settings,
+// and is cloned for each login. It is required, but only Authenticate reports
+// its absence. Set ServerName.
+//
+// Identity is the name sent in the EAP identity response. When it is set, the
+// username passed to Authenticate is ignored; empty uses that username.
+// OuterIdentity is the RADIUS User-Name; empty uses the EAP identity. It does
+// not hide the EAP identity, which is sent before any TLS.
+//
+// FragmentSize is the largest TLS fragment, in bytes, carried by one EAP
+// message. Zero or a negative value selects 1010; larger values are capped at
+// 4096.
 type EAPTLSConfig struct {
 	TLSConfig     *tls.Config
 	Identity      string
