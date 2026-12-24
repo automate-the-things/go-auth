@@ -30,7 +30,7 @@ func ExampleNewAuthenticator() {
 
 	// The authorization value travels in locked memory. The caller owns it
 	// and destroys it; Authenticate only borrows it.
-	password, err := enclave.NewMemoryEnclave([]byte("password123"))
+	password, err := enclave.NewMemory([]byte("password123"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func ExampleAuthenticator_Authenticate_pcrMismatch() {
 		log.Fatal(err)
 	}
 
-	password, err := enclave.NewMemoryEnclave([]byte("password"))
+	password, err := enclave.NewMemory([]byte("password"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -143,13 +143,13 @@ type mockTPMSessionExample struct {
 	shouldFailPCR bool
 }
 
-func (m *mockTPMSessionExample) Unseal(ctx context.Context, handle tpm2.Handle, password *enclave.MemoryEnclave) (*enclave.MemoryEnclave, error) {
+func (m *mockTPMSessionExample) Unseal(ctx context.Context, handle tpm2.Handle, password enclave.ByteAccess) (enclave.ByteAccess, error) {
 	if m.shouldFailPCR {
 		return nil, tpm2.ErrPCRMismatch
 	}
 	// A real session moves the TPM's response straight into an enclave:
-	// NewMemoryEnclave wipes the slice it is given.
-	return enclave.NewMemoryEnclave([]byte("unsealed-data"))
+	// NewMemory wipes the slice it is given.
+	return enclave.NewMemory([]byte("unsealed-data"))
 }
 
 func (m *mockTPMSessionExample) Close(ctx context.Context) error {

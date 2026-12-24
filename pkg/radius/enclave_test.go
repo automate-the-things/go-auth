@@ -63,11 +63,11 @@ func TestAuthenticateSendsTheEnclaveCredentials(t *testing.T) {
 
 func TestNewAuthenticatorDestroysSecretOnRefusal(t *testing.T) {
 	skipUnderFIPSActivation(t)
-	cases := map[string]func(secret *enclave.MemoryEnclave) (*Authenticator, error){
-		"empty address": func(s *enclave.MemoryEnclave) (*Authenticator, error) {
+	cases := map[string]func(secret enclave.ByteAccess) (*Authenticator, error){
+		"empty address": func(s enclave.ByteAccess) (*Authenticator, error) {
 			return NewAuthenticator("", s)
 		},
-		"TLS without config": func(s *enclave.MemoryEnclave) (*Authenticator, error) {
+		"TLS without config": func(s enclave.ByteAccess) (*Authenticator, error) {
 			return NewAuthenticator("127.0.0.1:2083", s, WithTLSConfig(nil))
 		},
 	}

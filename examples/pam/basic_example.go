@@ -44,9 +44,9 @@ func main() {
 	// Example credentials (replace with actual values for testing)
 	username := "testuser"
 	// The password travels in go-enclave locked memory. In production it
-	// comes from enclave.NewMemoryEnclave over a []byte the reader fills,
+	// comes from enclave.NewMemory over a []byte the reader fills,
 	// which wipes that slice; a string literal is only for the example.
-	password, err := enclave.NewMemoryEnclave([]byte("testpass"))
+	password, err := enclave.NewMemory([]byte("testpass"))
 	if err != nil {
 		log.Fatalf("Failed to seal the password: %v", err)
 	}

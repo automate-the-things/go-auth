@@ -17,7 +17,7 @@ func base32Of(key string) string {
 
 // openSeed returns a copy of the seed's bytes for comparison. Test-only: the
 // whole point of the package is that production code never does this.
-func openSeed(t *testing.T, seed *enclave.MemoryEnclave) []byte {
+func openSeed(t *testing.T, seed enclave.ByteAccess) []byte {
 	t.Helper()
 	var out []byte
 	if err := seed.WithBytes(func(b []byte) error {
@@ -148,7 +148,9 @@ func TestDecodeSeedTrailingGroupIsNotSilentlyDropped(t *testing.T) {
 		if (err == nil) != wantAccept {
 			t.Errorf("len mod 8 = %d: DecodeSeed = %v, want accept=%v", rem, err, wantAccept)
 		}
-		seed.Destroy()
+		if seed != nil {
+			seed.Destroy()
+		}
 	}
 }
 

@@ -6,7 +6,7 @@
 // # Credentials in Locked Memory
 //
 // Every OAuth credential this package handles lives in a go-enclave
-// *enclave.MemoryEnclave, never in a plaintext string: the client secret
+// enclave.ByteAccess, never in a plaintext string: the client secret
 // (Config.ClientSecret), the access, refresh and ID tokens of a Token, a bearer
 // token passed to ValidateToken, a password passed to AuthenticatePassword, the
 // PKCE code verifier, and the validated-claims and UserInfo caches.
@@ -69,7 +69,7 @@
 //	defer auth.Close()
 //
 //	// Seal the bearer token as soon as it is read from the request.
-//	bearer, err := enclave.NewMemoryEnclave([]byte(accessToken))
+//	bearer, err := enclave.NewMemory([]byte(accessToken))
 //	if err != nil {
 //	    return err
 //	}
@@ -87,7 +87,7 @@
 //
 // Example - Client Credentials:
 //
-//	clientSecret, err := enclave.NewMemoryEnclave(secretBytes) // wipes secretBytes
+//	clientSecret, err := enclave.NewMemory(secretBytes) // wipes secretBytes
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
@@ -134,7 +134,7 @@
 //	    log.Fatal(err)
 //	}
 //
-//	password, err := enclave.NewMemoryEnclave(passwordBytes) // wipes passwordBytes
+//	password, err := enclave.NewMemory(passwordBytes) // wipes passwordBytes
 //	if err != nil {
 //	    log.Fatal(err)
 //	}

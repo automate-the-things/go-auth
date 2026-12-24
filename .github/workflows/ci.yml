@@ -33,7 +33,7 @@ permissions:
   security-events: write
 
 env:
-  GO_VERSION: '1.27.3'
+  GO_VERSION: '1.27.5'
   # pkg/pam has a //go:build cgo file that needs libpam headers. Building with
   # cgo off keeps every job independent of the runner image's dev packages;
   # the unit-test job is the documented exception (see below).
@@ -103,6 +103,12 @@ jobs:
       # enabled in .golangci.yml as §8 requires.
       - name: Lint
         run: make lint
+      # The code-review template's tests: drafts, only code reviewed, the trusted-PR guard.
+      - name: Code review template tests
+        run: |
+          python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
+          python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
+          python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
 
   build:
     name: Build

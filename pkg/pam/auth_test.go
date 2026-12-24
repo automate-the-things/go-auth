@@ -36,10 +36,10 @@ type fakeSession struct {
 	closeErr        error
 	authenticated   bool
 	closed          bool
-	borrowed        *enclave.MemoryEnclave
+	borrowed        enclave.ByteAccess
 }
 
-func (f *fakeSession) Authenticate(_ context.Context, password *enclave.MemoryEnclave) error {
+func (f *fakeSession) Authenticate(_ context.Context, password enclave.ByteAccess) error {
 	if !password.IsAlive() {
 		return errors.New("password must not be empty")
 	}
@@ -260,7 +260,7 @@ type idleSession struct {
 	closed             bool
 }
 
-func (s *idleSession) Authenticate(_ context.Context, _ *enclave.MemoryEnclave) error {
+func (s *idleSession) Authenticate(_ context.Context, _ enclave.ByteAccess) error {
 	s.authenticateCalled = true
 	return nil
 }

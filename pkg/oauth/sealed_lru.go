@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
 )
 
@@ -15,7 +16,7 @@ const defaultCacheMaxSize = 1000
 // lruEntry is one cached value, held JSON-encoded in an enclave owned by
 // the entry: whatever removes the entry from the cache destroys it.
 type lruEntry struct {
-	sealed    *enclave.MemoryEnclave
+	sealed    enclave.ByteAccess
 	expiresAt time.Time
 	key       string
 }
@@ -219,8 +220,8 @@ func (c *sealedLRU) removeElement(elem *list.Element) {
 
 // noteDestroy destroys an entry's enclave and keeps the first failure for
 // close to report (must be called with lock held).
-func (c *sealedLRU) noteDestroy(sealed *enclave.MemoryEnclave) {
-	if err := sealed.Destroy(); err != nil && c.destroyErr == nil {
+func (c *sealedLRU) noteDestroy(sealed enclave.ByteAccess) {
+	if err := credential.Destroy(sealed); err != nil && c.destroyErr == nil {
 		c.destroyErr = err
 	}
 }

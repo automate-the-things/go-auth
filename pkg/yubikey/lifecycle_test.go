@@ -37,7 +37,7 @@ type splitBorrowValidator struct {
 	release chan struct{}
 }
 
-func (v *splitBorrowValidator) Validate(_ context.Context, _ string, apiKey, _ *enclave.MemoryEnclave) error {
+func (v *splitBorrowValidator) Validate(_ context.Context, _ string, apiKey, _ enclave.ByteAccess) error {
 	if err := apiKey.WithBytes(func([]byte) error { return nil }); err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func (v *splitBorrowValidator) Validate(_ context.Context, _ string, apiKey, _ *
 // closeDuringCall drives the lifecycle contract: Close waits for an in-flight
 // call, the call completes with the credential intact, and Close then
 // destroys it and refuses further use.
-func closeDuringCall(t *testing.T, auth *Authenticator, key *enclave.MemoryEnclave, entered, release chan struct{}) {
+func closeDuringCall(t *testing.T, auth *Authenticator, key enclave.ByteAccess, entered, release chan struct{}) {
 	t.Helper()
 	callErr := make(chan error, 1)
 	go func() {

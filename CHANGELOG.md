@@ -6,6 +6,48 @@ the release versioning of the company conventions (`release-versioning.md`).
 
 ## [Unreleased]
 
+### Fixed
+
+- Docs: no doc comment or guide now says a nil `enclave.ByteAccess` is safe
+  to call ([#101]). `(*Token).AccessToken`, `RefreshToken` and `IDToken` warn
+  that a nil result must be nil-checked before a method call; the
+  `docs/yubikey.md` `HasYubiKey` snippet checks an absent OTP for nil;
+  `tpm2.TPMSession.Unseal` (and the `docs/tpm2.md` example) require an untyped
+  nil, never a typed-nil pointer; `GetIdentityClaims` and `MergeIdentityClaims`
+  document that without an ID token the subject comes from UserInfo and
+  `Issuer`, `IssuedAt` and `ExpiresAt` stay zero. Tests pin the
+  `internal/credential` helpers on a nil enclave and `Freeze`'s
+  `*CapabilityError` branch. No behaviour or signature changes.
+
+[#101]: https://github.com/jeremyhahn/go-auth/issues/101
+
+## [0.5.3-alpha] - 2026-12-06
+
+### Changed
+
+- **v0.5.3-alpha: breaking.** go-enclave v0.12.0-alpha and Go 1.27.4
+  ([#98]). The concrete memory-enclave pointer type is gone: every exported
+  credential parameter, field and result is now the `enclave.ByteAccess`
+  interface. The change is to the type only: no renames, and no methods or
+  parameters added or removed. Constructors are
+  `enclave.NewMemory`, `NewMemoryCopy` and `NewMemorySized`; a sized enclave is
+  filled inside `WithBytes` and then frozen (`enclave.As` to `Freezer`). A nil
+  `enclave.ByteAccess` panics on any method call. Changed pkg/oauth signatures:
+  `(*Authenticator).ValidateToken`, `AuthenticatePassword`, `RefreshToken`,
+  `Authenticate`, `ValidateIDToken`, `GetUserInfo`; `Config.ClientSecret`;
+  `(*Token).AccessToken`, `RefreshToken`, `IDToken`; `NewVerifier`.
+- CI `GO_VERSION` 1.27.4 for GO-2026-6859 ([#98]).
+
+### Fixed
+
+- `oauth.(*Authenticator).GetIdentityClaims` no longer panics on a token
+  response without `id_token`: it returns `ErrOIDCMissingIDToken` when the ID
+  token is required, and otherwise builds the claims from UserInfo alone
+  (`MergeIdentityClaims` takes the subject from UserInfo when there is no ID
+  token) ([#98]).
+
+[#98]: https://github.com/jeremyhahn/go-auth/issues/98
+
 ## [0.5.1-alpha] - 2026-10-09
 
 ### Changed

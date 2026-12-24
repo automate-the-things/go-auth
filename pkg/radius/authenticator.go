@@ -165,7 +165,7 @@ type Authenticator struct {
 	// secret is the RADIUS shared secret in locked memory. The authenticator
 	// owns it, borrows it for the length of a single packet exchange, and
 	// destroys it in Close.
-	secret *enclave.MemoryEnclave
+	secret enclave.ByteAccess
 	client packetExchanger
 	eapTLS *EAPTLSConfig
 	// lifecycle orders Close against in-flight calls: every call holds the
@@ -179,9 +179,9 @@ type Authenticator struct {
 //
 // The address must include host and port (for example, "127.0.0.1:1812").
 // sharedSecret is the shared secret that protects Access-Request packets, in
-// locked memory; build it with enclave.NewMemoryEnclave (which wipes the
+// locked memory; build it with enclave.NewMemory (which wipes the
 // caller's slice) or, from a configuration string, with
-// enclave.NewMemoryEnclave([]byte(s)). Options adjust transport behavior,
+// enclave.NewMemory([]byte(s)). Options adjust transport behavior,
 // enable TLS, or supply custom packet exchangers.
 //
 // It TAKES OWNERSHIP of sharedSecret on every return path: when it returns an
@@ -192,7 +192,7 @@ type Authenticator struct {
 // Under FIPS activation this returns ErrFIPSUnsupported ahead of every argument
 // check, whatever the arguments are, so startup code can branch on
 // errors.Is(err, ErrFIPSUnsupported) to learn the backend is unavailable.
-func NewAuthenticator(address string, sharedSecret *enclave.MemoryEnclave, opts ...Option) (*Authenticator, error) {
+func NewAuthenticator(address string, sharedSecret enclave.ByteAccess, opts ...Option) (*Authenticator, error) {
 	auth, err := newAuthenticator(address, sharedSecret, opts)
 	if err != nil {
 		return nil, credential.DestroyAll(err, sharedSecret)
@@ -200,7 +200,7 @@ func NewAuthenticator(address string, sharedSecret *enclave.MemoryEnclave, opts 
 	return auth, nil
 }
 
-func newAuthenticator(address string, sharedSecret *enclave.MemoryEnclave, opts []Option) (*Authenticator, error) {
+func newAuthenticator(address string, sharedSecret enclave.ByteAccess, opts []Option) (*Authenticator, error) {
 	// Refuse to start under FIPS activation rather than panic on the first
 	// Access-Request, ahead of the argument checks: a FIPS-activated
 	// deployment must be told the backend is categorically unavailable, not
@@ -266,7 +266,7 @@ func (a *Authenticator) Close() error {
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	a.closed = true
-	return a.secret.Destroy()
+	return credential.Destroy(a.secret)
 }
 
 // Authenticate validates the provided username/password pair.
@@ -274,7 +274,7 @@ func (a *Authenticator) Close() error {
 // The password is BORROWED and never destroyed here. With EAP-TLS configured
 // the client certificate is the credential, the password is ignored, and it
 // may be nil.
-func (a *Authenticator) Authenticate(ctx context.Context, username string, password *enclave.MemoryEnclave) error {
+func (a *Authenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error {
 	a.lifecycle.RLock()
 	defer a.lifecycle.RUnlock()
 	if a.closed {
@@ -305,14 +305,14 @@ func (a *Authenticator) Authenticate(ctx context.Context, username string, passw
 	// rather than reads stale bytes.
 	var code radiuslib.Code
 	// Residue R2: layeh's MD5 state absorbs the shared secret on the heap.
-	err := a.secret.WithBytes(func(sharedSecret []byte) error {
+	err := credential.WithBytes(a.secret, func(sharedSecret []byte) error {
 		packet := radiuslib.New(radiuslib.CodeAccessRequest, sharedSecret)
 		if err := rfc2865.UserName_SetString(packet, username); err != nil {
 			return fmt.Errorf("radius: set username: %w", err)
 		}
 		// UserPassword_Set obfuscates straight out of the borrowed bytes
 		// (RFC 2865 §5.2); only the obfuscated attribute reaches the packet.
-		err := password.WithBytes(func(plaintext []byte) error {
+		err := credential.WithBytes(password, func(plaintext []byte) error {
 			return rfc2865.UserPassword_Set(packet, plaintext)
 		})
 		if err != nil {

@@ -31,7 +31,7 @@ func waitForPendingClose(a *Authenticator, closeReturned <-chan struct{}) {
 // destroys it and refuses further use. call starts an authentication;
 // entered is closed once it is blocked mid-exchange, and closing release lets
 // it continue.
-func closeDuringCall(t *testing.T, auth *Authenticator, credential *enclave.MemoryEnclave, call func() error, entered, release chan struct{}) {
+func closeDuringCall(t *testing.T, auth *Authenticator, credential enclave.ByteAccess, call func() error, entered, release chan struct{}) {
 	t.Helper()
 	callErr := make(chan error, 1)
 	go func() { callErr <- call() }()

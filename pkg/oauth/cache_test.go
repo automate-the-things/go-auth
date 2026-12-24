@@ -11,7 +11,7 @@ import (
 )
 
 // sealedEntry returns the enclave the cache holds for key, or nil.
-func sealedEntry(c *lruCache, key string) *enclave.MemoryEnclave {
+func sealedEntry(c *lruCache, key string) enclave.ByteAccess {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -109,7 +109,7 @@ func TestLRUCache_ExpirySweepDestroysTheEnclave(t *testing.T) {
 
 	cache.removeExpiredEntries()
 
-	if stale.IsAlive() {
+	if stale != nil && stale.IsAlive() {
 		t.Error("swept entry's enclave is still alive")
 	}
 	if !fresh.IsAlive() {
@@ -180,7 +180,7 @@ func TestLRUCache_ClearDestroysEveryEnclave(t *testing.T) {
 	cache := newLRUCache(10)
 	defer cache.Close()
 
-	var sealed []*enclave.MemoryEnclave
+	var sealed []enclave.ByteAccess
 	for i := 0; i < 5; i++ {
 		key := strconv.Itoa(i)
 		mustSet(t, cache, key, &TokenClaims{Subject: key}, time.Minute)
@@ -202,7 +202,7 @@ func TestLRUCache_ClearDestroysEveryEnclave(t *testing.T) {
 func TestLRUCache_CloseDestroysEveryEnclave(t *testing.T) {
 	cache := newLRUCache(10)
 
-	var sealed []*enclave.MemoryEnclave
+	var sealed []enclave.ByteAccess
 	for i := 0; i < 3; i++ {
 		key := strconv.Itoa(i)
 		mustSet(t, cache, key, &TokenClaims{Subject: key}, time.Minute)

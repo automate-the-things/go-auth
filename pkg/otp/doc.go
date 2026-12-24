@@ -7,13 +7,13 @@
 // used in hardware tokens and some mobile apps.
 //
 // Both are implemented in this package over the seed's raw bytes, borrowed
-// from a go-enclave MemoryEnclave for the duration of one HMAC; there is no
+// from a go-enclave memory enclave for the duration of one HMAC; there is no
 // third-party OTP dependency and no plaintext copy of the seed outside locked
 // memory.
 //
 // # Seeds and ownership
 //
-// The shared key ("seed") lives only in a *enclave.MemoryEnclave. Generate a
+// The shared key ("seed") lives only in a enclave.ByteAccess. Generate a
 // new one straight into locked memory, or decode a stored base32 one into it:
 //
 //	seed, err := otp.GenerateProtectedSecret() // or otp.DecodeSeed(stored)
@@ -43,7 +43,7 @@
 //	// Validate a code from the user's authenticator app. A code is a
 //	// credential for its validity window, so it arrives in an enclave too;
 //	// Authenticate borrows it and never destroys it.
-//	code, err := enclave.NewMemoryEnclave([]byte(submitted))
+//	code, err := enclave.NewMemory([]byte(submitted))
 //	if err != nil {
 //	    log.Fatal(err)
 //	}

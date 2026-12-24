@@ -277,12 +277,19 @@ func parseIDTokenClaims(token *jwt.Token) (*IDTokenClaims, error) {
 
 // MergeIdentityClaims creates IdentityClaims by merging ID token and UserInfo claims.
 // UserInfo claims take precedence for profile data, but authentication metadata comes from ID token.
+//
+// idToken may be nil: with OIDC.RequireIDToken off a provider may issue no ID
+// token. Then the subject comes from userInfo, and Issuer, IssuedAt,
+// ExpiresAt, AuthTime, ACR and AMR stay zero, since only an ID token carries
+// them. With both nil the result is empty apart from its Custom map.
 func MergeIdentityClaims(idToken *IDTokenClaims, userInfo *UserInfo) *IdentityClaims {
 	ic := &IdentityClaims{
 		Custom: make(map[string]interface{}),
 	}
 
-	// Identity from ID token (always required)
+	// Identity and authentication metadata from the ID token, when there is
+	// one. With RequireIDToken off and no ID token, the subject comes from
+	// UserInfo below, and Issuer, IssuedAt and ExpiresAt stay zero.
 	if idToken != nil {
 		ic.Subject = idToken.Subject
 		ic.Issuer = idToken.Issuer
@@ -307,6 +314,12 @@ func MergeIdentityClaims(idToken *IDTokenClaims, userInfo *UserInfo) *IdentityCl
 		if idToken != nil && userInfo.Subject != "" && userInfo.Subject != idToken.Subject {
 			// Subject mismatch - don't merge
 			return ic
+		}
+		if idToken == nil {
+			// No ID token was issued (RequireIDToken off): UserInfo is the
+			// only identity source, and the ID-token fallbacks below are empty.
+			ic.Subject = userInfo.Subject
+			idToken = &IDTokenClaims{}
 		}
 
 		ic.Name = coalesce(userInfo.Name, idToken.Name)

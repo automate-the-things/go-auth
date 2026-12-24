@@ -105,7 +105,7 @@ func TestNewAuthenticatorRefusesYubiCloudWhenFIPSIsActive(t *testing.T) {
 				t.Error("an authenticator was returned alongside the refusal")
 			}
 			// The refusal is a return path on which NewAuthenticator owns the key.
-			if key.IsAlive() {
+			if key != nil && key.IsAlive() {
 				t.Error("the refusal left the API key alive")
 			}
 		})

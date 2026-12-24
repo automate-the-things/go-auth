@@ -41,7 +41,7 @@ TACACS+ is commonly used for:
 
 ## Quick Start
 
-Credentials are go-enclave `*enclave.MemoryEnclave` values, never strings
+Credentials are go-enclave `enclave.ByteAccess` values, never strings
 (see [Credentials](credentials.md)). In the snippets after the first,
 `sharedSecret` is an enclave handed to `NewAuthenticator`, which **takes
 ownership** of it — every authenticator needs its own — and `password` is one
@@ -64,9 +64,9 @@ import (
 
 func main() {
     // Credentials travel in go-enclave locked memory. Build them with
-    // enclave.NewMemoryEnclave from bytes you read (that wipes them);
-    // NewMemoryEnclave([]byte(s)) is for values that only exist as strings.
-    sharedSecret, err := enclave.NewMemoryEnclave([]byte("shared-secret"))
+    // enclave.NewMemory from bytes you read (that wipes them);
+    // NewMemory([]byte(s)) is for values that only exist as strings.
+    sharedSecret, err := enclave.NewMemory([]byte("shared-secret"))
     if err != nil {
         log.Fatal(err) // enclave.ErrLockedMemoryUnavailable: fail closed
     }
@@ -79,7 +79,7 @@ func main() {
     }
     defer auth.Close()
 
-    password, err := enclave.NewMemoryEnclave([]byte("password"))
+    password, err := enclave.NewMemory([]byte("password"))
     if err != nil {
         log.Fatal(err)
     }
@@ -140,8 +140,8 @@ err = auth.Authenticate(ctx, "username", password)
 ### NewAuthenticator Parameters
 
 ```go
-func NewAuthenticator(addr string, sharedSecret *enclave.MemoryEnclave, opts ...Option) (*Authenticator, error)
-func (a *Authenticator) Authenticate(ctx context.Context, username string, password *enclave.MemoryEnclave) error
+func NewAuthenticator(addr string, sharedSecret enclave.ByteAccess, opts ...Option) (*Authenticator, error)
+func (a *Authenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error
 func (a *Authenticator) Close() error
 ```
 
@@ -357,14 +357,14 @@ service, _ := api.NewService(api.Config{
 err := service.Login(ctx, api.LoginRequest{
     Backend:  api.BackendTACACS,
     Username: "user",
-    Password: password, // *enclave.MemoryEnclave
+    Password: password, // enclave.ByteAccess
 })
 ```
 
 ## Credentials in Locked Memory
 
 The shared secret and the user's password are go-enclave
-`*enclave.MemoryEnclave` values — see [Credentials](credentials.md).
+`enclave.ByteAccess` values — see [Credentials](credentials.md).
 
 - The **shared secret** belongs to the authenticator. `NewAuthenticator` takes
   ownership on every return path (including `ErrFIPSUnsupported`), each
@@ -377,7 +377,7 @@ raw, err := os.ReadFile("/run/secrets/tacacs-secret")
 if err != nil {
     log.Fatal(err)
 }
-sharedSecret, err := enclave.NewMemoryEnclave(bytes.TrimSpace(raw)) // wipes raw's bytes
+sharedSecret, err := enclave.NewMemory(bytes.TrimSpace(raw)) // wipes raw's bytes
 if err != nil {
     log.Fatal(err)
 }
@@ -423,12 +423,12 @@ TACACS+ encrypts the entire packet body (unlike RADIUS which only encrypts passw
 5. **Secure transmission** - Never send secrets over unencrypted channels
 
 ```go
-// Read the secret into bytes, never a string; NewMemoryEnclave wipes them.
+// Read the secret into bytes, never a string; NewMemory wipes them.
 raw, err := os.ReadFile(os.Getenv("TACACS_SECRET_FILE"))
 if err != nil {
     log.Fatal("TACACS+ secret not readable: ", err)
 }
-sharedSecret, err := enclave.NewMemoryEnclave(bytes.TrimSpace(raw))
+sharedSecret, err := enclave.NewMemory(bytes.TrimSpace(raw))
 if err != nil {
     log.Fatal(err)
 }
@@ -475,7 +475,7 @@ var lastErr error
 
 for _, server := range servers {
     // Each authenticator owns its own copy of the shared secret.
-    sharedSecret, err := loadSharedSecret() // returns a fresh *enclave.MemoryEnclave
+    sharedSecret, err := loadSharedSecret() // returns a fresh enclave.ByteAccess
     if err != nil {
         return err
     }

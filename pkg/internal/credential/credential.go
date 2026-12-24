@@ -3,7 +3,7 @@
 // keeps a failure, and the one sanctioned way to lend a credential to a
 // dependency that only accepts a Go string.
 //
-// Every credential in go-auth is a *enclave.MemoryEnclave. Backends borrow
+// Every credential in go-auth is an enclave.ByteAccess. Backends borrow
 // the plaintext through WithBytes, which scopes it to a callback over the
 // locked pages. A few third-party APIs take a string and nothing else —
 // go-ldap's Bind, tacplus's Continue, msteinert/pam's conversation reply and
@@ -29,7 +29,7 @@ import (
 // go-enclave refuses to build an enclave over empty material
 // (enclave.ErrEmptyEnclave), so a live enclave is never empty and there is no
 // third case to check.
-func Require(e *enclave.MemoryEnclave, missing error) error {
+func Require(e enclave.ByteAccess, missing error) error {
 	if e == nil {
 		return missing
 	}
@@ -37,6 +37,48 @@ func Require(e *enclave.MemoryEnclave, missing error) error {
 		return errors.Join(missing, enclave.ErrEnclaveDestroyed)
 	}
 	return nil
+}
+
+// Alive reports whether e holds material. A nil enclave is not alive, the
+// answer the pointer type go-enclave had before v0.12 gave for a nil receiver;
+// calling IsAlive on a nil enclave.ByteAccess would panic instead.
+func Alive(e enclave.ByteAccess) bool {
+	return e != nil && e.IsAlive()
+}
+
+// Destroy wipes and releases e and returns Destroy's error. A nil enclave
+// holds nothing to release and returns nil.
+func Destroy(e enclave.ByteAccess) error {
+	if e == nil {
+		return nil
+	}
+	return e.Destroy()
+}
+
+// WithBytes lends fn a view of e's material for the duration of fn, as
+// e.WithBytes does. A nil enclave fails like a destroyed one, with
+// enclave.ErrEnclaveDestroyed, and fn is not called.
+func WithBytes(e enclave.ByteAccess, fn func([]byte) error) error {
+	if e == nil {
+		return enclave.ErrEnclaveDestroyed
+	}
+	return e.WithBytes(fn)
+}
+
+// Freeze makes e read-only, so a stray write through a retained view faults
+// instead of corrupting the material. Every enclave from enclave.NewMemorySized
+// is writable until it is frozen, so each one is frozen as soon as it is
+// filled. An enclave without the Freezer capability (every memory enclave has
+// it) fails with an *enclave.CapabilityError.
+func Freeze(e enclave.ByteAccess) error {
+	if e == nil {
+		return enclave.ErrEnclaveDestroyed
+	}
+	var f enclave.Freezer
+	if !enclave.As(e, &f) {
+		return &enclave.CapabilityError{Backend: e.Backend().Name(), Capability: enclave.CapabilityFreeze}
+	}
+	return f.Freeze()
 }
 
 // DestroyAll destroys every enclave in es and folds a failed Destroy into err,
@@ -48,9 +90,9 @@ func Require(e *enclave.MemoryEnclave, missing error) error {
 // returned; when both fail, the result is joined and matches both. A nil
 // enclave is skipped, and Destroy is idempotent, so a credential that was
 // already destroyed adds nothing.
-func DestroyAll(err error, es ...*enclave.MemoryEnclave) error {
+func DestroyAll(err error, es ...enclave.ByteAccess) error {
 	for _, e := range es {
-		if derr := e.Destroy(); derr != nil {
+		if derr := Destroy(e); derr != nil {
 			err = errors.Join(err, derr)
 		}
 	}
@@ -79,7 +121,10 @@ func DestroyAll(err error, es ...*enclave.MemoryEnclave) error {
 //
 // fn runs while e's read lock is held: it must not call methods on e, and a
 // Destroy of e waits for fn to return. e is borrowed and is not destroyed.
-func WithTransientString(e *enclave.MemoryEnclave, fn func(string) error) error {
+func WithTransientString(e enclave.ByteAccess, fn func(string) error) error {
+	if e == nil {
+		return enclave.ErrEnclaveDestroyed
+	}
 	return e.WithBytes(func(b []byte) error {
 		buf := make([]byte, len(b))
 		copy(buf, b)

@@ -1,12 +1,12 @@
 # Credentials in go-enclave memory
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-05
 > Conflicts with this document are defects. Fix them here first.
 
 Every credential go-auth handles — passwords, PINs, one-time passwords, shared
 secrets, service-account passwords, API keys, OTP seeds, OAuth client secrets
 and tokens — is a [go-enclave](https://github.com/jeremyhahn/go-enclave)
-`*enclave.MemoryEnclave`, and nothing else
+`enclave.ByteAccess`, and nothing else
 ([#48](https://github.com/jeremyhahn/go-auth/issues/48), owner ruling on
 [#3](https://github.com/jeremyhahn/go-auth/issues/3)). There is no
 plaintext-string credential path anywhere in the library: no `string`
@@ -15,13 +15,20 @@ password parameter, no `string` secret field, no deprecated shim.
 Identifiers are not credentials and stay `string`: usernames, bind DNs, OAuth
 client IDs, Yubico client IDs, token labels (ruling §10.8).
 
-## What a MemoryEnclave is
+## What a memory enclave is
 
-A `MemoryEnclave` holds plaintext in a page-aligned region that is
-`mlock(2)`ed (never swapped), marked `MADV_DONTDUMP` (never in a core dump),
-fenced by inaccessible guard pages with a canary in front of the data, and
-frozen read-only once filled. `Destroy` zeroes the region and unmaps it. It
-renders as `MemoryEnclave(redacted)` under every `fmt` verb.
+Since go-enclave v0.12.0-alpha a memory enclave is an `enclave.ByteAccess`
+interface value (`Size`, `IsAlive`, `Destroy`, `WithBytes`, `EqualTo`),
+built with `enclave.NewMemory`, `NewMemoryCopy` or `NewMemorySized`. It holds
+plaintext in a page-aligned region that is `mlock(2)`ed (never swapped),
+marked `MADV_DONTDUMP` (never in a core dump), fenced by inaccessible guard
+pages with a canary in front of the data, and frozen read-only once filled.
+`Destroy` zeroes the region and unmaps it. It renders redacted under every
+`fmt` verb.
+
+A nil `enclave.ByteAccess` is not a destroyed enclave: calling a method on it
+panics. Check for nil before you call a method on a credential that may be
+absent.
 
 It is **locked-only**: it performs no cryptography. There is no sealing key,
 no cipher, no hash — so the protected-memory layer sits entirely outside the
@@ -36,16 +43,16 @@ that error and never falls back to ordinary memory (ruling §10.4).
 
 | Constructor | Use it when | Plaintext left on the heap |
 |---|---|---|
-| `enclave.NewMemoryEnclaveSized(n)` + `WithBytes` fill + `Freeze` | the value is generated or decoded here | none |
-| `enclave.NewMemoryEnclave(b)` | the value was read into a `[]byte` you own | none — `b` is wiped for you |
-| `enclave.NewMemoryEnclave([]byte(s))` | the value only exists as a Go string (env var, YAML, flag) | `s` itself, which cannot be wiped — residue R7 |
+| `enclave.NewMemorySized(n)` + `WithBytes` fill + `Freeze` (via `enclave.As`) | the value is generated or decoded here | none |
+| `enclave.NewMemory(b)` | the value was read into a `[]byte` you own | none — `b` is wiped for you |
+| `enclave.NewMemory([]byte(s))` | the value only exists as a Go string (env var, YAML, flag) | `s` itself, which cannot be wiped — residue R7 |
 
 ```go
 raw, err := os.ReadFile("/run/secrets/radius")   // []byte, not string
 if err != nil {
     return err
 }
-secret, err := enclave.NewMemoryEnclave(bytes.TrimSpace(raw)) // wipes raw's bytes
+secret, err := enclave.NewMemory(bytes.TrimSpace(raw)) // wipes raw's bytes
 if err != nil {
     return err // enclave.ErrLockedMemoryUnavailable: fail closed
 }
@@ -56,11 +63,45 @@ if err != nil {
 defer auth.Close() // destroys secret
 ```
 
+`NewMemorySized(n)` returns a writable enclave: fill it inside one `WithBytes`
+borrow, then freeze it before anything reads it. `Freeze` is a capability, so
+reach it through `enclave.As`:
+
+```go
+seed, err := enclave.NewMemorySized(20)
+if err != nil {
+    return err
+}
+if err := seed.WithBytes(func(b []byte) error {
+    _, err := rand.Read(b) // fill in place; b is the locked pages
+    return err
+}); err != nil {
+    seed.Destroy()
+    return err
+}
+var f enclave.Freezer
+if !enclave.As(seed, &f) {
+    seed.Destroy()
+    return errNoFreeze // the backend cannot freeze: do not hand it out writable
+}
+if err := f.Freeze(); err != nil { // read-only from here on
+    seed.Destroy()
+    return err
+}
+```
+
 Read the material only through `WithBytes`: the slice it lends aliases the
 locked pages and is valid for the callback alone. go-enclave v0.8.0-alpha
 removed `Open` and `OpenString`, whose slice outlived the lock. A dependency
 that forces a copy gets one taken inside `WithBytes`; every place this module
 does that is registered (below).
+
+```go
+err := secret.WithBytes(func(b []byte) error {
+    // b is valid only inside this call: use it, never keep, copy or log it.
+    return hmacVerify(b, msg, mac)
+})
+```
 
 ## Ownership rules
 
@@ -102,21 +143,21 @@ Every backend authenticates through one method shape:
 
 | Backend | Method |
 |---|---|
-| `pam`, `ldap`, `radius`, `tacacs` | `Authenticate(ctx, username string, password *enclave.MemoryEnclave) error` |
-| `oauth` (the `pkg/api` adapter) | `Authenticate(ctx, username string, token *enclave.MemoryEnclave) error` — username ignored |
-| `pkcs11` | `Authenticate(ctx, pin *enclave.MemoryEnclave) error` |
-| `tpm2` | `Authenticate(ctx, password *enclave.MemoryEnclave) error` |
-| `yubikey`, `otp` | `Authenticate(ctx, otp *enclave.MemoryEnclave) error` |
+| `pam`, `ldap`, `radius`, `tacacs` | `Authenticate(ctx, username string, password enclave.ByteAccess) error` |
+| `oauth` (the `pkg/api` adapter) | `Authenticate(ctx, username string, token enclave.ByteAccess) error` — username ignored |
+| `pkcs11` | `Authenticate(ctx, pin enclave.ByteAccess) error` |
+| `tpm2` | `Authenticate(ctx, password enclave.ByteAccess) error` |
+| `yubikey`, `otp` | `Authenticate(ctx, otp enclave.ByteAccess) error` |
 
 `pkg/api`'s `Handler` takes `(ctx, username string, password, otp
-*enclave.MemoryEnclave)`. A YubiKey or TOTP code is a credential for as long
+enclave.ByteAccess)`. A YubiKey or TOTP code is a credential for as long
 as it would be accepted, so it travels in an enclave too.
 
 Injected collaborators follow the same rules: `pam.Session.Authenticate`,
 `pkcs11.Session.Login`, `tpm2.TPMSession.Unseal` and `yubikey.OTPValidator`
 borrow their credential arguments. `TPMSession.Unseal` returns the unsealed
 data in an enclave the caller owns — move the TPM response in with
-`enclave.NewMemoryEnclave`, which wipes the response buffer — and
+`enclave.NewMemory`, which wipes the response buffer — and
 `tpm2.Authenticator` destroys it before returning, on every path.
 
 ## Where plaintext still leaves locked memory

@@ -34,7 +34,7 @@ import (
 // a body from it never destroys it.
 type sealedFormField struct {
 	name  string
-	value *enclave.MemoryEnclave
+	value enclave.ByteAccess
 }
 
 // withFormBody assembles public and sealed into a form body inside a locked
@@ -55,7 +55,7 @@ func withFormBody(public url.Values, sealed []sealedFormField, fn func(body []by
 	size := len(prefix)
 	for _, field := range sealed {
 		var escaped int
-		if err := field.value.WithBytes(func(v []byte) error {
+		if err := credential.WithBytes(field.value, func(v []byte) error {
 			escaped = formEscapedLen(v)
 			return nil
 		}); err != nil {
@@ -67,7 +67,7 @@ func withFormBody(public url.Values, sealed []sealedFormField, fn func(body []by
 		size += len(url.QueryEscape(field.name)) + 1 + escaped
 	}
 
-	scratch, err := enclave.NewMemoryEnclaveSized(size)
+	scratch, err := enclave.NewMemorySized(size)
 	if err != nil {
 		return err
 	}
@@ -83,7 +83,7 @@ func withFormBody(public url.Values, sealed []sealedFormField, fn func(body []by
 			body[n] = '='
 			n++
 
-			if err := field.value.WithBytes(func(v []byte) error {
+			if err := credential.WithBytes(field.value, func(v []byte) error {
 				if formEscapedLen(v) > len(body)-n {
 					return ErrCredentialChanged
 				}
@@ -99,8 +99,16 @@ func withFormBody(public url.Values, sealed []sealedFormField, fn func(body []by
 		if n != len(body) {
 			return ErrCredentialChanged
 		}
-		return fn(body)
+		return nil
 	})
+	if err == nil {
+		// Freeze before lending: fn only reads the body, so a stray write
+		// through it faults instead of corrupting what is sent.
+		err = credential.Freeze(scratch)
+	}
+	if err == nil {
+		err = scratch.WithBytes(fn)
+	}
 	return credential.DestroyAll(err, scratch)
 }
 
@@ -248,7 +256,7 @@ func hex4(s []byte) (rune, bool) {
 // sealJSONString decodes the JSON string literal raw directly into locked
 // pages. An absent, null or empty value yields a nil enclave and no error: an
 // enclave cannot be empty, and an empty token is no token.
-func sealJSONString(raw json.RawMessage) (*enclave.MemoryEnclave, error) {
+func sealJSONString(raw json.RawMessage) (enclave.ByteAccess, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
@@ -261,17 +269,17 @@ func sealJSONString(raw json.RawMessage) (*enclave.MemoryEnclave, error) {
 		return nil, nil
 	}
 
-	sealed, err := enclave.NewMemoryEnclaveSized(size)
+	sealed, err := enclave.NewMemorySized(size)
 	if err != nil {
 		return nil, err
 	}
-	if err := sealed.WithBytes(func(dst []byte) error {
+	if err := credential.WithBytes(sealed, func(dst []byte) error {
 		_, err := unquoteJSONString(raw, dst)
 		return err
 	}); err != nil {
 		return nil, credential.DestroyAll(err, sealed)
 	}
-	if err := sealed.Freeze(); err != nil {
+	if err := credential.Freeze(sealed); err != nil {
 		return nil, credential.DestroyAll(err, sealed)
 	}
 	return sealed, nil
@@ -281,9 +289,9 @@ func sealJSONString(raw json.RawMessage) (*enclave.MemoryEnclave, error) {
 // SHA-256 of its bytes, taken inside the enclave. A fingerprint is not a
 // credential — it cannot be presented in place of the token — so it can key an
 // ordinary map.
-func tokenFingerprint(token *enclave.MemoryEnclave) (string, error) {
+func tokenFingerprint(token enclave.ByteAccess) (string, error) {
 	var sum [sha256.Size]byte
-	if err := token.WithBytes(func(b []byte) error {
+	if err := credential.WithBytes(token, func(b []byte) error {
 		sum = sha256.Sum256(b)
 		return nil
 	}); err != nil {
@@ -293,14 +301,14 @@ func tokenFingerprint(token *enclave.MemoryEnclave) (string, error) {
 }
 
 // allocFunc moves data into a new enclave, taking ownership of it and wiping
-// it on every path, as enclave.NewMemoryEnclave and enclave.Allocator.New do.
+// it on every path, as enclave.NewMemory and enclave.Allocator.New do.
 // The caches take one so a locked-memory budget can be imposed on them.
-type allocFunc func(data []byte) (*enclave.MemoryEnclave, error)
+type allocFunc func(data []byte) (enclave.ByteAccess, error)
 
 // sealJSON encodes v into a new enclave from alloc. The allocator takes
 // ownership of the encoded bytes and wipes them, so the only plaintext left
 // behind is whatever encoding/json's own pooled buffer retained.
-func sealJSON(alloc allocFunc, v any) (*enclave.MemoryEnclave, error) {
+func sealJSON(alloc allocFunc, v any) (enclave.ByteAccess, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
@@ -309,8 +317,8 @@ func sealJSON(alloc allocFunc, v any) (*enclave.MemoryEnclave, error) {
 }
 
 // openJSON decodes the JSON held in e into v without copying it out first.
-func openJSON(e *enclave.MemoryEnclave, v any) error {
-	return e.WithBytes(func(b []byte) error {
+func openJSON(e enclave.ByteAccess, v any) error {
+	return credential.WithBytes(e, func(b []byte) error {
 		return json.Unmarshal(b, v)
 	})
 }

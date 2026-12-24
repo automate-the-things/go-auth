@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
 )
 
@@ -38,15 +39,15 @@ type Token struct {
 	// Scopes are the scopes granted to this token.
 	Scopes []string
 
-	accessToken  *enclave.MemoryEnclave
-	refreshToken *enclave.MemoryEnclave
-	idToken      *enclave.MemoryEnclave
+	accessToken  enclave.ByteAccess
+	refreshToken enclave.ByteAccess
+	idToken      enclave.ByteAccess
 }
 
 // AccessToken lends the access token. The enclave belongs to the Token: do not
-// destroy it, and do not use it after Token.Destroy. A nil *Token lends nil,
-// which every enclave method treats as destroyed.
-func (t *Token) AccessToken() *enclave.MemoryEnclave {
+// destroy it, and do not use it after Token.Destroy. A nil *Token lends a nil
+// enclave.ByteAccess; check it for nil before calling a method on it.
+func (t *Token) AccessToken() enclave.ByteAccess {
 	if t == nil {
 		return nil
 	}
@@ -55,8 +56,9 @@ func (t *Token) AccessToken() *enclave.MemoryEnclave {
 
 // RefreshToken lends the refresh token, or nil when the provider issued none.
 // It can be passed straight to Authenticator.RefreshToken, which borrows it.
-// The enclave belongs to the Token, as with AccessToken.
-func (t *Token) RefreshToken() *enclave.MemoryEnclave {
+// The enclave belongs to the Token, as with AccessToken. A nil result is a nil
+// enclave.ByteAccess; check it for nil before calling a method on it.
+func (t *Token) RefreshToken() enclave.ByteAccess {
 	if t == nil {
 		return nil
 	}
@@ -64,8 +66,9 @@ func (t *Token) RefreshToken() *enclave.MemoryEnclave {
 }
 
 // IDToken lends the OpenID Connect ID token, or nil when the provider issued
-// none. The enclave belongs to the Token, as with AccessToken.
-func (t *Token) IDToken() *enclave.MemoryEnclave {
+// none. The enclave belongs to the Token, as with AccessToken. A nil result is
+// a nil enclave.ByteAccess; check it for nil before calling a method on it.
+func (t *Token) IDToken() enclave.ByteAccess {
 	if t == nil {
 		return nil
 	}
@@ -80,9 +83,9 @@ func (t *Token) Destroy() error {
 		return nil
 	}
 	return errors.Join(
-		t.accessToken.Destroy(),
-		t.refreshToken.Destroy(),
-		t.idToken.Destroy(),
+		credential.Destroy(t.accessToken),
+		credential.Destroy(t.refreshToken),
+		credential.Destroy(t.idToken),
 	)
 }
 
