@@ -69,10 +69,88 @@ Printing a `Token` or a `Verifier` shows no credential.
 | `TokenClaims` | `ValidateToken`: `Subject`, `Issuer`, `Audience`, `ExpiresAt`, `IssuedAt`, `NotBefore`, `Scopes`, `Email`, `EmailVerified`, `Name`, `Groups`, `Custom`. Methods `Valid()`, `ValidWithClockSkew(skew)` |
 | `IDTokenClaims` | `ValidateIDToken`: the standard OIDC claims |
 | `UserInfo` | `GetUserInfo`: the standard OIDC claims. Non-standard ones are not kept |
-| `IdentityClaims` | `GetIdentityClaims`, or `MergeIdentityClaims(idToken, userInfo)`: UserInfo wins for profile fields and is ignored if its subject differs |
+| `IdentityClaims` | `GetIdentityClaims`, or `MergeIdentityClaims(idToken, userInfo)`: UserInfo wins for profile fields. If its subject differs from the ID token's, the result has no profile claims |
 
 Introspection does not fill `Groups` or `Custom`, and uses the response's
 `username` when it has no `sub`.
+
+#### Claims reference
+
+ID token claims, in `IDTokenClaims` only. Times are Unix seconds, and 0 means
+the claim was absent.
+
+| Go field | JSON claim | Type | Note |
+|---|---|---|---|
+| `Issuer` | `iss` | `string` | Must equal the discovery document's issuer |
+| `Subject` | `sub` | `string` | Also in `UserInfo` |
+| `Audience` | `aud` | `[]string` | A single string becomes one element. Must contain `ClientID` |
+| `ExpiresAt` | `exp` | `int64` | |
+| `IssuedAt` | `iat` | `int64` | Must not be in the future |
+| `NotBefore` | `nbf` | `int64` | |
+| `AuthTime` | `auth_time` | `int64` | Compared with `MaxAge` |
+| `Nonce` | `nonce` | `string` | Compared when `ValidateNonce` is on |
+| `ACR` | `acr` | `string` | Compared with `ACRValues` when `RequireACR` is on |
+| `AMR` | `amr` | `[]string` | A single string becomes one element. Not checked |
+| `AZP` | `azp` | `string` | Authorized party |
+| `AtHash` | `at_hash` | `string` | Compared when `ValidateAtHash` is on |
+| `CHash` | `c_hash` | `string` | Not checked |
+
+Profile claims, with the same Go field in `IDTokenClaims`, `UserInfo` and
+`IdentityClaims`:
+
+| Go field | JSON claim | Type | Note |
+|---|---|---|---|
+| `Name` | `name` | `string` | |
+| `GivenName` | `given_name` | `string` | |
+| `FamilyName` | `family_name` | `string` | |
+| `MiddleName` | `middle_name` | `string` | |
+| `Nickname` | `nickname` | `string` | |
+| `PreferredUsername` | `preferred_username` | `string` | Do not use as a key; use `Subject` |
+| `Profile` | `profile` | `string` | Page URL |
+| `Picture` | `picture` | `string` | Image URL |
+| `Website` | `website` | `string` | |
+| `Gender` | `gender` | `string` | |
+| `Birthdate` | `birthdate` | `string` | Not parsed |
+| `Zoneinfo` | `zoneinfo` | `string` | Not parsed |
+| `Locale` | `locale` | `string` | Not parsed |
+| `Email` | `email` | `string` | |
+| `EmailVerified` | `email_verified` | `bool` | False also when absent |
+| `PhoneNumber` | `phone_number` | `string` | |
+| `PhoneNumberVerified` | `phone_number_verified` | `bool` | False also when absent |
+| `Address` | `address` | `*AddressClaim` | Nil when absent |
+| `UpdatedAt` | `updated_at` | `int64` | Unix seconds. `time.Time` in `IdentityClaims` |
+| `Custom` | none | `map[string]interface{}` | ID token: every claim not listed here. `UserInfo`: always empty |
+
+`AddressClaim`. Every field is a `string`, empty when absent:
+
+| Go field | JSON claim | Type | Note |
+|---|---|---|---|
+| `Formatted` | `formatted` | `string` | Full address; can have several lines |
+| `StreetAddress` | `street_address` | `string` | Can have several lines |
+| `Locality` | `locality` | `string` | City |
+| `Region` | `region` | `string` | State or province |
+| `PostalCode` | `postal_code` | `string` | |
+| `Country` | `country` | `string` | |
+
+`IdentityClaims` has no JSON tags. Besides the profile claims it has:
+
+| Go field | Source claim | Type | Note |
+|---|---|---|---|
+| `Subject` | `sub` | `string` | From the ID token; from UserInfo if there is no ID token |
+| `Issuer` | `iss` | `string` | ID token only |
+| `IssuedAt`, `ExpiresAt` | `iat`, `exp` | `time.Time` | ID token only. If the ID token lacks the claim, the value is 1 January 1970, not the zero time |
+| `AuthTime` | `auth_time` | `time.Time` | ID token only. Zero time when absent |
+| `ACR` | `acr` | `string` | ID token only |
+| `AMR` | `amr` | `[]string` | ID token only |
+
+- A claim of the wrong JSON type is handled differently in the two sources. In
+  an ID token the field stays empty. In a UserInfo response the whole call fails
+  with `ErrOIDCInvalidUserInfo`.
+- A UserInfo response must be plain JSON. A signed or encrypted one fails with
+  the same error.
+- When the UserInfo subject differs from the ID token's, `IdentityClaims` has no
+  profile claims at all, not even those in the ID token. `Custom` and the fields
+  in the last table are still filled.
 
 ### Providers
 
@@ -93,6 +171,24 @@ return a `Provider` with `Name`, `AuthURL`, `TokenURL`, `JWKSURL`,
 
 `HTTPClient` and `TokenCache` are exported interfaces, but `Config` has no field
 to supply an implementation.
+
+### Other types and methods
+
+- `FlowType` and `ValidationMethod` are string types, so their values can come
+  from a configuration file. Flows: `token_validation`, `client_credentials`,
+  `password`, `authorization_code`. Methods: `jwt`, `introspection`, `hybrid`.
+  Case matters. `NewAuthenticator` refuses an unknown flow with
+  `ErrFlowNotSupported`. It refuses an unknown method with
+  `ErrInvalidConfiguration` in the token validation flow only; in other flows
+  the error comes from the first validation call.
+- `TokenCache.Delete(key)` removes one entry and does nothing if the key is
+  absent. `Clear()` removes all entries, and the cache stays usable.
+  Applications reach the cache through `Authenticator.ClearCache`.
+- `Verifier.String()` and `GoString()` return the fixed text
+  `oauth.Verifier(redacted)`, for `%v`, `%s` and `%#v`.
+- `HTTPClient.Do(req)` has the same signature as `http.Client.Do`. The built-in
+  implementation passes the request to the client described in
+  [HTTP behaviour](#http-behaviour).
 
 ## Configuration
 
@@ -158,6 +254,81 @@ to supply an implementation.
 `ValidationHybrid`, with `JWKSURL`. With no method set there is no validator and
 the call panics. `Validation.Issuer`, `Audience` and `RequiredClaims` apply to ID
 tokens too.
+
+#### Discovery document
+
+`OIDCDiscoveryConfig` is the provider's discovery document. `GetDiscovery`
+returns it. The pointer is shared with the authenticator, so do not change it.
+
+| Field | JSON name | `Validate` | Used by the library |
+|---|---|---|---|
+| `Issuer` | `issuer` | required | Yes. An ID token's `iss` must equal it exactly |
+| `UserInfoEndpoint` | `userinfo_endpoint` | not checked | Yes, when the provider's `UserInfoURL()` is empty |
+| `AuthorizationEndpoint` | `authorization_endpoint` | required | No. The provider's `AuthURL()` is used |
+| `TokenEndpoint` | `token_endpoint` | required | No. The provider's `TokenURL()` is used |
+| `JWKSUri` | `jwks_uri` | required | No. `Validation.JWKSURL` is used |
+| `ResponseTypesSupported` | `response_types_supported` | at least one | No |
+| `SubjectTypesSupported` | `subject_types_supported` | at least one | No |
+| `IDTokenSigningAlgValuesSupported` | `id_token_signing_alg_values_supported` | at least one | No. The accepted algorithms are fixed in the library |
+| `FetchedAt` | none | not checked | Yes, by `Expired`. Set when the document is fetched |
+
+The remaining fields are for the caller to inspect. `Validate` does not check
+them and the library does not use them:
+
+| Type | Fields |
+|---|---|
+| `string` | `RegistrationEndpoint`, `IntrospectionEndpoint`, `RevocationEndpoint`, `EndSessionEndpoint` |
+| `[]string` | `ScopesSupported`, `ResponseModesSupported`, `GrantTypesSupported`, `ACRValuesSupported`, `ClaimsSupported`, `CodeChallengeMethodsSupported`, `TokenEndpointAuthMethodsSupported` |
+| `[]string` | `IDTokenEncryptionAlgValuesSupported`, `IDTokenEncryptionEncValuesSupported`, `UserInfoSigningAlgValuesSupported`, `UserInfoEncryptionAlgValuesSupported`, `UserInfoEncryptionEncValuesSupported` |
+
+- `Validate()` returns `ErrOIDCInvalidDiscovery` for a missing field, without
+  naming it, and `ErrOIDCDiscoveryFailed` for a nil document. It checks presence
+  only, not that a value is a URL.
+- `Expired(ttl)` is true for a nil document, for a zero `FetchedAt`, and when
+  the document is older than `ttl`. The library calls it with
+  `DiscoveryCacheTTL`, and only on documents that it fetched.
+
+#### Manual discovery
+
+Set `SkipDiscovery` and supply `Discovery` when the provider has no discovery
+document or it cannot be reached:
+
+```go
+oidc := oauth.DefaultOIDCConfig()
+oidc.SkipDiscovery = true
+oidc.Discovery = &oauth.OIDCDiscoveryConfig{
+    Issuer:           "https://sso.example.com",
+    UserInfoEndpoint: "https://sso.example.com/oauth/userinfo",
+}
+```
+
+- These are the only two fields the library uses here. `UserInfoEndpoint` is
+  needed only if the provider has no UserInfo URL.
+- `NewAuthenticator` refuses a nil `Discovery` with `ErrInvalidConfiguration`,
+  but does not call `Validate`. With an empty `Issuer`, every ID token fails
+  with `ErrOIDCInvalidIDToken`. To check a full document, call `Validate`
+  yourself.
+- The document never expires, so `FetchedAt` and `DiscoveryCacheTTL` have no
+  effect.
+- Do not call `RefreshDiscovery` in this mode. It still sends a request, and
+  its result is never used.
+- With `SkipDiscovery` false, `Discovery` is ignored. The library does not store
+  the fetched document there; use `GetDiscovery`.
+
+#### UserInfo settings
+
+The library uses every `UserInfoConfig` field. When OIDC is enabled, a zero or
+negative number is replaced by the default.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `Enabled` | false; true in `DefaultOIDCConfig()` | When false, `GetUserInfo` returns `ErrOIDCNotEnabled` and `GetIdentityClaims` uses the ID token only |
+| `CacheTTL` | 5 minutes | How long a response is reused for the same access token |
+| `CacheMaxSize` | 1000 | Maximum number of cached responses |
+| `Timeout` | 10 seconds | For the whole UserInfo call, including retries. `Config.Timeout` also applies, so the shorter one wins. A discovery fetch made first is not included |
+
+This cache is separate from `Config.Cache` and has no off switch.
+`ClearUserInfoCache` empties it.
 
 ## Invariants
 
