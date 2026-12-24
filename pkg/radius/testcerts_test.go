@@ -1,26 +1,23 @@
 package radius
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/pem"
 	"math/big"
 	"net"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
 
-// generateTestCerts writes a throwaway CA and a server and client pair
-// signed by it into t.TempDir(), as ca.pem, server.pem/server.key and
-// client.pem/client.key, and returns the directory. The keys are RSA-2048 so
-// the certificate messages stay large enough to exercise EAP fragmentation.
-func generateTestCerts(t *testing.T) string {
+// generateTestCerts issues a throwaway P-256 CA and a server and a client
+// certificate signed by it. It returns the pool holding the CA and the two
+// key pairs; everything stays in memory.
+func generateTestCerts(t *testing.T) (pool *x509.CertPool, server, client tls.Certificate) {
 	t.Helper()
-	dir := t.TempDir()
 	notBefore := time.Now().Add(-time.Hour)
 	notAfter := time.Now().Add(24 * time.Hour)
 
@@ -30,7 +27,7 @@ func generateTestCerts(t *testing.T) string {
 		Subject:               pkix.Name{CommonName: "Test RADIUS CA"},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
@@ -42,61 +39,47 @@ func generateTestCerts(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("parse CA certificate: %v", err)
 	}
-	writePEM(t, filepath.Join(dir, "ca.pem"), "CERTIFICATE", caDER)
+	pool = x509.NewCertPool()
+	pool.AddCert(caCert)
 
-	serverTmpl := &x509.Certificate{
+	server = issueLeaf(t, &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "127.0.0.1"},
 		NotBefore:    notBefore,
 		NotAfter:     notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     []string{"localhost"},
 		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
-	}
-	issueLeaf(t, dir, "server", serverTmpl, caCert, caKey)
+	}, caCert, caKey)
 
-	clientTmpl := &x509.Certificate{
+	client = issueLeaf(t, &x509.Certificate{
 		SerialNumber: big.NewInt(3),
 		Subject:      pkix.Name{CommonName: "radius-client"},
 		NotBefore:    notBefore,
 		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-	issueLeaf(t, dir, "client", clientTmpl, caCert, caKey)
+	}, caCert, caKey)
 
-	return dir
+	return pool, server, client
 }
 
-func issueLeaf(t *testing.T, dir, name string, tmpl, ca *x509.Certificate, caKey *rsa.PrivateKey) {
+func issueLeaf(t *testing.T, tmpl, ca *x509.Certificate, caKey *ecdsa.PrivateKey) tls.Certificate {
 	t.Helper()
 	key := mustGenerateKey(t)
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
 	if err != nil {
-		t.Fatalf("create %s certificate: %v", name, err)
+		t.Fatalf("create %s certificate: %v", tmpl.Subject.CommonName, err)
 	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatalf("marshal %s key: %v", name, err)
-	}
-	writePEM(t, filepath.Join(dir, name+".pem"), "CERTIFICATE", der)
-	writePEM(t, filepath.Join(dir, name+".key"), "PRIVATE KEY", keyDER)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-func mustGenerateKey(t *testing.T) *rsa.PrivateKey {
+func mustGenerateKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
 	return key
-}
-
-func writePEM(t *testing.T, path, blockType string, der []byte) {
-	t.Helper()
-	data := pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der})
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
 }

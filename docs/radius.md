@@ -698,8 +698,8 @@ The integration tests (build tag `integration`) expect a RADIUS server on
 (`ca.pem`, `client.pem`, `client.key`) from `pkg/radius/testdata/certs`. That
 directory is not tracked: the Docker image issues a throwaway CA, server and
 client certificate when it is built and puts them there. The unit tests issue
-their own in a temporary directory. `make radius-integration-test` builds and
-runs the integration tests in Docker:
+their own in memory and write nothing to disk. `make radius-integration-test`
+builds and runs the integration tests in Docker:
 
 ```bash
 make radius-integration-test
