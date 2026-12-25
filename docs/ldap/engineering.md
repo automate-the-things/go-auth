@@ -18,7 +18,7 @@ func (a *Authenticator) Close() error
 
 | Option | Default | Effect |
 |---|---|---|
-| `WithUserDNTemplate(string)` | none, required | `fmt` format for the user DN, with one `%s` for the username |
+| `WithUserDNTemplate(string)` | none, required | `fmt` format for the user DN, with one `%s` for the username. The count is not checked: any other number of verbs builds a wrong DN, without an error |
 | `WithServiceAccount(dn string, password enclave.ByteAccess)` | none | Binds as `dn` before the user bind |
 | `WithStartTLS()` | off | Upgrades an `ldap://` connection; ignored for `ldaps://` |
 | `WithTLSConfig(*tls.Config)` | TLS 1.2 minimum, nothing else set | TLS settings for `ldaps://` and StartTLS |
