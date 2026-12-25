@@ -1,249 +1,193 @@
-# go-auth Examples
+# go-auth examples
 
-This directory contains comprehensive examples for all authentication modules in the go-auth library.
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-## Overview
+One or more small programs for each authentication backend. They use
+placeholder servers and credentials, so edit the values before you expect a
+login to succeed. The [user guides](../docs/README.md) explain each backend.
 
-Each example demonstrates real-world usage patterns for different authentication backends. Examples are organized by module and include:
+## Available examples
 
-- Configuration setup
-- Authentication flows
-- Error handling
-- Context usage
-- Best practices
+| Backend | Program | Shows | Needs | Guide |
+|---|---|---|---|---|
+| Service API | `api/multi_backend_example.go` | OTP and OAuth backends, fallback and choosing a backend | [libpam headers or no cgo](#programs-that-import-the-service-api) | [service API](../docs/service-api/user.md) |
+| OAuth | `oauth/token_validation_example.go` | Validating a JWT with JWKS, directly and through the service API | A token from your provider; [libpam headers or no cgo](#programs-that-import-the-service-api) | [OAuth](../docs/oauth/user.md) |
+| | `oauth/client_credentials_example.go` | Getting a token for a service | A client ID and secret | [OAuth](../docs/oauth/user.md#get-a-token-for-a-service) |
+| | `oauth/pkce_example.go` | Building the login URL with PKCE; the callback and code exchange are shown only as text | A client with a redirect URI | [OAuth](../docs/oauth/user.md#log-a-user-in) |
+| OTP | `otp/totp_example.go` | Time-based codes | Nothing | [OTP](../docs/otp/user.md) |
+| | `otp/hotp_example.go` | Counter-based codes | Nothing | [OTP](../docs/otp/user.md) |
+| PAM | `pam/basic_example.go` | A system login | cgo, the libpam headers, a system user | [PAM](../docs/pam/user.md) |
+| LDAP | `ldap/basic_example.go` | A bind over `ldap://`, then one with StartTLS | An LDAP server | [LDAP](../docs/ldap/user.md) |
+| RADIUS | `radius/pap_example.go` | A PAP login | A RADIUS server | [RADIUS](../docs/radius/user.md) |
+| | `radius/eap_tls_example.go` | A certificate login with EAP-TLS | A RADIUS server, a client certificate and key | [RADIUS](../docs/radius/user.md#log-in-with-a-certificate-eap-tls) |
+| TACACS+ | `tacacs/basic_example.go` | A login, then one with a privilege level | A TACACS+ server | [TACACS+](../docs/tacacs/user.md) |
+| PKCS#11 | `pkcs11/basic_example.go` | A PIN login, by token label and by slot | A PKCS#11 library, a token, cgo and the `pkcs11` build tag | [PKCS#11](../docs/pkcs11/user.md) |
+| YubiKey | `yubikey/basic_example.go` | Checking a YubiKey OTP | A YubiKey and YubiCloud API credentials | [YubiKey](../docs/yubikey/user.md) |
+| TPM 2.0 | `tpm2/basic_example.go` | Unsealing an object with PCR checks | A TPM, and a provider that you supply | [TPM 2.0](../docs/tpm2/user.md) |
 
-## Available Examples
+## Run an example
 
-| Module | Example | Description | Prerequisites |
-|--------|---------|-------------|---------------|
-| **API** | `api/multi_backend_example.go` | Multi-backend integration with fallback | None |
-| **OAuth** | `oauth/token_validation_example.go` | JWT token validation with JWKS | OAuth provider credentials |
-| | `oauth/client_credentials_example.go` | Machine-to-machine authentication | OAuth client ID/secret |
-| | `oauth/pkce_example.go` | Authorization code flow with PKCE | OAuth client configuration |
-| **OTP** | `otp/totp_example.go` | Time-based one-time passwords | None |
-| | `otp/hotp_example.go` | Counter-based one-time passwords | None |
-| **PAM** | `pam/basic_example.go` | System authentication via PAM | PAM libraries, CGO enabled |
-| **LDAP** | `ldap/basic_example.go` | LDAP bind authentication | LDAP server |
-| **RADIUS** | `radius/pap_example.go` | PAP authentication | RADIUS server |
-| | `radius/eap_tls_example.go` | EAP-TLS with certificates | RADIUS server, client certs |
-| **TACACS+** | `tacacs/basic_example.go` | TACACS+ authentication | TACACS+ server |
-| **PKCS#11** | `pkcs11/basic_example.go` | Smart card/HSM authentication | PKCS#11 library, token |
-| **YubiKey** | `yubikey/basic_example.go` | YubiKey OTP validation | YubiCloud API credentials |
-| **TPM 2.0** | `tpm2/basic_example.go` | TPM unsealing with PCR validation | TPM 2.0 device |
-
-## Running Examples
-
-### Basic Usage
-
-Each example is a standalone Go program that can be run directly:
-
-```bash
-cd examples/<module>
-go run <example>.go
-```
-
-For example:
+You need Go 1.27.5 or later. Run a program by its file name, from its own
+directory:
 
 ```bash
 cd examples/otp
 go run totp_example.go
 ```
 
-### Module-Specific Prerequisites
+Some directories hold several programs, so `go run .` does not work everywhere.
 
-#### PAM
-- **Requirements**: PAM development libraries, CGO enabled
-- **Install**: `apt-get install libpam0g-dev` (Debian/Ubuntu)
-- **Build**: `CGO_ENABLED=1 go run pam/basic_example.go`
+The process must be allowed to lock memory. If a program fails with a
+locked-memory error, see
+[operational requirements](../docs/credential-memory/user.md#operational-requirements).
 
-#### LDAP
-- **Requirements**: LDAP server accessible
-- **Configuration**: Update server URL and DN template in example
-- **Testing**: Use OpenLDAP or Active Directory
+### Programs that import the service API
 
-#### RADIUS
-- **Requirements**: RADIUS server (FreeRADIUS recommended)
-- **Configuration**: Update server address and shared secret
-- **EAP-TLS**: Requires client certificates
+`pkg/api` imports every backend, including PAM. With cgo enabled, the build
+needs the libpam headers. Either install them (see [PAM](#pam)) or turn cgo off:
 
-#### TACACS+
-- **Requirements**: TACACS+ server
-- **Configuration**: Update server address and shared secret
-- **Port**: Default is 49
-
-#### PKCS#11
-- **Requirements**: PKCS#11 library (SoftHSM, OpenSC, or hardware token)
-- **Setup**:
-  ```bash
-  # Install SoftHSM for testing
-  apt-get install softhsm2
-  softhsm2-util --init-token --slot 0 --label MyToken
-  ```
-- **Configuration**: Update module path in example
-
-#### YubiKey
-- **Requirements**: YubiKey hardware, YubiCloud API credentials
-- **Setup**:
-  1. Get API key: https://upgrade.yubico.com/getapikey/
-  2. Update ClientID and APIKey in example
-  3. Generate OTP by pressing YubiKey button
-
-#### TPM 2.0
-- **Requirements**: TPM 2.0 device or emulator
-- **Install tools**: `apt-get install tpm2-tools`
-- **Software TPM**: `apt-get install swtpm swtpm-tools`
-- **Setup**: Create sealed object with tpm2_create before running
-
-#### OAuth
-- **Token Validation**: Requires OAuth provider configuration (Google, Auth0, etc.)
-- **Client Credentials**: Requires service account credentials
-- **PKCE**: Requires OAuth client with redirect URI configured
-
-## Example Structure
-
-All examples follow a consistent pattern:
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "log"
-    "time"
-
-    enclave "github.com/jeremyhahn/go-enclave"
-
-    "github.com/jeremyhahn/go-auth/pkg/<module>"
-)
-
-func main() {
-    // 1. Create authenticator with configuration. A shared secret or API key
-    //    in the configuration is an enclave.ByteAccess that the
-    //    authenticator takes ownership of; Close destroys it.
-    auth, err := <module>.NewAuthenticator(config)
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer auth.Close() // if applicable
-
-    // 2. Create context with timeout
-    ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-    defer cancel()
-
-    // 3. Bring the credential into locked memory. The caller owns it and
-    //    destroys it; Authenticate only borrows it.
-    password, err := enclave.NewMemory([]byte("..."))
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer password.Destroy()
-
-    // 4. Perform authentication
-    err = auth.Authenticate(ctx, username, password)
-    if err != nil {
-        log.Printf("Authentication failed: %v", err)
-        return
-    }
-
-    fmt.Println("✓ Authentication successful!")
-}
+```bash
+cd examples/api
+CGO_ENABLED=0 go run multi_backend_example.go
 ```
 
-## Configuration Best Practices
+The same applies to `oauth/token_validation_example.go`.
 
-### Security
-- **Never hardcode credentials** in production code
-- Every credential is a go-enclave `enclave.ByteAccess` (see
-  [docs/credentials.md](../docs/credentials.md)); read secrets into a
-  `[]byte` and use `enclave.NewMemory`, which wipes it. The examples
-  use `NewMemory([]byte("..."))` on literals only for brevity
-- Enable TLS/encryption for network authentication (LDAP, RADIUS)
-- Validate certificates in production (disable `InsecureSkipVerify`)
+### PAM
 
-### Timeouts
-- Always use `context.WithTimeout()` for authentication operations
-- Set appropriate timeouts based on network conditions
-- Consider retry logic for network-based authentication
-
-### Error Handling
-- Check for specific error types (e.g., `ErrInvalidPIN`, `ErrRejected`)
-- Log authentication failures for security monitoring
-- Provide helpful error messages for debugging
-
-## Testing
-
-### Unit Testing
-Most modules support dependency injection for testing:
-
-```go
-// Example: PAM with mock session opener
-auth, err := pam.NewAuthenticator("login", mockOpener)
-
-// Example: TPM with mock provider
-auth, err := tpm2.NewAuthenticator(cfg, mockProvider)
+```bash
+apt-get install libpam0g-dev # Debian and Ubuntu
+cd examples/pam
+CGO_ENABLED=1 go run basic_example.go
 ```
 
-### Integration Testing
-See `test/integration/` directory for comprehensive integration tests.
+### OAuth and YubiKey
 
-## API Integration
+Some of these programs log the error from a failed login as it is. Do not copy
+that into a service: the text can contain request details or the provider's
+response. The [OAuth](../docs/oauth/engineering.md#observability) and
+[YubiKey](../docs/yubikey/engineering.md) pages say what to log instead.
 
-The `api/multi_backend_example.go` demonstrates how to combine multiple authentication backends:
+The JWT configurations in `oauth/token_validation_example.go` and
+`api/multi_backend_example.go` leave out checks that a service needs. Set
+`Issuer` and `Audience`, and add `exp` to `RequiredClaims`; see
+[Accept bearer tokens](../docs/oauth/user.md).
+
+### LDAP
+
+Set the server URL and the user DN template.
+
+The second half of the example uses StartTLS, which also needs the server's name
+to check its certificate. Import `crypto/tls` and add this option next to
+`WithStartTLS()`, with your server's name:
 
 ```go
-service, err := api.NewService(api.Config{
-    Backends: []api.Backend{
-        {Name: api.BackendOAuth, Handler: api.OAuth(oauthAuth)},
-        {Name: api.BackendOTP, Handler: api.OTP(otpAuth)},
-        {Name: api.BackendLDAP, Handler: api.LDAP(ldapAuth)},
-    },
-})
+ldapauth.WithTLSConfig(&tls.Config{
+	ServerName: "ldap.example.com",
+	MinVersion: tls.VersionTLS12,
+}),
 ```
 
-This allows:
-- **Multiple authentication methods** in one application
-- **Fallback authentication** (tries backends in order)
-- **Targeted backend selection** via request parameters
+### RADIUS and TACACS+
 
-## Common Issues
+Set the server address and the shared secret. The address must include the port;
+there is no default. Servers usually listen on 1812 for RADIUS and 49 for
+TACACS+.
 
-### PAM: "system session opener unavailable"
-- **Cause**: Binary not built with CGO
-- **Solution**: Build with `CGO_ENABLED=1`
+For EAP-TLS, also set the client certificate and key paths. In the example's
+`tls.Config`, set `RootCAs` to your CA, `ServerName` to the name in the RADIUS
+server's certificate, and `InsecureSkipVerify` to `false`.
 
-### LDAP: "user DN template must be configured"
-- **Cause**: Missing DN template in configuration
-- **Solution**: Use `WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com")`
+### PKCS#11
 
-### RADIUS: Connection timeout
-- **Cause**: Firewall or incorrect server address
-- **Solution**: Verify server reachability and port (typically 1812)
+SoftHSM is enough to try it. This creates a token with the label and PIN that
+the first half of the example uses:
 
-### PKCS#11: "module path must not be empty"
-- **Cause**: Missing PKCS#11 library path
-- **Solution**: Find library path with `find /usr -name "*.so" | grep -i pkcs11`
+```bash
+apt-get install softhsm2
+softhsm2-util --init-token --free --label MyToken --so-pin 5678 --pin 1234
+cd examples/pkcs11
+CGO_ENABLED=1 go run -tags pkcs11 basic_example.go
+```
 
-### TPM: "device unavailable"
-- **Cause**: No TPM device or insufficient permissions
-- **Solution**: Check `/dev/tpm*` exists and you have access rights
+Set the module path to your library. The second half selects a token by slot;
+take the slot number from `softhsm2-util --show-slots`.
 
-## Further Reading
+### YubiKey
 
-- **Documentation**: See `docs/` directory for detailed module documentation
-- **Integration Tests**: See `test/integration/` for working test examples
-- **API Reference**: Run `go doc github.com/jeremyhahn/go-auth/pkg/<module>`
+Get a client ID and API key from <https://upgrade.yubico.com/getapikey/>, set
+them in the example, and replace the OTP with a fresh one from your key.
 
-## Contributing
+go-auth's tests do not contact the live YubiCloud service, so confirm a login
+with your own credentials and key first.
 
-When adding new examples:
+### TPM 2.0
 
-1. Follow the established pattern (50-150 lines)
-2. Include clear comments explaining each step
-3. Show error handling best practices
-4. Add prerequisites and setup instructions
-5. Update this README with the new example
+go-auth ships no TPM provider. As written, the example stops with
+`tpm2: system provider unavailable; configure a TPM provider`. Pass your own
+`tpm2.TPMProvider` to `tpm2.NewAuthenticator` in place of `nil`. The
+[integration test](../test/integration/tpm2/tpm2_integration_test.go) has one
+built on go-tpm.
 
-## License
+The example expects an object at handle `0x81000001`, sealed to SHA-256 PCRs 7
+and 14, on `/dev/tpmrm0`. Change these values to match the object that you
+[seal](../docs/tpm2/user.md#seal-an-object).
 
-Examples are provided under the same license as the go-auth library.
+## What the examples have in common
+
+- **Credentials.** Passwords, PINs, codes, secrets and tokens are go-enclave
+  `enclave.ByteAccess` values. The authenticator takes ownership of a secret in
+  its configuration.
+  `Authenticate` only borrows the credential of a login, so the caller destroys
+  it. `Service.Login` is different: it destroys the credentials in the request.
+  See [credentials](../docs/credential-memory/architecture.md).
+- **Literals.** The examples seal string literals to stay short. In your code,
+  read a secret into a `[]byte` and pass it to `enclave.NewMemory`, which wipes
+  the slice.
+- **Deadlines.** Pass a context with a timeout to every login.
+- **Usernames.** PKCS#11, TPM 2.0, YubiKey and OTP take none.
+- **Closing.** LDAP, RADIUS, TACACS+, YubiKey, OTP and OAuth authenticators have
+  a `Close` method. PAM, PKCS#11 and TPM 2.0 have none.
+- **Errors.** Compare with `errors.Is`, for example with `radius.ErrRejected`,
+  `tacacs.ErrAuthenticationFailed` or `yubikey.ErrInvalidOTP`. For a PKCS#11
+  PIN, see [tell a wrong PIN from other failures](../docs/pkcs11/user.md#tell-a-wrong-pin-from-other-failures).
+
+## Test your own code
+
+Four backends accept a replacement for the part that talks to the system or
+the network. Pass a fake as the last argument of the constructor:
+
+| Constructor | Interface to fake |
+|---|---|
+| `pam.NewAuthenticator(service, opener)` | `pam.SessionOpener` |
+| `pkcs11.NewAuthenticator(cfg, provider)` | `pkcs11.SessionProvider` |
+| `tpm2.NewAuthenticator(cfg, provider)` | `tpm2.TPMProvider` |
+| `yubikey.NewAuthenticator(cfg, validator)` | `yubikey.OTPValidator` |
+
+The integration tests in `test/integration/` are further working code. Run one
+suite with `make <backend>-integration-test`, for example
+`make ldap-integration-test`. All need Docker except `otp` and `yubikey`, which
+run on the host. YubiKey has no directory there; its target runs the package
+tests.
+
+## Troubleshooting
+
+| Message | What to do |
+|---|---|
+| `system session opener unavailable; requires cgo build with PAM support` | Build with `CGO_ENABLED=1`, or pass your own `SessionOpener`. |
+| `ldap: user DN template must be configured` | Pass `WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com")`. `Authenticate` reports this, not the constructor. |
+| RADIUS timeout | Check the address, the port, any firewall, and that both sides use the same shared secret. |
+| PKCS#11 `module path must not be empty` | Set the path of the token's library. |
+| PKCS#11 `system provider unavailable` | Build with `CGO_ENABLED=1` and `-tags pkcs11`. |
+| `tpm2: system provider unavailable` | Pass a provider. See [TPM 2.0](#tpm-20). |
+| `ErrFIPSUnsupported` | FIPS mode is active and the backend needs an algorithm it forbids. See [FIPS](../docs/fips/architecture.md). |
+| `tpm2: device unavailable` | Check that `/dev/tpmrm0` exists and that you may open it. |
+
+Each [user guide](../docs/README.md) has a longer list.
+
+## Add an example
+
+1. Follow the existing programs, and aim for 50 to 150 lines.
+2. Comment each step, and handle every error.
+3. Add the program and what it needs to this page.

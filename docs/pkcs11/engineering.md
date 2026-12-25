@@ -1,0 +1,119 @@
+# PKCS#11 engineering
+
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+Package `github.com/jeremyhahn/go-auth/pkg/pkcs11`.
+
+## Exported surface
+
+```go
+type Config struct {
+	ModulePath string
+	TokenLabel string
+	Slot       string
+}
+
+type SessionProvider interface {
+	Open(ctx context.Context, cfg Config) (Session, error)
+}
+
+type Session interface {
+	Login(ctx context.Context, pin enclave.ByteAccess) error
+	Logout(ctx context.Context) error
+}
+
+func NewAuthenticator(cfg Config, provider SessionProvider) (*Authenticator, error)
+func (a *Authenticator) Authenticate(ctx context.Context, pin enclave.ByteAccess) error
+func SetSystemSessionProvider(p SessionProvider)
+```
+
+A nil `provider` selects the system provider at construction time.
+`SetSystemSessionProvider` replaces it for authenticators built afterwards. It
+is not synchronized; call it during start-up.
+
+## Configuration
+
+| Field | Rule |
+|---|---|
+| `ModulePath` | Required. Path of the PKCS#11 shared library. |
+| `TokenLabel` | Required unless `Slot` is set. |
+| `Slot` | Required unless `TokenLabel` is set. |
+
+The native provider resolves the token as follows:
+
+- `Slot` wins when both are set. It is a decimal PKCS#11 slot ID, not an index
+  into the list of slots.
+- `TokenLabel` is compared with surrounding spaces trimmed and case ignored,
+  over the slots that hold a token. The first match is used.
+
+## Build
+
+| Build | Default provider |
+|---|---|
+| cgo enabled and `-tags pkcs11` | native provider |
+| anything else | none; a nil `provider` fails unless one was installed |
+
+## Invariants
+
+- `Authenticate` borrows the PIN and never destroys it. `Session.Login` borrows
+  it too. See [Credentials](../credential-memory/architecture.md).
+- Once `Open` succeeds, `Logout` always runs, including after a failed login.
+- A `Logout` error fails the authentication, even when the login succeeded.
+- `Authenticator` has no mutable state and no `Close`. Concurrent calls are as
+  safe as the provider.
+- The native provider loads and initializes the module on every login, and
+  finalizes and unloads it afterwards. PKCS#11 initialization is per process
+  and module, so logins that share a module must not overlap each other or any
+  other use of that module in the process.
+- The context is checked before `Open` and before the login, but not inside
+  `Open`. A call into the module that is in progress cannot be interrupted. If
+  the context is done by the time of `Logout`, the provider skips `C_Logout`,
+  still closes the session, and returns the context error.
+
+## Errors
+
+| Error | Returned when |
+|---|---|
+| `ErrMissingModulePath` | `NewAuthenticator`: `ModulePath` is empty |
+| `ErrMissingTokenSelector` | `NewAuthenticator`: `TokenLabel` and `Slot` are both empty |
+| `ErrNilAuthenticator` | `Authenticate` on a nil receiver |
+| `ErrMissingPIN` | The PIN is nil or destroyed; a destroyed one also matches `enclave.ErrEnclaveDestroyed` |
+| `ErrInvalidPIN` | Never by this package. A custom provider can return it for a rejected PIN |
+
+A nil `provider` with no system provider gives an untyped error, `pkcs11:
+system provider unavailable; build with PKCS#11 support to use default`.
+Configuration is checked first.
+
+Provider errors pass through unchanged. When login and logout both fail, the
+two are joined, so use `errors.Is`. The native provider returns:
+
+- `pkcs11: failed to load module` when the library cannot be loaded;
+- `pkcs11: token not found` when no token has the label;
+- a `strconv` error when `Slot` is not a decimal number;
+- the module's own code, as `Error` from `github.com/miekg/pkcs11`, for
+  everything else. A rejected PIN is `CKR_PIN_INCORRECT` and a locked one
+  `CKR_PIN_LOCKED`.
+
+## Observability
+
+The package emits no logs or metrics. The returned error is the only signal.
+What the vendor module writes is up to the vendor.
+
+Record the token label or slot, the outcome and the token's own error code.
+Alert on `CKR_PIN_LOCKED`, and watch for repeated `CKR_PIN_INCORRECT`: the token
+counts attempts, and go-auth does not. A failed logout also fails the login, so
+an error does not always mean that the PIN was refused.
+
+## Tests
+
+- `make pkcs11-test` runs the unit tests without cgo, against a fake provider.
+  They cover validation, PIN borrowing, error joining and context handling, not
+  the native provider.
+- `make pkcs11-integration-test` runs the native provider against SoftHSM in
+  Docker. The tests are in `test/integration/auth` (build tags `integration`,
+  `pkcs11` and cgo) and skip when the SoftHSM module is absent.
+  `TestPKCS11SoftHSMIntegration` covers a login, and
+  `TestPKCS11FallbackToYubiKey` the use of another backend after a PKCS #11
+  failure. It sends a wrong PIN, but does not check that the PIN is what failed.
+- No test covers concurrent logins or a hardware token.

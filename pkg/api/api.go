@@ -1,3 +1,9 @@
+// Package api runs a login attempt against one or more go-auth backends.
+//
+// Build a Service with NewService from an ordered list of Backends, wrapping
+// each authenticator with its adapter (PAM, LDAP, OAuth and so on), then call
+// Service.Login. Credentials are passed as go-enclave locked memory, and Login
+// destroys them.
 package api
 
 import (
@@ -37,7 +43,9 @@ func (f HandlerFunc) Authenticate(ctx context.Context, username string, password
 	return f(ctx, username, password, otp)
 }
 
-// BackendName identifies a registered authentication backend.
+// BackendName identifies a registered authentication backend. The constants
+// name the built-in backends; a Backend may use any other unique, non-empty
+// name.
 type BackendName string
 
 const (
@@ -83,7 +91,9 @@ var (
 	ErrMissingOTP = errors.New("api: otp required")
 )
 
-// NewService builds a Service from the supplied configuration.
+// NewService builds a Service from the supplied configuration. It fails with
+// ErrNoBackends for an empty list; a nil Handler or a duplicate name also
+// fails, with no sentinel error.
 func NewService(cfg Config) (*Service, error) {
 	if len(cfg.Backends) == 0 {
 		return nil, ErrNoBackends
@@ -125,7 +135,15 @@ type LoginRequest struct {
 	OTP      enclave.ByteAccess
 }
 
-// Login attempts authentication using the configured backends.
+// Login attempts authentication using the configured backends. If req.Backend
+// is set, only that backend is tried, and an unknown name fails with
+// ErrBackendNotFound. If it is empty, every backend is tried in order until one
+// succeeds, so the credentials may reach several backends; if all fail, their
+// errors are joined.
+//
+// Username and a live Password are required for every backend, or Login fails
+// with ErrMissingCredentials. A nil or zero Service fails with ErrNoBackends. A
+// Service is safe for concurrent use if its Handlers are.
 //
 // It owns req.Password and req.OTP and destroys them before returning, on
 // every path. Backends borrow them for the length of their attempt. A failed
@@ -242,9 +260,9 @@ func LDAP(auth passwordAuthenticator) Handler {
 	})
 }
 
-// OAuth creates a Handler that delegates to an OAuth authenticator.
-// The token should be passed as the password or OTP field.
-// Username is ignored for OAuth token validation.
+// OAuth creates a Handler that delegates to an OAuth authenticator. Pass the
+// token as LoginRequest.Password. OTP is read only when the Handler is called
+// directly without a live password. Username is not passed to the backend.
 func OAuth(auth passwordAuthenticator) Handler {
 	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		// Username is ignored for OAuth - token is validated directly
@@ -252,9 +270,10 @@ func OAuth(auth passwordAuthenticator) Handler {
 	})
 }
 
-// OTP creates a Handler that delegates to an OTP authenticator.
-// The OTP code should be passed in the OTP field, or the Password field as a fallback.
-// Username is ignored for standalone OTP validation.
+// OTP creates a Handler that delegates to an OTP authenticator. The code is
+// read from OTP, or from Password when OTP is nil or destroyed; with neither it
+// fails with ErrMissingOTP. Username is not passed to the backend, but
+// Service.Login still requires a Username and a Password.
 // For TOTP, the code is validated against the current time with skew tolerance.
 // For HOTP, the code is validated against the configured counter value.
 func OTP(auth otpAuthenticator) Handler {
@@ -278,7 +297,9 @@ func PKCS11(auth pinAuthenticator) Handler {
 	})
 }
 
-// YubiKey adapts an OTP-based authenticator into a Handler.
+// YubiKey adapts an OTP-based authenticator into a Handler. Only OTP is read;
+// without a live one it fails with ErrMissingOTP. Service.Login still requires
+// a Username and a Password, which are not passed to the backend.
 func YubiKey(auth otpAuthenticator) Handler {
 	return HandlerFunc(func(ctx context.Context, _ string, _, otp enclave.ByteAccess) error {
 		if !credential.Alive(otp) {

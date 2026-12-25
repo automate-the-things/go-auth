@@ -56,11 +56,15 @@ const defaultAlgorithm = AlgorithmSHA1
 
 // Common errors returned by the OTP authenticator.
 var (
-	// ErrInvalidCode indicates the provided OTP code is invalid.
+	// ErrInvalidCode indicates the code was not accepted. It also wraps failures
+	// that say nothing about the code: after Close the error matches both
+	// ErrInvalidCode and enclave.ErrEnclaveDestroyed. Check for the second before
+	// counting a failed attempt.
 	ErrInvalidCode = errors.New("otp: invalid code")
 	// ErrInvalidConfig indicates the configuration is invalid.
 	ErrInvalidConfig = errors.New("otp: invalid configuration")
-	// ErrExpiredCode indicates the OTP code has expired (TOTP only).
+	// ErrExpiredCode is not returned by this package. A TOTP code outside the
+	// validation window fails with ErrInvalidCode, like any other wrong code.
 	ErrExpiredCode = errors.New("otp: code expired")
 	// ErrNilAuthenticator indicates a nil authenticator was used.
 	ErrNilAuthenticator = errors.New("otp: authenticator is nil")
@@ -76,7 +80,7 @@ var (
 
 // Config holds OTP authenticator configuration.
 type Config struct {
-	// Type specifies the OTP type (TOTP or HOTP).
+	// Type specifies the OTP type, TypeTOTP or TypeHOTP. It is required.
 	Type Type
 	// Seed is the shared HMAC key — RFC 4226's K — held in locked memory.
 	// Build one with GenerateProtectedSecret for a new enrollment, or with
@@ -98,7 +102,9 @@ type Config struct {
 	// Period specifies the time step in seconds for TOTP.
 	// Default: 30
 	Period uint
-	// Counter specifies the initial counter value for HOTP.
+	// Counter is the HOTP counter that Authenticate checks and that
+	// ProvisioningURI publishes. It never advances; ValidateCounter takes the
+	// counter as an argument instead.
 	// Default: 0
 	Counter uint64
 	// Algorithm specifies the hash algorithm to use.
@@ -111,7 +117,7 @@ type Config struct {
 	// It may not exceed 10: a wider window keeps every code valid for longer,
 	// and costs an HMAC per step. RFC 6238 §5.2 asks for the smallest window a
 	// deployment can tolerate.
-	// Default: 1
+	// Default: 1. Zero selects the default, so the window cannot be turned off.
 	Skew uint
 }
 
@@ -232,12 +238,20 @@ func (a *Authenticator) Close() error {
 }
 
 // Authenticate validates an OTP code.
-// For TOTP, it validates against the current time with skew tolerance.
-// For HOTP, it validates against the configured counter value.
 //
-// The code is a credential for its validity window, so it arrives in an
-// enclave like every other credential. It is BORROWED: compared in constant
-// time from inside WithBytes, and never destroyed here.
+// For TOTP it checks the current time step and Config.Skew steps either side.
+// Accepted codes are not remembered, so a code can be accepted again until it
+// leaves the window; the caller must reject reuse.
+//
+// For HOTP it checks only Config.Counter, which never advances: the same code
+// is accepted on every call. Use ValidateCounter for HOTP logins.
+//
+// A wrong code returns ErrInvalidCode. A nil or destroyed code also matches
+// ErrMissingCode. ctx is checked only on entry; nil means
+// context.Background().
+//
+// The code is BORROWED: it is compared in constant time from inside WithBytes
+// and never destroyed here.
 func (a *Authenticator) Authenticate(ctx context.Context, code enclave.ByteAccess) error {
 	if a == nil {
 		return ErrNilAuthenticator

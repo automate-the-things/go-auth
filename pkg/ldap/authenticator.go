@@ -1,3 +1,5 @@
+// Package ldapauth authenticates users with a simple bind against an LDAP
+// directory.
 package ldapauth
 
 import (
@@ -16,7 +18,9 @@ import (
 	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 )
 
-// Authenticator performs username/password authentication against an LDAP directory.
+// Authenticator performs username/password authentication against an LDAP
+// directory. It is safe for concurrent use, including Close. Build it with
+// NewAuthenticator; a nil Authenticator panics.
 type Authenticator struct {
 	url            string
 	userDNTemplate string
@@ -45,8 +49,13 @@ type Authenticator struct {
 // Option configures the authenticator.
 type Option func(*Authenticator)
 
-// WithUserDNTemplate configures how user DNs are derived from usernames.
-// The template must contain a single %s verb, which will be replaced with the username.
+// WithUserDNTemplate configures how user DNs are derived from usernames. The
+// template must contain a single %s verb, which is replaced with the username
+// exactly as given. The username is not escaped: validate it, and pass it
+// through ldap.EscapeDN first when the template builds a DN.
+//
+// The option is required, but only Authenticate reports its absence, with
+// ErrMissingTemplate. The verb is not checked.
 func WithUserDNTemplate(template string) Option {
 	return func(a *Authenticator) {
 		a.userDNTemplate = template
@@ -64,7 +73,7 @@ func WithUserDNTemplate(template string) Option {
 // The password is opened only for the duration of the service bind. go-ldap's
 // Bind takes it as a string, so it is lent through a heap copy that is wiped
 // when the bind returns; go-ldap's BER packet keeps its own copy, which is
-// residue R1 (docs/security/credential-residues.md).
+// residue R1 (docs/credential-memory/residues.md).
 func WithServiceAccount(dn string, password enclave.ByteAccess) Option {
 	return func(a *Authenticator) {
 		if a.servicePassword != password {
@@ -75,21 +84,30 @@ func WithServiceAccount(dn string, password enclave.ByteAccess) Option {
 	}
 }
 
-// WithStartTLS enables StartTLS negotiation after connecting over ldap://.
+// WithStartTLS enables StartTLS after connecting over ldap://. It must be
+// combined with WithTLSConfig and a tls.Config that sets ServerName: the
+// default configuration has none, so every Authenticate would fail in the
+// handshake. It is ignored for an ldaps:// URL.
 func WithStartTLS() Option {
 	return func(a *Authenticator) {
 		a.startTLS = true
 	}
 }
 
-// WithTLSConfig supplies the TLS configuration used for StartTLS or ldaps connections.
+// WithTLSConfig supplies the TLS configuration for StartTLS or ldaps://
+// connections. It does not enable TLS by itself. The configuration is not
+// cloned; do not modify it afterwards. When it is nil or not supplied, a
+// configuration requiring TLS 1.2 or later is used. For StartTLS, set
+// ServerName.
 func WithTLSConfig(cfg *tls.Config) Option {
 	return func(a *Authenticator) {
 		a.tlsConfig = cfg
 	}
 }
 
-// WithTimeout sets the dial (and read) timeout for LDAP operations.
+// WithTimeout bounds connecting to the server. It does not bound StartTLS or
+// a bind on an established connection. Zero or a negative value sets no
+// timeout. It has no effect with WithDialContext.
 func WithTimeout(d time.Duration) Option {
 	return func(a *Authenticator) {
 		a.timeout = d
@@ -185,7 +203,17 @@ func (a *Authenticator) Close() error {
 	return credential.Destroy(a.servicePassword)
 }
 
-// Authenticate binds to LDAP using the derived user DN.
+// Authenticate binds to LDAP using the derived user DN, after the service
+// bind if WithServiceAccount is configured.
+//
+// ctx is checked on entry; canceling it later does not stop a login in
+// progress. A nil ctx means context.Background().
+//
+// It returns ErrClosed, ErrMissingCredentials or ErrMissingTemplate before
+// connecting. No sentinel marks a wrong password: use
+// ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) from
+// github.com/go-ldap/ldap/v3. A failed service bind can match it too; its
+// message starts with "ldap: service bind failed".
 //
 // The password is BORROWED: it is opened for the user bind and never
 // destroyed here; the caller still owns it.

@@ -1,46 +1,153 @@
 # go-auth
 
-My client authentication libraries for Golang.
+go-auth is a Go library that checks credentials against external
+authentication systems and hardware tokens. Each backend is its own package,
+and `pkg/api` puts any number of them behind one `Login` call.
 
+Every credential (password, PIN, one-time code, shared secret, API key, seed or
+token) is held in locked, non-swappable memory as a
+[go-enclave](https://github.com/jeremyhahn/go-enclave) `enclave.ByteAccess`.
+[Credentials](docs/credential-memory/architecture.md) explains how to build one and who destroys
+it.
 
-## Libraries
+## Features
 
-- LDAP
-- OAuth/OIDC 2.0
-- Linux PAM
-- PKCS #11
-- RADIUS
-- TACACS+
-- TPM 2.0
-- Yubikey
+| Feature | Package | What it does |
+|---|---|---|
+| [Service API](docs/service-api/user.md) | `pkg/api` | Routes a login to one named backend, or tries each in order |
+| [LDAP](docs/ldap/user.md) | `pkg/ldap` | Binds as the user, over LDAPS, StartTLS or plain LDAP |
+| [OAuth 2.0 / OIDC](docs/oauth/user.md) | `pkg/oauth` | Validates tokens and runs the client credentials, password and authorization code (PKCE) flows |
+| [OTP](docs/otp/user.md) | `pkg/otp` | Generates and checks TOTP and HOTP codes |
+| [PAM](docs/pam/user.md) | `pkg/pam` | Authenticates against the system's PAM stack |
+| [PKCS #11](docs/pkcs11/user.md) | `pkg/pkcs11` | Logs in to a smart card or HSM with a PIN |
+| [RADIUS](docs/radius/user.md) | `pkg/radius` | PAP and EAP-TLS, over UDP or TLS (RadSec) |
+| [TACACS+](docs/tacacs/user.md) | `pkg/tacacs` | ASCII login at a chosen privilege level |
+| [TPM 2.0](docs/tpm2/user.md) | `pkg/tpm2` | Unseals a PCR-bound object through a TPM provider that you supply |
+| [YubiKey OTP](docs/yubikey/user.md) | `pkg/yubikey` | Checks a YubiKey one-time password with YubiCloud or your own validator |
 
+The library verifies credentials. It does not manage users, sessions or
+permissions.
 
-## Facade
+## Install
 
-The [api package](pkg/api/) contains a factory pattern for working with all of the clients through a uniform constructor.
+```bash
+go get github.com/jeremyhahn/go-auth/pkg/api
+```
 
+go-auth needs Go 1.27.5 or newer, and a host that lets the process lock
+memory. If memory cannot be locked, building a credential fails with
+`enclave.ErrLockedMemoryUnavailable`; see
+[Operational requirements](docs/credential-memory/user.md#operational-requirements) for
+the limit to set.
 
-## Credentials
+## Quick start
 
-Every credential — passwords, PINs, one-time passwords, shared secrets, API keys, OTP seeds, OAuth secrets and tokens — is a [go-enclave](https://github.com/jeremyhahn/go-enclave) `enclave.ByteAccess`: locked, guard-paged, non-swappable, undumpable memory, read only inside the call that uses it. There is no plaintext-string credential path. See [Credentials](docs/credentials.md) for the ownership rules, and the [credential residue register](docs/security/credential-residues.md) for the finite, CI-gated places where a dependency still forces plaintext out of locked memory.
+This program checks a TOTP code through the service API. It needs no server.
+Save it as `main.go` in your module, then run `go mod tidy` and `go run .`:
 
+```go
+package main
 
-## v0.5.3-alpha: breaking
+import (
+	"context"
+	"fmt"
+	"log"
 
-go-auth moves to go-enclave v0.12.0-alpha (Go 1.27.4), which replaces the concrete memory-enclave pointer with the `enclave.ByteAccess` interface. Every exported credential parameter, field and result changes type only, to `enclave.ByteAccess`: no renames, and no methods or parameters added or removed. Build credentials with `enclave.NewMemory`, `NewMemoryCopy` or `NewMemorySized` (fill it inside `WithBytes`, then freeze it). A nil `enclave.ByteAccess` panics on any method call. The changed pkg/oauth signatures are:
+	enclave "github.com/jeremyhahn/go-enclave"
 
-- `(*Authenticator).ValidateToken(ctx, token enclave.ByteAccess)`
-- `(*Authenticator).AuthenticatePassword(ctx, username string, password enclave.ByteAccess)`
-- `(*Authenticator).RefreshToken(ctx, refreshToken enclave.ByteAccess)`
-- `(*Authenticator).Authenticate(ctx, _ string, token enclave.ByteAccess)`
-- `(*Authenticator).ValidateIDToken(ctx, idToken enclave.ByteAccess, nonce string, accessToken enclave.ByteAccess)`
-- `(*Authenticator).GetUserInfo(ctx, accessToken enclave.ByteAccess)`
-- `Config.ClientSecret enclave.ByteAccess`
-- `(*Token).AccessToken()`, `(*Token).RefreshToken()`, `(*Token).IDToken()` return `enclave.ByteAccess`
-- `NewVerifier(codeVerifier enclave.ByteAccess)`
+	"github.com/jeremyhahn/go-auth/pkg/api"
+	"github.com/jeremyhahn/go-auth/pkg/otp"
+)
 
-See [CHANGELOG.md](CHANGELOG.md).
+func main() {
+	seed, err := otp.GenerateProtectedSecret()
+	if err != nil {
+		log.Fatal(err)
+	}
 
+	// The authenticator owns the seed from here; Close destroys it.
+	totp, err := otp.NewAuthenticator(otp.Config{
+		Type:        otp.TypeTOTP,
+		Seed:        seed,
+		Issuer:      "ExampleApp",
+		AccountName: "user@example.com",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer totp.Close()
+
+	service, err := api.NewService(api.Config{
+		Backends: []api.Backend{{Name: api.BackendOTP, Handler: api.OTP(totp)}},
+	})
+	if err != nil {
+		log.Print(err)
+		return
+	}
+
+	// Stand in for the code a user reads from an authenticator app.
+	code, err := totp.Generate()
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	submitted, err := enclave.NewMemory([]byte(code))
+	if err != nil {
+		log.Print(err)
+		return
+	}
+
+	// Login owns the submitted code and destroys it before returning.
+	err = service.Login(context.Background(), api.LoginRequest{
+		Backend:  api.BackendOTP,
+		Username: "user@example.com",
+		Password: submitted,
+	})
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	fmt.Println("authenticated")
+}
+```
+
+[examples/](examples/README.md) has a program for each backend.
+
+## Build tags and cgo
+
+| Feature | Real implementation is built with | Otherwise |
+|---|---|---|
+| PAM | cgo and the libpam headers (`libpam0g-dev` on Debian) | Compiles, but needs a `SessionOpener` that you supply |
+| PKCS #11 | cgo and the `pkcs11` build tag | Compiles, but needs a `SessionProvider` that you supply |
+| All others | No cgo, no tag | |
+
+`pkg/api` imports every backend, so a program that uses it with cgo enabled
+needs the libpam headers even if it never calls PAM. Build with
+`CGO_ENABLED=0` if you need neither PAM nor PKCS #11:
+
+```bash
+CGO_ENABLED=0 go build ./...
+CGO_ENABLED=1 go build -tags pkcs11 ./...   # with PAM and PKCS #11
+```
+
+FIPS 140-3 needs no separate build tag. RADIUS, TACACS+ and the YubiCloud
+validator refuse to run under `GODEBUG=fips140=only`, but not under
+`fips140=on`; see [FIPS 140-3](docs/fips/architecture.md).
+
+## Documentation
+
+- [Documentation index](docs/README.md)
+- [Roadmap](ROADMAP.md)
+- [Changelog](CHANGELOG.md)
+
+## Development
+
+```bash
+make build              # compile every package
+make lint               # formatting, linters and workflow checks
+make test               # lint, then the unit tests of the backend packages
+make integration-test   # integration suites; all but OTP and YubiKey need Docker
+```
 
 ## Support
 
@@ -51,3 +158,7 @@ I'm also available for international consulting opportunities. Please let me kno
 https://github.com/sponsors/jeremyhahn
 
 https://www.linkedin.com/in/jeremyhahn
+
+## License
+
+Apache License 2.0; see [LICENSE.md](LICENSE.md).

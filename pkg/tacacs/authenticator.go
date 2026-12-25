@@ -5,8 +5,11 @@
 // XORed over the body). It is the only body encoding the protocol defines, so
 // a conforming TACACS+ client cannot avoid MD5. Under GODEBUG=fips140=only the
 // constructors therefore return ErrFIPSUnsupported (fips.go) rather than
-// shipping a backend that panics on first use. See docs/fips.md.
+// shipping a backend that panics on first use. See docs/fips/engineering.md.
 
+// Package tacacs authenticates users against a TACACS+ server with an ASCII
+// login. TACACS+ requires MD5, so NewAuthenticator returns ErrFIPSUnsupported
+// under GODEBUG=fips140=only.
 package tacacs
 
 import (
@@ -42,7 +45,8 @@ var (
 	ErrClosed = errors.New("tacacs: authenticator is closed")
 )
 
-// Authenticator provides TACACS+ username/password authentication.
+// Authenticator provides TACACS+ username/password authentication. It is safe
+// for concurrent use, including Close. Build it with NewAuthenticator.
 type Authenticator struct {
 	addr string
 	// secret is the TACACS+ shared secret in locked memory. The authenticator
@@ -60,7 +64,7 @@ type Authenticator struct {
 	// crypt can run: a new session expects seq 1, and a client rejects odd
 	// sequence numbers. So nothing reads the slice after the borrow ends, and
 	// Close can unmap it. A tacplus upgrade must re-check this; see residue R3
-	// in docs/security/credential-residues.md.
+	// in docs/credential-memory/residues.md.
 	secret      enclave.ByteAccess
 	privLevel   uint8
 	timeout     time.Duration
@@ -82,7 +86,9 @@ func WithPrivLevel(level uint8) Option {
 	}
 }
 
-// WithTimeout sets a read/write timeout for TACACS+ operations.
+// WithTimeout sets the read and write timeout for each packet. The default,
+// zero, sets none. It bounds neither connecting nor the wait for a reply; pass
+// Authenticate a context with a deadline for that.
 func WithTimeout(d time.Duration) Option {
 	return func(a *Authenticator) {
 		a.timeout = d

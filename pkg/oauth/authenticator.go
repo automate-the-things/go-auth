@@ -12,8 +12,9 @@ import (
 	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 )
 
-// Authenticator is the main OAuth 2.0 authentication handler.
-// It is thread-safe and immutable after construction.
+// Authenticator is the main OAuth 2.0 authentication handler. It is safe for
+// concurrent use. It keeps the *Config it was built from: do not modify that
+// Config afterwards.
 type Authenticator struct {
 	config          *Config
 	validator       *tokenValidator
@@ -154,8 +155,10 @@ func (a *Authenticator) ValidateToken(ctx context.Context, token enclave.ByteAcc
 }
 
 // AuthenticatePassword performs resource owner password credentials flow.
-// Returns a Token on successful authentication. The password is borrowed and
-// copied from its enclave into a locked request body; it is not destroyed.
+// Returns a Token on successful authentication, which is the caller's to
+// Destroy. The password is borrowed and copied from its enclave into a locked
+// request body; it is not destroyed. A blank username or a nil or destroyed
+// password fails with ErrTokenExchangeFailed.
 func (a *Authenticator) AuthenticatePassword(ctx context.Context, username string, password enclave.ByteAccess) (*Token, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -177,7 +180,8 @@ func (a *Authenticator) AuthenticatePassword(ctx context.Context, username strin
 }
 
 // AuthenticateClientCredentials performs client credentials flow.
-// Returns a Token on successful authentication.
+// Returns a Token on successful authentication, which is the caller's to
+// Destroy.
 func (a *Authenticator) AuthenticateClientCredentials(ctx context.Context) (*Token, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -204,6 +208,7 @@ func (a *Authenticator) AuthenticateClientCredentials(ctx context.Context) (*Tok
 //
 // The code stays a string: it arrives in the redirect's query string, which
 // net/http has already parsed into strings, and is redeemable exactly once.
+// The returned Token is the caller's to Destroy.
 func (a *Authenticator) ExchangeAuthorizationCode(ctx context.Context, code string) (*Token, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -228,8 +233,10 @@ func (a *Authenticator) ExchangeAuthorizationCode(ctx context.Context, code stri
 //
 // The refresh token is borrowed: it is copied from its enclave into a locked
 // request body and is not destroyed, so a caller can pass token.RefreshToken()
-// straight through and destroy the old Token afterwards. The returned Token is
-// the caller's to Destroy.
+// straight through. The returned Token is the caller's to Destroy. Its
+// RefreshToken is nil when the provider did not issue a new one; the old
+// refresh token is not carried over, so keep the old Token until the new one is
+// known to hold a refresh token.
 func (a *Authenticator) RefreshToken(ctx context.Context, refreshToken enclave.ByteAccess) (*Token, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -248,8 +255,9 @@ func (a *Authenticator) RefreshToken(ctx context.Context, refreshToken enclave.B
 
 // BuildAuthURL builds the authorization URL for the authorization code flow
 // without PKCE. state should be a random string to prevent CSRF attacks.
-// additionalParams may not set a parameter this package owns; see buildAuthURL's
-// reservedAuthParams. Use BuildAuthURLPKCE for a flow with PKCE.
+// additionalParams may not set client_id, redirect_uri, response_type, state,
+// scope, code_challenge or code_challenge_method; doing so fails with
+// ErrInvalidConfiguration. Use BuildAuthURLPKCE for a flow with PKCE.
 func (a *Authenticator) BuildAuthURL(state string, additionalParams map[string]string) (string, error) {
 	if a.config.Flow != FlowAuthorizationCode {
 		return "", fmt.Errorf("%w: authorization code flow not configured", ErrFlowNotSupported)
@@ -282,8 +290,10 @@ func (a *Authenticator) ClearCache() {
 
 // Close releases resources held by the authenticator and destroys every
 // credential it owns: the client secret, the cached claims and the cached
-// UserInfo responses. Requests made after Close fail with
-// ErrCredentialUnavailable rather than going out without the client secret.
+// UserInfo responses. Call it exactly once, after all other calls have
+// returned, and do not use the Authenticator afterwards. ValidateToken then
+// fails with ErrJWKSFetchFailed or ErrIntrospectionFailed; other methods have
+// no defined result.
 func (a *Authenticator) Close() error {
 	if a.validator != nil {
 		a.validator.Close()
@@ -313,9 +323,16 @@ func (a *Authenticator) closeCache() error {
 
 // OIDC-specific methods
 
-// ValidateIDToken validates an OpenID Connect ID token.
-// nonce is optional but recommended for authorization code flow.
-// accessToken is optional (nil) and used for at_hash validation if present.
+// ValidateIDToken validates an OpenID Connect ID token. Its audience must
+// contain Config.ClientID.
+//
+// nonce must come from GenerateNonce on this Authenticator. A mismatch, or a
+// nonce on only one side, fails with ErrOIDCInvalidNonce; an unknown or already
+// used one with ErrOIDCNonceNotFound; an expired one with ErrOIDCNonceExpired.
+// nonce is ignored when OIDC.ValidateNonce is off. accessToken may be nil;
+// at_hash is then not checked. An expired ID token fails with
+// ErrOIDCInvalidIDToken, not ErrExpiredToken.
+//
 // Both tokens are borrowed, not destroyed; the ID token is opened only at the
 // JWT parse boundary and the access token is hashed inside its enclave.
 func (a *Authenticator) ValidateIDToken(ctx context.Context, idToken enclave.ByteAccess, nonce string, accessToken enclave.ByteAccess) (*IDTokenClaims, error) {
@@ -326,9 +343,11 @@ func (a *Authenticator) ValidateIDToken(ctx context.Context, idToken enclave.Byt
 	return a.oidcValidator.ValidateIDToken(ctx, idToken, nonce, accessToken)
 }
 
-// GetUserInfo fetches user information from the OIDC UserInfo endpoint.
-// Requires an access token with the appropriate scopes (typically "openid" and "profile").
-// The access token is borrowed, not destroyed.
+// GetUserInfo returns the claims from the OIDC UserInfo endpoint, from the
+// cache when the same access token was used within UserInfo.CacheTTL. The
+// endpoint is Provider.UserInfoURL, or the discovery document's when that is
+// empty. It fails with ErrOIDCNotEnabled when OIDC or UserInfo.Enabled is off.
+// The access token needs the "openid" scope; it is borrowed, not destroyed.
 func (a *Authenticator) GetUserInfo(ctx context.Context, accessToken enclave.ByteAccess) (*UserInfo, error) {
 	if !a.isOIDCEnabled() {
 		return nil, ErrOIDCNotEnabled
@@ -350,6 +369,11 @@ func (a *Authenticator) GetUserInfo(ctx context.Context, accessToken enclave.Byt
 // subject then comes from UserInfo, and Issuer, IssuedAt and ExpiresAt stay
 // zero. If UserInfo is disabled or its fetch fails as well, the returned
 // claims carry no subject; a caller that needs an identity must check it.
+//
+// If the UserInfo subject differs from the ID token subject, UserInfo is
+// ignored and no error is reported; the result then has the ID token's subject,
+// authentication metadata and custom claims, but no profile, email, phone or
+// address claims.
 func (a *Authenticator) GetIdentityClaims(ctx context.Context, token *Token, nonce string) (*IdentityClaims, error) {
 	if !a.isOIDCEnabled() {
 		return nil, ErrOIDCNotEnabled
@@ -391,8 +415,11 @@ func (a *Authenticator) GetIdentityClaims(ctx context.Context, token *Token, non
 	return MergeIdentityClaims(idClaims, userInfo), nil
 }
 
-// GenerateNonce generates a cryptographically random nonce for OIDC authorization requests.
-// The nonce should be stored and validated when the ID token is received.
+// GenerateNonce returns a random nonce and records it in this Authenticator's
+// memory for OIDC.NonceLifetime. Send it as additionalParams["nonce"] when
+// building the authorization URL, and pass the same value to ValidateIDToken or
+// GetIdentityClaims on the same Authenticator; it can be used once. With
+// OIDC.ValidateNonce off it returns "" and a nil error.
 func (a *Authenticator) GenerateNonce() (string, error) {
 	if !a.isOIDCEnabled() {
 		return "", ErrOIDCNotEnabled

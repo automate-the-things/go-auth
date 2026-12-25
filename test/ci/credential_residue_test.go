@@ -1,6 +1,6 @@
 package ci_test
 
-// The credential-residue gate (go-auth#48, owner ruling on go-auth#3 §10.6).
+// The credential-residue gate (go-auth#48).
 //
 // Every credential in this module lives in a go-enclave enclave.ByteAccess,
 // and plaintext leaves locked memory only where a call opens it. This test
@@ -28,7 +28,7 @@ package ci_test
 // are gated on a host that cannot compile them.
 //
 // Each allowlist line is "path:function ID", where ID is a residue ID from
-// docs/security/credential-residues.md (R1, R2, ...) or "internal" for a
+// docs/credential-memory/residues.md (R1, R2, ...) or "internal" for a
 // borrow whose plaintext stays inside locked memory or the process's own
 // crypto (an HMAC key, a constant-time compare). Every residue ID used must
 // have a row in the register.
@@ -50,7 +50,7 @@ import (
 
 const (
 	residueAllowlist = "testdata/credential-residues.allow"
-	residueRegister  = "docs/security/credential-residues.md"
+	residueRegister  = "docs/credential-memory/residues.md"
 )
 
 // plaintextMethods maps each plaintext-exposing go-enclave method to the
@@ -76,7 +76,7 @@ func TestCredentialResidueAllowlist(t *testing.T) {
 
 	if diff := diffSiteCounts(want, got); diff != "" {
 		t.Errorf("plaintext call sites in pkg/ differ from %s.\n"+
-			"Each added site needs review and a residue ID (docs/security/credential-residues.md);\n"+
+			"Each added site needs review and a residue ID (docs/credential-memory/residues.md);\n"+
 			"each removed site must be removed from the list.\n%s", residueAllowlist, diff)
 	}
 

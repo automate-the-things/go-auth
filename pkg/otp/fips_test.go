@@ -31,7 +31,7 @@ func TestHMACSHA1IsAvailableInAnOrdinaryProcess(t *testing.T) {
 }
 
 // TestFIPSActivation re-executes this test binary under GODEBUG=fips140=only —
-// how a deployment activates FIPS under boundary ruling 1 — so the real probe
+// how a deployment activates FIPS — so the real probe
 // and the real runtime refusal are exercised in every ordinary test run, not
 // only in the FIPS CI job. In the FIPS job itself the parent is already
 // activated and runs the child's assertions directly.

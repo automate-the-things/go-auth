@@ -1,3 +1,6 @@
+// Package yubikey validates YubiKey one-time passwords, by default against
+// YubiCloud. The YubiCloud validator requires HMAC-SHA-1 and returns
+// ErrFIPSUnsupported under GODEBUG=fips140=only.
 package yubikey
 
 import (
@@ -22,7 +25,10 @@ type OTPValidator interface {
 
 var (
 	errSystemValidatorUnavailable = errors.New("yubikey: system validator unavailable; configure a validator implementation")
-	// ErrInvalidOTP indicates the OTP was syntactically valid but rejected by the validation service.
+	// ErrInvalidOTP indicates the validation service did not answer with status
+	// OK. HTTPValidator returns it for a bad or replayed OTP, and also for an
+	// unknown client ID, a wrong API key, a service-side failure or a response
+	// with no status, so it does not prove that the OTP was wrong.
 	ErrInvalidOTP = errors.New("yubikey: invalid OTP")
 	// ErrNilAuthenticator indicates a method was called on a nil authenticator.
 	ErrNilAuthenticator = errors.New("yubikey: authenticator is nil")
@@ -41,6 +47,7 @@ var (
 
 // Config contains the inputs required to talk to a YubiKey validation service.
 type Config struct {
+	// ClientID is the Yubico API client ID. It is required.
 	ClientID string
 	// APIKey is the base64 API key issued by Yubico, in locked memory. Build
 	// it with enclave.NewMemory (which wipes the caller's slice) or,
@@ -61,12 +68,15 @@ func (c Config) validate() error {
 var systemValidator OTPValidator
 
 // SetSystemValidator installs the package-level validator used when callers pass
-// nil to NewAuthenticator. Useful for tests or dependency injection.
+// nil to NewAuthenticator. Useful for tests or dependency injection. It is not
+// safe for concurrent use with NewAuthenticator; call it during program start.
+// It does not affect existing authenticators.
 func SetSystemValidator(v OTPValidator) {
 	systemValidator = v
 }
 
 // Authenticator validates YubiKey generated OTPs using a configured validator.
+// It is safe for concurrent use, including Close, if its validator is.
 type Authenticator struct {
 	cfg       Config
 	validator OTPValidator
