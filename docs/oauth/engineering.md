@@ -407,7 +407,8 @@ others are in `pkg/oauth/errors.go`.
 | `ErrIntrospectionFailed` | Introspection request failed or its response cannot be read |
 | `ErrJWKSFetchFailed` | Key set URL unusable, or the authenticator is closed. Not returned when the key set cannot be fetched |
 | `ErrInvalidConfiguration`, `ErrFlowNotSupported` | Bad `Config` or arguments; wrong flow |
-| `ErrTokenExchangeFailed`, `ErrMalformedTokenResponse` | Token endpoint refusal, or a response that cannot be read |
+| `ErrTokenExchangeFailed` | Token endpoint refusal, a response that cannot be read, or one with no access token |
+| `ErrMalformedTokenResponse` | A token in the response is not a valid JSON string. Also matches `ErrTokenExchangeFailed` |
 | `ErrVerifierConsumed` | The PKCE verifier was already used or destroyed, or is nil. Also matches `ErrTokenExchangeFailed` |
 | `ErrCredentialUnavailable`, `ErrCredentialChanged` | The client secret was missing or destroyed, or a credential changed while a request was built. A missing password or refresh token gives only `ErrTokenExchangeFailed`; a missing access token for `GetUserInfo` gives `ErrOIDCUserInfoFailed` |
 | `ErrCacheClosed`, `ErrRequestBodyReleased` | Use after close or release |

@@ -84,6 +84,17 @@ defer auth.Close()
 if err := auth.Authenticate(ctx, code); err != nil {
     return errors.New("login refused") // do not tell the user why
 }
+
+// Record the code as used for this account, in one atomic step. go-auth keeps
+// no record of accepted codes. UseCode is yours to write: it reports false when
+// the code was used before.
+first, err := store.UseCode(ctx, user, code)
+if err != nil {
+    return err
+}
+if !first {
+    return errors.New("login refused")
+}
 // Grant access only from here on.
 ```
 
@@ -94,8 +105,9 @@ stored as raw bytes rather than base32, use `enclave.NewMemory(raw)`, which wipe
 Your application must also:
 
 - limit attempts per account;
-- refuse a code that was already used. The same code is accepted until it leaves
-  the window, about 90 seconds with the defaults.
+- keep each used code on record until it leaves the window, about 90 seconds
+  with the defaults. `Authenticate` accepts the same code until then. Store a
+  keyed hash of the code, not the code.
 
 ## Check an HOTP code
 

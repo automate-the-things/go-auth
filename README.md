@@ -31,7 +31,7 @@ permissions.
 ## Install
 
 ```bash
-go get github.com/jeremyhahn/go-auth
+go get github.com/jeremyhahn/go-auth/pkg/api
 ```
 
 go-auth needs Go 1.27.5 or newer, and a host that lets the process lock
@@ -131,7 +131,8 @@ CGO_ENABLED=1 go build -tags pkcs11 ./...   # with PAM and PKCS #11
 ```
 
 FIPS 140-3 needs no separate build tag. RADIUS, TACACS+ and the YubiCloud
-validator refuse to run when it is active; see [FIPS 140-3](docs/fips/architecture.md).
+validator refuse to run under `GODEBUG=fips140=only`, but not under
+`fips140=on`; see [FIPS 140-3](docs/fips/architecture.md).
 
 ## Documentation
 

@@ -10,10 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - Docs: no doc comment or guide now says a nil `enclave.ByteAccess` is safe
   to call ([#101]). `(*Token).AccessToken`, `RefreshToken` and `IDToken` warn
-  that a nil result must be nil-checked before a method call; the
-  `docs/yubikey.md` `HasYubiKey` snippet checks an absent OTP for nil;
-  `tpm2.TPMSession.Unseal` (and the `docs/tpm2.md` example) require an untyped
-  nil, never a typed-nil pointer; `GetIdentityClaims` and `MergeIdentityClaims`
+  that a nil result must be nil-checked before a method call;
+  `tpm2.TPMSession.Unseal` requires an untyped nil, never a typed-nil pointer; `GetIdentityClaims` and `MergeIdentityClaims`
   document that without an ID token the subject comes from UserInfo and
   `Issuer`, `IssuedAt` and `ExpiresAt` stay zero. Tests pin the
   `internal/credential` helpers on a nil enclave and `Freeze`'s
