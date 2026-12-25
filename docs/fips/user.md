@@ -67,6 +67,7 @@ if errors.Is(err, radius.ErrFIPSUnsupported) {
 if err != nil {
 	return err
 }
+defer auth.Close()
 ```
 
 Each package has its own value: `radius.ErrFIPSUnsupported`,
@@ -102,6 +103,7 @@ auth, err := otp.NewAuthenticator(otp.Config{
 if err != nil {
 	return err
 }
+defer auth.Close()
 ```
 
 See the [OTP guide](../otp/user.md) for the full enrollment steps.
