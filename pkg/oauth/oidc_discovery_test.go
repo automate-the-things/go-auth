@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -28,6 +29,18 @@ func TestNewDiscoveryClient(t *testing.T) {
 	if dc.config != config {
 		t.Error("newDiscoveryClient() config not set correctly")
 	}
+}
+
+// handlerTransport answers each request by calling the handler in process. No
+// socket is involved, so a client that uses it can run in a synctest bubble.
+type handlerTransport struct {
+	handler http.HandlerFunc
+}
+
+func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	h.handler(rec, r)
+	return rec.Result(), nil
 }
 
 func TestDiscoveryClient_GetDiscovery(t *testing.T) {
@@ -106,72 +119,75 @@ func TestDiscoveryClient_GetDiscovery(t *testing.T) {
 	})
 
 	t.Run("refreshes expired cache", func(t *testing.T) {
-		callCount := 0
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			callCount++
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(validDoc)
-		}))
-		defer server.Close()
+		synctest.Test(t, func(t *testing.T) {
+			callCount := 0
+			client := &http.Client{Transport: handlerTransport{func(w http.ResponseWriter, _ *http.Request) {
+				callCount++
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(validDoc)
+			}}}
 
-		dc := newDiscoveryClient(http.DefaultClient, &OIDCConfig{
-			DiscoveryCacheTTL: 50 * time.Millisecond,
+			ttl := 50 * time.Millisecond
+			dc := newDiscoveryClient(client, &OIDCConfig{DiscoveryCacheTTL: ttl})
+
+			// First call
+			_, err := dc.getDiscovery(context.Background(), validDoc.Issuer)
+			if err != nil {
+				t.Fatalf("getDiscovery() error = %v", err)
+			}
+
+			// Wait for cache to expire
+			synctest.Sleep(ttl + time.Millisecond)
+
+			// Second call should fetch again
+			_, err = dc.getDiscovery(context.Background(), validDoc.Issuer)
+			if err != nil {
+				t.Fatalf("getDiscovery() error = %v", err)
+			}
+
+			if callCount != 2 {
+				t.Errorf("getDiscovery() made %d HTTP calls, want 2 (cache expired)", callCount)
+			}
 		})
-
-		// First call
-		_, err := dc.getDiscovery(context.Background(), server.URL)
-		if err != nil {
-			t.Fatalf("getDiscovery() error = %v", err)
-		}
-
-		// Wait for cache to expire
-		time.Sleep(100 * time.Millisecond)
-
-		// Second call should fetch again
-		_, err = dc.getDiscovery(context.Background(), server.URL)
-		if err != nil {
-			t.Fatalf("getDiscovery() error = %v", err)
-		}
-
-		if callCount != 2 {
-			t.Errorf("getDiscovery() made %d HTTP calls, want 2 (cache expired)", callCount)
-		}
 	})
 
 	t.Run("returns cached document on fetch error", func(t *testing.T) {
-		callCount := 0
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			callCount++
-			if callCount == 1 {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(validDoc)
-			} else {
-				w.WriteHeader(http.StatusInternalServerError)
+		synctest.Test(t, func(t *testing.T) {
+			callCount := 0
+			client := &http.Client{Transport: handlerTransport{func(w http.ResponseWriter, _ *http.Request) {
+				callCount++
+				if callCount == 1 {
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(validDoc)
+				} else {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}}}
+
+			ttl := 50 * time.Millisecond
+			dc := newDiscoveryClient(client, &OIDCConfig{DiscoveryCacheTTL: ttl})
+
+			// First call succeeds
+			_, err := dc.getDiscovery(context.Background(), validDoc.Issuer)
+			if err != nil {
+				t.Fatalf("getDiscovery() error = %v", err)
 			}
-		}))
-		defer server.Close()
 
-		dc := newDiscoveryClient(http.DefaultClient, &OIDCConfig{
-			DiscoveryCacheTTL: 50 * time.Millisecond,
+			// Wait for cache to expire
+			synctest.Sleep(ttl + time.Millisecond)
+
+			// Second call fails but returns cached
+			doc, err := dc.getDiscovery(context.Background(), validDoc.Issuer)
+			if err != nil {
+				t.Fatalf("getDiscovery() error = %v, should return cached", err)
+			}
+			if doc.Issuer != validDoc.Issuer {
+				t.Error("getDiscovery() did not return cached document on error")
+			}
+			if callCount != 2 {
+				t.Errorf("getDiscovery() made %d HTTP calls, want 2 (the second one failing)", callCount)
+			}
 		})
-
-		// First call succeeds
-		_, err := dc.getDiscovery(context.Background(), server.URL)
-		if err != nil {
-			t.Fatalf("getDiscovery() error = %v", err)
-		}
-
-		// Wait for cache to expire
-		time.Sleep(100 * time.Millisecond)
-
-		// Second call fails but returns cached
-		doc, err := dc.getDiscovery(context.Background(), server.URL)
-		if err != nil {
-			t.Fatalf("getDiscovery() error = %v, should return cached", err)
-		}
-		if doc.Issuer != validDoc.Issuer {
-			t.Error("getDiscovery() did not return cached document on error")
-		}
 	})
 
 	t.Run("handles discovery disabled with manual config", func(t *testing.T) {
@@ -249,10 +265,10 @@ func TestDiscoveryClient_GetDiscovery(t *testing.T) {
 	})
 
 	t.Run("handles context cancellation", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(100 * time.Millisecond)
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(validDoc)
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			// The request context is already canceled; a request that reached
+			// the handler would block here until the client gave up on it.
+			<-r.Context().Done()
 		}))
 		defer server.Close()
 

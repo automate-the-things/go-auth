@@ -192,7 +192,7 @@ func credentialEnv() []string {
 	return []string{
 		"GOPRIVATE=github.com/jeremyhahn/*",
 		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=url.http://x:" + fakeToken + "@gitea.invalid:3001/jeremyhahn/.insteadOf",
+		"GIT_CONFIG_KEY_0=url.http://x:" + fakeToken + "@git.example.invalid/jeremyhahn/.insteadOf",
 		"GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/",
 	}
 }
@@ -210,7 +210,7 @@ func TestDockerBuildIntegration_StagesCredentialsAsSecret(t *testing.T) {
 	for _, want := range []string{
 		"export GOPRIVATE='github.com/jeremyhahn/*'",
 		"export GIT_CONFIG_COUNT='1'",
-		"export GIT_CONFIG_KEY_0='url.http://x:" + fakeToken + "@gitea.invalid:3001/jeremyhahn/.insteadOf'",
+		"export GIT_CONFIG_KEY_0='url.http://x:" + fakeToken + "@git.example.invalid/jeremyhahn/.insteadOf'",
 		"export GIT_CONFIG_VALUE_0='https://github.com/jeremyhahn/'",
 	} {
 		if !strings.Contains(r.secretCopy, want) {

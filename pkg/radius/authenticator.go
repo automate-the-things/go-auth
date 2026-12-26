@@ -373,7 +373,7 @@ func newTLSPacketExchanger(cfg *authConfig) (*tlsPacketExchanger, error) {
 
 func (t *tlsPacketExchanger) exchange(ctx context.Context, packet *radiuslib.Packet, addr string) (*radiuslib.Packet, error) {
 	if ctx == nil {
-		panic("nil context")
+		return nil, errors.New("radius: context must not be nil")
 	}
 
 	wire, err := packet.Encode()
