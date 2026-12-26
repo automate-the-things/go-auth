@@ -1,7 +1,9 @@
 package ci_test
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,6 +110,119 @@ func TestWorkflow_RunNameMatchesPRClosed(t *testing.T) {
 	}
 }
 
+// gateJobResult is an expression that reads one needed job's result.
+var gateJobResult = regexp.MustCompile(`^\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}$`)
+
+// gateJobs returns the job each env variable of the gate reads. It is an error
+// unless every needed job is read exactly once and no other job is read.
+func gateJobs(env map[string]string, needs []string) (map[string]string, error) {
+	jobOf := map[string]string{} // env name -> job
+	for name, expr := range env {
+		m := gateJobResult.FindStringSubmatch(expr)
+		if m == nil {
+			return nil, fmt.Errorf("%s = %q is not a job result", name, expr)
+		}
+		jobOf[name] = m[1]
+	}
+	var errs []error
+	envOf := map[string]string{}
+	for _, env := range slices.Sorted(maps.Keys(jobOf)) {
+		job := jobOf[env]
+		if first, ok := envOf[job]; ok {
+			errs = append(errs, fmt.Errorf("%s and %s both read job %s", first, env, job))
+			continue
+		}
+		envOf[job] = env
+		if !slices.Contains(needs, job) {
+			errs = append(errs, fmt.Errorf("%s reads job %s, which is not needed", env, job))
+		}
+	}
+	for _, job := range needs {
+		if _, ok := envOf[job]; !ok {
+			errs = append(errs, fmt.Errorf("no env variable reads needed job %s", job))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return jobOf, nil
+}
+
+func TestGateJobs(t *testing.T) {
+	needs := []string{"build", "security", "trivy"}
+	tests := []struct {
+		name string
+		env  map[string]string
+		want []string // parts of the error; none when the mapping is correct
+	}{
+		{
+			name: "every needed job once",
+			env: map[string]string{
+				"BUILD":    "${{ needs.build.result }}",
+				"SECURITY": "${{ needs.security.result }}",
+				"TRIVY":    "${{ needs.trivy.result }}",
+			},
+		},
+		{
+			name: "one job twice and another missing",
+			env: map[string]string{
+				"BUILD":    "${{ needs.build.result }}",
+				"SECURITY": "${{ needs.security.result }}",
+				"TRIVY":    "${{ needs.security.result }}",
+			},
+			want: []string{"SECURITY and TRIVY both read job security", "no env variable reads needed job trivy"},
+		},
+		{
+			name: "a job that is not needed",
+			env: map[string]string{
+				"BUILD":    "${{ needs.build.result }}",
+				"SECURITY": "${{ needs.security.result }}",
+				"TRIVY":    "${{ needs.lint.result }}",
+			},
+			want: []string{"TRIVY reads job lint, which is not needed", "no env variable reads needed job trivy"},
+		},
+		{
+			name: "a missing job",
+			env: map[string]string{
+				"BUILD":    "${{ needs.build.result }}",
+				"SECURITY": "${{ needs.security.result }}",
+			},
+			want: []string{"no env variable reads needed job trivy"},
+		},
+		{
+			name: "not a job result",
+			env: map[string]string{
+				"BUILD":    "${{ needs.build.result }}",
+				"SECURITY": "${{ needs.security.result }}",
+				"TRIVY":    "success",
+			},
+			want: []string{`TRIVY = "success" is not a job result`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			jobOf, err := gateJobs(tt.env, needs)
+			if len(tt.want) == 0 {
+				if err != nil {
+					t.Fatalf("gateJobs: %v", err)
+				}
+				if len(jobOf) != len(needs) || jobOf["TRIVY"] != "trivy" {
+					t.Errorf("gateJobs = %v, want one variable per needed job", jobOf)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("gateJobs accepts %v for needs %v", tt.env, needs)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("gateJobs error = %q, want it to contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 // The gate passes only when every job it needs reports success; a skipped,
 // canceled or unreadable result fails it.
 func TestWorkflow_GateFailsClosed(t *testing.T) {
@@ -117,17 +232,9 @@ func TestWorkflow_GateFailsClosed(t *testing.T) {
 		t.Fatalf("CI Gate has %d steps, want 1", len(gate.Steps))
 	}
 	check := gate.Steps[0]
-	jobOf := map[string]string{} // env name -> job
-	ref := regexp.MustCompile(`^\$\{\{ needs\.([a-z]+)\.result \}\}$`)
-	for env, expr := range check.Env {
-		m := ref.FindStringSubmatch(expr)
-		if m == nil {
-			t.Fatalf("CI Gate env %s = %q is not a job result", env, expr)
-		}
-		jobOf[env] = m[1]
-	}
-	if len(jobOf) != len(gate.Needs) {
-		t.Fatalf("CI Gate reads %d results for %d needed jobs", len(jobOf), len(gate.Needs))
+	jobOf, err := gateJobs(check.Env, gate.Needs)
+	if err != nil {
+		t.Fatalf("CI Gate env: %v", err)
 	}
 	run := func(changed, result string) error {
 		cmd := exec.Command("bash", "-e", "-c", check.Run)
@@ -145,9 +252,6 @@ func TestWorkflow_GateFailsClosed(t *testing.T) {
 		t.Fatalf("CI Gate fails with every job green: %v", err)
 	}
 	for env, job := range jobOf {
-		if !slices.Contains(gate.Needs, job) {
-			t.Errorf("CI Gate reads %s but does not need it", job)
-		}
 		for _, result := range []string{"failure", "cancelled", "skipped", ""} { //nolint:misspell // cancelled is GitHub's own job result value
 			if run(env, result) == nil {
 				t.Errorf("CI Gate passes with %s = %q", job, result)
