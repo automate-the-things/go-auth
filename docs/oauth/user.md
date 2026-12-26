@@ -332,7 +332,14 @@ returns only success or failure.
   response; log which error it matches instead.
 - Destroy every token, and close the authenticator at shutdown.
 - Rotate the client secret, and build a new authenticator with the new one.
-  Logins in progress on the old one fail and must start again.
+  Give the new one its own `Config` and secret enclave: an authenticator keeps
+  using the `Config` it was built from. Building it then does not affect the old
+  one, which keeps the old secret. If your provider accepts both secrets for a
+  time, send new logins to the new one, let the logins in progress finish on the
+  old one, then close the old one and revoke the old secret. If the old secret
+  may have leaked, do not wait: revoke it, close the old authenticator, and
+  discard the `state` and verifier of every login in progress, so that those
+  users start again.
 
 ## Troubleshooting
 

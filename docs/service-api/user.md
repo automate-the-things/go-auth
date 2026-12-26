@@ -105,6 +105,39 @@ The service accepts a login as soon as one backend does. To require two
 factors, call `Login` once for each, name the backend each time, and accept the
 user only if both succeed.
 
+`api.OTP` does not remember accepted codes, so a TOTP code would work again
+until it leaves the skew window. Register this handler in place of
+`api.OTP(totp)`. It records the code itself, because `Login` destroys the code
+before it returns:
+
+```go
+totpOnce := api.HandlerFunc(func(ctx context.Context, username string, code, _ enclave.ByteAccess) error {
+	// totp is the user's *otp.Authenticator.
+	if err := totp.Authenticate(ctx, code); err != nil {
+		return err
+	}
+	// UseCode is yours to write: it reports false when the code was used before.
+	first, err := store.UseCode(ctx, username, code)
+	if err != nil {
+		return err
+	}
+	if !first {
+		return otp.ErrInvalidCode
+	}
+	return nil
+})
+
+backend := api.Backend{Name: api.BackendOTP, Handler: totpOnce}
+```
+
+`UseCode` must check and record in one atomic step for each account, or two
+requests with the same code could both succeed. Record the code under the
+account, not the username as typed: a directory may accept both `jdoe` and
+`JDoe`. Store a keyed hash of the code, not the code, until it leaves the
+window: about 90 seconds with the defaults.
+
+Then require both, with the code in `Password`:
+
 ```go
 err := service.Login(ctx, api.LoginRequest{
 	Backend: api.BackendLDAP, Username: "jdoe", Password: password,
@@ -118,8 +151,9 @@ return service.Login(ctx, api.LoginRequest{
 })
 ```
 
-Each call destroys only the credentials passed to it. If the first call fails,
-destroy `code` yourself, as shown.
+Grant access only when this returns nil. Each call destroys only the
+credentials passed to it. If the first call fails, destroy `code` yourself, as
+shown.
 
 ## Add your own backend
 

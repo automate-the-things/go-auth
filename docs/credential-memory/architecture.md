@@ -109,6 +109,11 @@ buffer. It zeroes that buffer as soon as the dependency returns
 (`credential.WithTransientString` in `pkg/internal/credential`). Copies the
 dependency made are its own, and the register bounds them.
 
+YubiCloud requests leave copies of go-auth's own as well. Signing the request,
+building its URL, and reading and checking the response, which repeats the OTP,
+all put the OTP in ordinary heap memory that is not wiped. The register lists
+these copies under R5.
+
 OAuth differs. JWT parsing and `Authorization` headers need ordinary strings,
 which stay on the heap until they are collected. The register lists them
 under R5.

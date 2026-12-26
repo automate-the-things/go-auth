@@ -233,9 +233,15 @@ to supply an implementation.
   applies `exp` and `nbf` with no tolerance first. A cached result is checked
   with the tolerance, so a token cached before it expires is accepted until
   `exp` plus `ClockSkew` (60 seconds by default) or the end of the cache TTL,
-  whichever is first. For a strict cutoff, leave the cache off or compare
-  `claims.ExpiresAt` with the time on every request. `ClockSkew` also applies
-  to the ID token's `iat` and maximum age.
+  whichever is first. For a strict cutoff on JWTs, leave the cache off or
+  compare `claims.ExpiresAt` with the time on every request. `ClockSkew` also
+  applies to the ID token's `iat` and maximum age.
+- Introspection, including the hybrid fallback, relies on the provider's
+  `active` answer. `exp` and `nbf` are copied to the claims, but a fresh answer
+  is not compared with the time. A cached one is, with `ClockSkew`, but a cached
+  result that fails is only dropped, and the provider is asked again. For a
+  strict cutoff, compare `claims.ExpiresAt` and `claims.NotBefore` yourself,
+  with or without the cache; each is zero when the provider did not send it.
 - A JWT with no `exp` is accepted, and so is an ID token. Add `exp` to
   `RequiredClaims` to refuse it.
 - `RequiredClaims` cannot check everything. `email_verified` always counts as
