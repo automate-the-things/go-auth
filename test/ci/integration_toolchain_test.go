@@ -137,7 +137,7 @@ func integrationGoVersion(t *testing.T) string {
 
 func TestIntegrationWorkflow_GoVersionMatchesGoMod(t *testing.T) {
 	// Same rule as ci.yml: the pin may lead the directive by patch versions on
-	// the same minor (Company Agent convention, m2289 (4)).
+	// the same minor (see checkPinCoversDirective).
 	if err := checkPinCoversDirective("integration.yml GO_VERSION", integrationGoVersion(t), goModVersion(t)); err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,7 @@
 // locked pages. A few third-party APIs take a string and nothing else —
 // go-ldap's Bind, tacplus's Continue, msteinert/pam's conversation reply and
 // miekg/pkcs11's Login. WithTransientString is the shape those sites use, and
-// docs/security/credential-residues.md registers each of them.
+// docs/credential-memory/residues.md registers each of them.
 package credential
 
 import (

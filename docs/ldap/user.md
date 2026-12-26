@@ -1,0 +1,203 @@
+# LDAP: user guide
+
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+Check a username and password against an LDAP directory such as OpenLDAP or Active Directory.
+
+## Before you start
+
+You need:
+
+- The directory's URL, such as `ldaps://ldap.example.com`.
+- The DN pattern your users share, such as `uid=%s,ou=users,dc=example,dc=com`. If they do not share one, this backend cannot find them: it does not search.
+- The CA certificate that signed the directory's certificate, unless the system already trusts it.
+- Permission to lock memory; see [credentials](../credential-memory/user.md#operational-requirements).
+
+## First login
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+
+	enclave "github.com/jeremyhahn/go-enclave"
+
+	ldapauth "github.com/jeremyhahn/go-auth/pkg/ldap"
+)
+
+func main() {
+	auth, err := ldapauth.NewAuthenticator(
+		"ldaps://ldap.example.com",
+		ldapauth.WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com"),
+		ldapauth.WithTimeout(5*time.Second),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer auth.Close()
+
+	// A literal is only for this example. Read real passwords into a []byte;
+	// NewMemory wipes it.
+	password, err := enclave.NewMemory([]byte("password"))
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	defer password.Destroy()
+
+	if err := auth.Authenticate(context.Background(), "alice", password); err != nil {
+		log.Printf("login refused: %v", err)
+		return
+	}
+	log.Println("login accepted")
+}
+```
+
+Create one authenticator and reuse it for all logins. The later snippets leave out imports and error checks already shown.
+
+## Choose a transport
+
+| Transport | URL | Extra options |
+|---|---|---|
+| LDAPS | `ldaps://ldap.example.com` | none |
+| StartTLS | `ldap://ldap.example.com` | `WithStartTLS` and `WithTLSConfig` with a `ServerName` |
+| Clear text | `ldap://ldap.example.com` | none; passwords cross the network readable |
+
+### Trust a private CA
+
+```go
+caPEM, err := os.ReadFile("ca.pem")
+if err != nil {
+	log.Fatal(err)
+}
+roots := x509.NewCertPool()
+if !roots.AppendCertsFromPEM(caPEM) {
+	log.Fatal("no certificate found in ca.pem")
+}
+tlsConfig := &tls.Config{
+	RootCAs:    roots,
+	ServerName: "ldap.example.com",
+	MinVersion: tls.VersionTLS12,
+}
+
+auth, err := ldapauth.NewAuthenticator(
+	"ldaps://ldap.example.com",
+	ldapauth.WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com"),
+	ldapauth.WithTLSConfig(tlsConfig),
+)
+```
+
+If the directory asks for a client certificate, load it with `tls.LoadX509KeyPair` and add it to `Certificates`. Never set `InsecureSkipVerify` outside a test.
+
+### Use StartTLS
+
+Always set `ServerName`; without it the handshake fails.
+
+```go
+auth, err := ldapauth.NewAuthenticator(
+	"ldap://ldap.example.com",
+	ldapauth.WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com"),
+	ldapauth.WithStartTLS(),
+	ldapauth.WithTLSConfig(tlsConfig), // the configuration from above
+)
+```
+
+## Handle usernames safely
+
+`WithUserDNTemplate` inserts the username as given. Accept only the characters your usernames use, and escape the name first with go-ldap:
+
+```go
+import "github.com/go-ldap/ldap/v3"
+
+err := auth.Authenticate(ctx, ldap.EscapeDN(username), password)
+```
+
+Escape only when the template builds a DN, not for the Active Directory `user@domain` form below.
+
+## Bind a service account first
+
+```go
+servicePassword, err := enclave.NewMemory(serviceSecret) // serviceSecret is a []byte you read
+if err != nil {
+	log.Fatal(err)
+}
+auth, err := ldapauth.NewAuthenticator(
+	"ldaps://ldap.example.com",
+	ldapauth.WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com"),
+	ldapauth.WithServiceAccount("cn=service,dc=example,dc=com", servicePassword),
+)
+```
+
+The authenticator takes over `servicePassword` and destroys it, even when creation fails. Do not reuse it.
+
+## Connect to Active Directory
+
+Active Directory also accepts a user principal name in place of a DN, so the template can be:
+
+```go
+ldapauth.WithUserDNTemplate("%s@example.com")
+```
+
+A DN template such as `cn=%s,cn=Users,dc=example,dc=com` works only if the username is the entry's common name. For the global catalog, put its port in the URL: `ldaps://dc.example.com:3269`.
+
+## Tell a wrong password from an outage
+
+```go
+err := auth.Authenticate(ctx, username, password)
+switch {
+case err == nil:
+	// logged in
+case ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials):
+	// the directory refused a bind: the user's, or the service account's
+default:
+	// anything else: refuse the login, and log err
+}
+```
+
+Show users the same message in every case. Log the details.
+
+## Use several servers
+
+The backend talks to one server. To fail over, create one authenticator per server and give each its own service-account password. Move to the next only when the error is not `LDAPResultInvalidCredentials`; otherwise one mistyped password counts several times towards an account lockout.
+
+## Use it through the service API
+
+```go
+service, err := api.NewService(api.Config{
+	Backends: []api.Backend{{Name: api.BackendLDAP, Handler: api.LDAP(auth)}},
+})
+if err != nil {
+	// Login was not reached, so the password is still yours to destroy.
+	return errors.Join(err, password.Destroy())
+}
+err = service.Login(ctx, api.LoginRequest{
+	Backend:  api.BackendLDAP,
+	Username: username,
+	Password: password,
+})
+```
+
+`Login` destroys the password it is given, so do not use it again.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `ldap: user DN template must be configured` | `WithUserDNTemplate` is missing |
+| `ldap: dial failed` | Wrong host or port, a firewall, or, with `ldaps://`, a certificate that is untrusted or does not match the host |
+| `ldap: starttls failed` mentioning `ServerName` | Set `ServerName` in the TLS configuration |
+| `ldap: starttls failed`, otherwise | The server does not offer StartTLS, or its certificate is not trusted |
+| `ldap: service bind failed` | Wrong service-account DN or password, or the connection failed during the bind |
+| `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN (it must contain `%s` exactly once), the account is locked or expired, or the connection failed during the bind |
+| A login hangs | The server accepted the connection but stopped answering. `WithTimeout` covers only connecting, and a context deadline does not stop a login in progress |
+| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements) |
+
+To check a DN and password outside your program, `-W` prompts for the password:
+
+```bash
+ldapwhoami -x -H ldaps://ldap.example.com -D "uid=alice,ou=users,dc=example,dc=com" -W
+```

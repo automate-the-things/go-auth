@@ -16,13 +16,18 @@ type Provider interface {
 	// TokenURL returns the token endpoint URL.
 	TokenURL() string
 
-	// JWKSURL returns the JWKS endpoint URL for JWT validation.
+	// JWKSURL returns the provider's JWKS endpoint URL. The Authenticator does not
+	// read it: copy it to TokenValidationConfig.JWKSURL.
 	JWKSURL() string
 
-	// IntrospectionURL returns the token introspection endpoint URL (optional).
+	// IntrospectionURL returns the token introspection endpoint URL, or "". The
+	// Authenticator does not read it: copy it to
+	// TokenValidationConfig.IntrospectionURL.
 	IntrospectionURL() string
 
-	// Issuer returns the expected token issuer.
+	// Issuer returns the provider's issuer. It is used for OIDC when
+	// TokenValidationConfig.Issuer is empty; access tokens are not checked
+	// against it.
 	Issuer() string
 
 	// UserInfoURL returns the OIDC UserInfo endpoint URL (optional).
@@ -30,7 +35,10 @@ type Provider interface {
 	UserInfoURL() string
 }
 
-// ProviderConfig holds configuration for a custom OAuth provider.
+// ProviderConfig holds configuration for a custom OAuth provider. CustomProvider
+// requires ProviderName and TokenEndpoint. NewAuthenticator also needs
+// AuthEndpoint for FlowAuthorizationCode, and IssuerURL for OIDC discovery when
+// TokenValidationConfig.Issuer is empty.
 type ProviderConfig struct {
 	ProviderName          string
 	AuthEndpoint          string

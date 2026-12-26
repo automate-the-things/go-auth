@@ -5,8 +5,8 @@
 //
 // # Credentials in Locked Memory
 //
-// Every OAuth credential this package handles lives in a go-enclave
-// enclave.ByteAccess, never in a plaintext string: the client secret
+// Every OAuth credential this package keeps lives in a go-enclave
+// enclave.ByteAccess: the client secret
 // (Config.ClientSecret), the access, refresh and ID tokens of a Token, a bearer
 // token passed to ValidateToken, a password passed to AuthenticatePassword, the
 // PKCE code verifier, and the validated-claims and UserInfo caches.
@@ -23,12 +23,12 @@
 //   - NewVerifier takes ownership of the enclave it is given; the exchange
 //     consumes the Verifier.
 //
-// A credential is opened only where a dependency forces it, and each such site
-// is marked in the source: request bodies are assembled in locked pages and
-// token responses are decoded straight into enclaves, leaving only the copies
-// net/http and crypto/tls make internally (residue R5, go-auth#3); and
-// golang-jwt parses a token only from a string, so a token being validated as a
-// JWT is copied into one for the parse.
+// A credential is copied out only where a dependency forces it, and each such
+// site is marked in the source. Request bodies are assembled in locked pages.
+// Token responses are read into an ordinary buffer, decoded into enclaves, and
+// the buffer is wiped. Authorization headers are strings, and net/http and
+// crypto/tls keep their own copies (residue R5, go-auth#3). golang-jwt parses a
+// token only from a string, so a token validated as a JWT is copied into one.
 //
 // # Supported Flows
 //
@@ -41,7 +41,7 @@
 //
 // Tokens can be validated using JWT (local validation with JWKS) or
 // OAuth introspection (remote validation). Hybrid mode tries JWT first
-// and falls back to introspection.
+// and falls back to introspection if IntrospectionURL is set.
 //
 // Example - Token Validation:
 //
@@ -50,10 +50,11 @@
 //	    Flow:     oauth.FlowTokenValidation,
 //	    ClientID: "your-client-id",
 //	    Validation: oauth.TokenValidationConfig{
-//	        Method:   oauth.ValidationJWT,
-//	        JWKSURL:  "https://www.googleapis.com/oauth2/v3/certs",
-//	        Issuer:   "https://accounts.google.com",
-//	        Audience: "your-client-id",
+//	        Method:         oauth.ValidationJWT,
+//	        JWKSURL:        "https://www.googleapis.com/oauth2/v3/certs",
+//	        Issuer:         "https://accounts.google.com",
+//	        Audience:       "your-client-id",
+//	        RequiredClaims: []string{"sub", "exp"}, // without exp, a token that never expires is accepted
 //	    },
 //	    Cache: oauth.CacheConfig{
 //	        Enabled: true,
@@ -71,13 +72,14 @@
 //	// Seal the bearer token as soon as it is read from the request.
 //	bearer, err := enclave.NewMemory([]byte(accessToken))
 //	if err != nil {
-//	    return err
+//	    log.Print("Cannot seal the token")
+//	    return
 //	}
 //	defer bearer.Destroy()
 //
 //	claims, err := auth.ValidateToken(context.Background(), bearer)
 //	if err != nil {
-//	    log.Printf("Token validation failed: %v", err)
+//	    log.Print("Token validation failed") // err can contain the provider's response: do not log it
 //	    return
 //	}
 //
@@ -104,10 +106,11 @@
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
+//	defer auth.Close()
 //
 //	token, err := auth.AuthenticateClientCredentials(context.Background())
 //	if err != nil {
-//	    log.Printf("Authentication failed: %v", err)
+//	    log.Print("Authentication failed") // do not log err: see Token Validation
 //	    return
 //	}
 //	defer token.Destroy()
@@ -115,6 +118,10 @@
 //	err = token.AccessToken().WithBytes(func(access []byte) error {
 //	    return callAPI(access) // valid only inside the borrow
 //	})
+//	if err != nil {
+//	    log.Print("API call failed")
+//	    return
+//	}
 //	fmt.Printf("Expires: %s\n", token.Expiry)
 //
 // # Password Flow
@@ -133,6 +140,7 @@
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
+//	defer auth.Close()
 //
 //	password, err := enclave.NewMemory(passwordBytes) // wipes passwordBytes
 //	if err != nil {
@@ -142,7 +150,7 @@
 //
 //	token, err := auth.AuthenticatePassword(context.Background(), "user@example.com", password)
 //	if err != nil {
-//	    log.Printf("Authentication failed: %v", err)
+//	    log.Print("Authentication failed") // do not log err: see Token Validation
 //	    return
 //	}
 //	defer token.Destroy()
@@ -163,6 +171,7 @@
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
+//	defer auth.Close()
 //
 //	// Generate authorization URL. The PKCE code verifier comes back in
 //	// protected memory: it is a bearer credential for the length of the flow,
@@ -172,20 +181,33 @@
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
-//	defer verifier.Destroy() // no-op once the exchange has consumed it
 //
-//	// Redirect user to authURL and keep the verifier against the state...
-//	// After callback with authorization code:
+//	// Keep the verifier in memory under state, then redirect to authURL. Do not
+//	// defer verifier.Destroy() here: the callback still needs it. Call it if the
+//	// login is abandoned.
+//
+//	// In the callback, first check that state belongs to this browser session.
+//	// Then take the verifier out and exchange the code:
 //
 //	token, err := auth.ExchangeAuthorizationCodePKCE(context.Background(), code, verifier)
 //	if err != nil {
-//	    log.Printf("Token exchange failed: %v", err)
+//	    log.Print("Token exchange failed") // do not log err: see Token Validation
 //	    return
 //	}
 //	defer token.Destroy()
 //
-//	// Later: refresh with the borrowed refresh token, then drop the old Token.
-//	next, err := auth.RefreshToken(ctx, token.RefreshToken())
+//	// Later, while token is still alive: refresh it.
+//	if token.RefreshToken() == nil {
+//	    return // log in again
+//	}
+//	next, err := auth.RefreshToken(context.Background(), token.RefreshToken())
+//	if err != nil {
+//	    log.Print("Refresh failed") // do not log err: see Token Validation
+//	    return
+//	}
+//	defer next.Destroy()
+//	// If next.RefreshToken() is nil, the provider sent no new one. Keep the old
+//	// Token alive for as long as you need its refresh token.
 //
 // # Pre-configured Providers
 //
@@ -225,12 +247,13 @@
 //
 // # Thread Safety
 //
-// The Authenticator is thread-safe and can be used concurrently.
-// It is immutable after construction and safe to share across goroutines.
+// The Authenticator is safe for concurrent use until Close. Call Close once,
+// after all other calls have returned. The Authenticator keeps the *Config it
+// was built from: do not modify that Config afterwards.
 //
 // # Security Considerations
 //
-//   - Always use TLS in production (enabled by default)
+//   - Use https:// URLs in production: http:// URLs are not refused
 //   - Use PKCE for authorization code flow
 //   - Validate issuer and audience claims
 //   - Set appropriate clock skew tolerance
@@ -240,15 +263,23 @@
 //
 // # Integration with go-auth API
 //
-// The Authenticator implements the passwordAuthenticator interface
-// and can be used with the api package:
+// Wrap an Authenticator with api.OAuth to use it as a backend of the api
+// package:
 //
 //	import "github.com/jeremyhahn/go-auth/pkg/api"
 //
-//	oauthAuth, _ := oauth.NewAuthenticator(config)
-//	service, _ := api.NewService(api.Config{
+//	oauthAuth, err := oauth.NewAuthenticator(config)
+//	if err != nil {
+//	    return err
+//	}
+//	defer oauthAuth.Close()
+//
+//	service, err := api.NewService(api.Config{
 //	    Backends: []api.Backend{
 //	        {Name: api.BackendOAuth, Handler: api.OAuth(oauthAuth)},
 //	    },
 //	})
+//	if err != nil {
+//	    return err
+//	}
 package oauth

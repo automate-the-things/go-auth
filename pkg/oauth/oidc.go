@@ -12,10 +12,15 @@ type OIDCConfig struct {
 	// If empty, will attempt to construct from Issuer + "/.well-known/openid-configuration"
 	DiscoveryURL string
 
-	// SkipDiscovery disables automatic discovery and uses manually configured endpoints.
+	// SkipDiscovery uses Discovery, which must then be set, instead of fetching.
+	// RefreshDiscovery still sends a request.
 	SkipDiscovery bool
 
-	// Discovery contains cached discovery configuration (populated automatically).
+	// Discovery is the document used when SkipDiscovery is true; it is ignored
+	// otherwise and is never written by this package. It is not validated. Only
+	// Issuer and UserInfoEndpoint are read; Discovery.Validate rejects a document
+	// with only those. ID token signatures are verified with
+	// TokenValidationConfig.JWKSURL, not with its JWKSUri.
 	Discovery *OIDCDiscoveryConfig
 
 	// DiscoveryCacheTTL determines how long to cache discovery documents.
@@ -29,17 +34,20 @@ type OIDCConfig struct {
 	// Default: 10 minutes
 	NonceLifetime time.Duration
 
-	// RequireIDToken causes token exchanges to fail if no ID token is returned.
+	// RequireIDToken makes GetIdentityClaims fail with ErrOIDCMissingIDToken when
+	// the Token has no ID token. Token exchanges do not check it.
 	RequireIDToken bool
 
 	// ValidateAtHash enables at_hash validation in ID tokens.
 	ValidateAtHash bool
 
-	// MaxAge is the maximum authentication age in seconds.
-	// If set and auth_time + max_age < now, authentication is considered stale.
+	// MaxAge is the maximum authentication age in seconds, checked against the ID
+	// token's auth_time. Zero or negative disables the check. It is not sent to
+	// the provider: pass "max_age" in additionalParams to request it.
 	MaxAge int
 
-	// ACRValues are the Authentication Context Class References to request.
+	// ACRValues are the acr values RequireACR accepts. They are not sent to the
+	// provider: pass "acr_values" in additionalParams to request them.
 	ACRValues []string
 
 	// RequireACR causes validation to fail if the acr claim doesn't match ACRValues.

@@ -6,16 +6,20 @@ var (
 	// ErrMissingToken indicates no token was provided for validation.
 	ErrMissingToken = errors.New("oauth: missing token")
 
-	// ErrInvalidToken indicates the token is malformed or has an invalid signature.
+	// ErrInvalidToken indicates the token is malformed, has an invalid signature,
+	// has the wrong issuer or audience, or was reported inactive by introspection.
+	// It is also returned when a JWT is not yet valid or its signing key is
+	// unavailable.
 	ErrInvalidToken = errors.New("oauth: invalid token")
 
-	// ErrExpiredToken indicates the token has expired.
+	// ErrExpiredToken indicates an access token validated as a JWT has expired. An
+	// expired ID token fails with ErrOIDCInvalidIDToken instead.
 	ErrExpiredToken = errors.New("oauth: token expired")
 
 	// ErrInvalidConfiguration indicates the authenticator configuration is invalid.
 	ErrInvalidConfiguration = errors.New("oauth: invalid configuration")
 
-	// ErrProviderNotSupported indicates the requested provider is not supported.
+	// ErrProviderNotSupported is not returned by this package.
 	ErrProviderNotSupported = errors.New("oauth: provider not supported")
 
 	// ErrFlowNotSupported indicates the requested OAuth flow is not supported.
@@ -33,8 +37,9 @@ var (
 	// ErrTokenExchangeFailed indicates OAuth token exchange failed.
 	ErrTokenExchangeFailed = errors.New("oauth: token exchange failed")
 
-	// ErrCredentialUnavailable indicates a credential enclave an operation needed
-	// was nil or had already been destroyed.
+	// ErrCredentialUnavailable indicates a credential needed to build a request was
+	// nil or destroyed. A missing password or refresh token argument fails with
+	// ErrTokenExchangeFailed alone.
 	ErrCredentialUnavailable = errors.New("oauth: credential is missing or destroyed")
 
 	// ErrCredentialChanged indicates a credential enclave reported a different
@@ -57,7 +62,8 @@ var (
 
 	// OIDC-specific errors
 
-	// ErrOIDCNotEnabled indicates OIDC functionality is not enabled.
+	// ErrOIDCNotEnabled indicates OIDC is not enabled, or that GetUserInfo was
+	// called with UserInfo.Enabled off.
 	ErrOIDCNotEnabled = errors.New("oauth: oidc not enabled")
 
 	// ErrOIDCDiscoveryFailed indicates OIDC discovery document fetch failed.

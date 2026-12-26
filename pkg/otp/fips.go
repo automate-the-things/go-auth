@@ -1,13 +1,12 @@
 // FIPS activation gate.
 //
-// Company FIPS boundary ruling 1 (2026-08-20) is one artifact for both
-// markets: every binary is built FIPS-capable and FIPS is *activated at
-// deployment* with GODEBUG=fips140=only. Product ruling 7 says what an interop
-// surface does when that happens — restrict to approved options, or be
-// disabled with a clear typed error. OTP is the first case: RFC 6238 §1.2
-// permits SHA-256 and SHA-512 alongside its SHA-1 default, so approved OTP
-// works and only SHA-1, an omitted algorithm (whose default is SHA-1), and
-// seeds too short to key an approved HMAC are refused.
+// go-auth has one build for FIPS and non-FIPS deployments, and FIPS is
+// *activated at deployment* with GODEBUG=fips140=only. A component whose
+// protocol can need a non-approved primitive then restricts itself to approved
+// options, or is disabled with a clear typed error. OTP is the first case: RFC
+// 6238 §1.2 permits SHA-256 and SHA-512 alongside its SHA-1 default, so
+// approved OTP works and only SHA-1, an omitted algorithm (whose default is
+// SHA-1), and seeds too short to key an approved HMAC are refused.
 //
 // The refusal has to be this package's. Under fips140=only crypto/hmac does
 // not return an error for SHA-1 or for a key under 112 bits — it PANICS — and
@@ -15,8 +14,7 @@
 // unrefused configuration turns an ordinary login, which is attacker-reachable
 // traffic, into a process crash. This file refuses those configurations with
 // a typed error at construction, and again immediately before HMAC is keyed.
-// It replaces the fips140only build tag the package used to carry
-// (go-auth#20): the same binary now behaves correctly in both deployments.
+// There is no build tag: the same binary serves both deployments.
 //
 // Activation is detected the way pkg/radius/fips.go does, by executing the
 // primitive. crypto/fips140.Enabled() is true of every binary built with
@@ -54,7 +52,7 @@ import (
 // validated with the wrong digest and every login would fail with nothing at
 // startup to say why. And FIPS 140-3 sets a 112-bit floor on HMAC keys, so a
 // seed shorter than 14 bytes — the widely copied 80-bit "JBSWY3DPEHPK3PXP"
-// example among them — needs re-enrollment. See docs/fips.md.
+// example among them — needs re-enrollment. See docs/fips/user.md.
 var ErrFIPSUnsupported = errors.New("otp: unavailable under FIPS 140-only mode")
 
 // fips140OnlyActive reports whether this process refuses HMAC-SHA-1, which is

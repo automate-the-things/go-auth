@@ -7,9 +7,9 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 )
 
-// TokenCache defines the interface for caching validated tokens.
-//
-// Keys are token fingerprints (see tokenFingerprint), never tokens.
+// TokenCache caches validated token claims. It is used internally; Config has
+// no field for a custom implementation. Keys are SHA-256 fingerprints of
+// tokens, never tokens.
 type TokenCache interface {
 	// Get retrieves a copy of the cached token claims by key.
 	// Returns nil if not found or expired.

@@ -7,8 +7,11 @@
 // does not help — it wraps the same packet in TLS, and the inner authenticator
 // is still MD5. So this backend cannot be made FIPS-140-only compliant; under
 // GODEBUG=fips140=only the constructors return ErrFIPSUnsupported (fips.go)
-// rather than shipping a backend that panics on first use. See docs/fips.md.
+// rather than shipping a backend that panics on first use. See docs/fips/engineering.md.
 
+// Package radius authenticates users against a RADIUS server with PAP or
+// EAP-TLS, over UDP or RadSec. RADIUS requires MD5, so NewAuthenticator returns
+// ErrFIPSUnsupported under GODEBUG=fips140=only.
 package radius
 
 import (
@@ -93,8 +96,10 @@ func WithNetwork(network string) Option {
 	}
 }
 
-// WithTLSConfig enables RadSec (RADIUS-over-TLS) using the provided TLS configuration.
-// The configuration is cloned before use to avoid external mutation.
+// WithTLSConfig enables RadSec (RADIUS over TLS) with cfg, which
+// NewAuthenticator clones. A nil cfg makes NewAuthenticator fail. With
+// WithTLSDialer, cfg must still be non-nil but is not used: the dialer is
+// responsible for TLS.
 func WithTLSConfig(cfg *tls.Config) Option {
 	return func(c *authConfig) {
 		c.useTLS = true
@@ -109,28 +114,36 @@ func WithTLSDialer(d dialContext) Option {
 	}
 }
 
-// WithRetry adjusts the resend interval for Access-Request packets.
+// WithRetry sets the interval at which an unanswered request is sent again.
+// Zero, the default, sends no timed resends. EAP-TLS still repeats a request
+// after discarding a reply that fails the Message-Authenticator check.
 func WithRetry(d time.Duration) Option {
 	return func(c *authConfig) {
 		c.retry = d
 	}
 }
 
-// WithMaxPacketErrors limits how many malformed responses are tolerated before failing the exchange.
+// WithMaxPacketErrors sets how many malformed or unverifiable responses end an
+// exchange with an error. Zero, the default, sets no limit. EAP-TLS replies that
+// fail only the Message-Authenticator check are not counted.
 func WithMaxPacketErrors(n int) Option {
 	return func(c *authConfig) {
 		c.maxPacketErrors = n
 	}
 }
 
-// WithInsecureSkipVerify toggles verification of response authenticators. Avoid enabling outside of controlled tests.
+// WithInsecureSkipVerify disables the RADIUS Response Authenticator check when
+// skip is true. The default is false. It affects neither TLS certificate
+// verification nor the EAP-TLS Message-Authenticator check, and is ignored
+// with WithPacketExchanger. Do not enable it outside controlled tests.
 func WithInsecureSkipVerify(skip bool) Option {
 	return func(c *authConfig) {
 		c.insecureSkipVerify = skip
 	}
 }
 
-// WithEAPTLS enables EAP-TLS authentication using the provided configuration.
+// WithEAPTLS replaces PAP with EAP-TLS, using cfg. A nil cfg leaves PAP in
+// force, without an error.
 func WithEAPTLS(cfg *EAPTLSConfig) Option {
 	return func(c *authConfig) {
 		c.eapTLS = cfg
@@ -159,7 +172,9 @@ func (c radiusClient) exchange(ctx context.Context, packet *radiuslib.Packet, ad
 	return c.client.Exchange(ctx, packet, addr)
 }
 
-// Authenticator performs PAP-based authentication against an upstream RADIUS server.
+// Authenticator performs PAP or EAP-TLS authentication against a RADIUS
+// server. It is safe for concurrent use, including Close. Build it with
+// NewAuthenticator; a nil Authenticator panics.
 type Authenticator struct {
 	address string
 	// secret is the RADIUS shared secret in locked memory. The authenticator
@@ -269,7 +284,14 @@ func (a *Authenticator) Close() error {
 	return credential.Destroy(a.secret)
 }
 
-// Authenticate validates the provided username/password pair.
+// Authenticate validates the username and password with PAP, or runs EAP-TLS
+// when WithEAPTLS is configured.
+//
+// Pass a context with a deadline: without one a silent server blocks the call,
+// and Close with it. A nil ctx means context.Background().
+//
+// It returns ErrRejected when the server refuses the login, ErrClosed after
+// Close and, for PAP, ErrMissingUsername or ErrMissingPassword.
 //
 // The password is BORROWED and never destroyed here. With EAP-TLS configured
 // the client certificate is the credential, the password is ignored, and it

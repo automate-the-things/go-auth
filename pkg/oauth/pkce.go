@@ -211,7 +211,8 @@ func (a *Authenticator) BuildAuthURLPKCE(state string, additionalParams map[stri
 // taking the PKCE code verifier from protected memory.
 //
 // It is the counterpart of BuildAuthURLPKCE. The verifier is copied out of its
-// enclave into a locked request body and never into an ordinary string.
+// enclave into a locked request body and never into an ordinary string. The
+// returned Token is the caller's to Destroy.
 //
 // The verifier is consumed: this call takes it out of the Verifier under a lock
 // before it opens or sends anything, and destroys it before returning — on

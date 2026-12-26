@@ -282,6 +282,11 @@ func parseIDTokenClaims(token *jwt.Token) (*IDTokenClaims, error) {
 // token. Then the subject comes from userInfo, and Issuer, IssuedAt,
 // ExpiresAt, AuthTime, ACR and AMR stay zero, since only an ID token carries
 // them. With both nil the result is empty apart from its Custom map.
+//
+// If the userInfo subject differs from the ID token subject, userInfo is
+// ignored and no error is reported; the result then has the ID token's subject,
+// authentication metadata and custom claims, but no profile, email, phone or
+// address claims.
 func MergeIdentityClaims(idToken *IDTokenClaims, userInfo *UserInfo) *IdentityClaims {
 	ic := &IdentityClaims{
 		Custom: make(map[string]interface{}),

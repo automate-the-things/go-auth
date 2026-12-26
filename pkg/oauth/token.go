@@ -33,7 +33,8 @@ type Token struct {
 	// TokenType is the type of token (usually "Bearer").
 	TokenType string
 
-	// Expiry is when the access token expires.
+	// Expiry is when the access token expires. It is zero when the provider sent
+	// no positive lifetime.
 	Expiry time.Time
 
 	// Scopes are the scopes granted to this token.
@@ -89,12 +90,15 @@ func (t *Token) Destroy() error {
 	)
 }
 
-// Valid returns true if the token is not expired.
+// Valid reports whether the token has not expired. It checks only Expiry: a
+// token with a zero Expiry is valid, and so is one that has been destroyed. It
+// panics on a nil *Token.
 func (t *Token) Valid() bool {
 	return !t.Expired()
 }
 
-// Expired returns true if the token has expired.
+// Expired reports whether Expiry has passed. A zero Expiry never expires. It
+// panics on a nil *Token.
 func (t *Token) Expired() bool {
 	if t.Expiry.IsZero() {
 		return false
@@ -135,7 +139,8 @@ type TokenClaims struct {
 	// NotBefore is the time before which the token is not valid.
 	NotBefore time.Time
 
-	// Scopes are the scopes granted to this token.
+	// Scopes are the scopes granted to this token, from "scope" (a string), or the
+	// arrays "scopes" or "scp". A string "scp" is not read.
 	Scopes []string
 
 	// Email is the user's email address (if present in claims).
@@ -150,7 +155,9 @@ type TokenClaims struct {
 	// Groups are the user's group memberships (if present in claims).
 	Groups []string
 
-	// Custom contains any additional claims not mapped to standard fields.
+	// Custom contains the JWT claims not mapped to other fields. A mapped claim
+	// of an unexpected type is dropped, not put here. Custom is empty for a token
+	// validated by introspection.
 	Custom map[string]interface{}
 }
 

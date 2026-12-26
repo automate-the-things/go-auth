@@ -7,9 +7,10 @@
 // used in hardware tokens and some mobile apps.
 //
 // Both are implemented in this package over the seed's raw bytes, borrowed
-// from a go-enclave memory enclave for the duration of one HMAC; there is no
-// third-party OTP dependency and no plaintext copy of the seed outside locked
-// memory.
+// from a go-enclave memory enclave for the duration of one HMAC. There is no
+// third-party OTP dependency. Two copies leave locked memory: the key blocks
+// crypto/hmac derives during a call, and the strings that EncodeSecret and
+// ProvisioningURI return.
 //
 // # Seeds and ownership
 //
@@ -102,7 +103,7 @@
 // both with ErrFIPSUnsupported, refuses an omitted Algorithm too — set SHA256
 // or SHA512 explicitly — and the derivation re-checks before every HMAC, so no
 // configuration reaches that panic. There is no build tag: the same binary
-// serves both deployments. See docs/fips.md.
+// serves both deployments. See docs/fips/engineering.md.
 //
 // # Thread Safety
 //

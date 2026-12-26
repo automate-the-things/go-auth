@@ -17,7 +17,7 @@ Provides pluggable authentication client libraries with a factory-pattern facade
 - OTP
 
 ## Tech Stack
-- Language: Go 1.25.5
+- Language: Go; `go.mod` names the minimum version
 - Module: `github.com/jeremyhahn/go-auth`
 - Build: Makefile
 - No external framework; pure library
