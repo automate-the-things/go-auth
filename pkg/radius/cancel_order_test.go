@@ -1,7 +1,7 @@
 package radius
 
-// Regression test for go-auth#53: TestTLSPacketExchangerContextCancel failed
-// on main under -race with "expected context canceled, got EOF".
+// Regression test: TestTLSPacketExchangerContextCancel failed under -race with
+// "expected context canceled, got EOF".
 //
 // context cancels a parent by closing the parent's Done channel BEFORE it
 // propagates to the children. exchange derives its own context from the
