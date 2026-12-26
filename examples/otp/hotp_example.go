@@ -87,7 +87,7 @@ func main() {
 		fmt.Println("  ✗ Old code should have been rejected!")
 	}
 
-	// Demonstrate future counter works
+	// Demonstrate that the code for the current counter works
 	fmt.Println("\nTesting current counter (should work):")
 	currentCode, _ := auth.Generate(currentCounter)
 	fmt.Printf("  Code for counter=%d: %s\n", currentCounter, currentCode)
