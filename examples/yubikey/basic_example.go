@@ -84,7 +84,8 @@ func main() {
 		if errors.Is(err, yubikey.ErrInvalidOTP) {
 			log.Printf("Invalid OTP - rejected by validation service")
 		} else {
-			log.Printf("Authentication failed: %v", err)
+			// Print a fixed message; the error detail belongs in a protected log.
+			log.Print("Authentication failed")
 		}
 		fmt.Println()
 		fmt.Println("Note: This example requires:")

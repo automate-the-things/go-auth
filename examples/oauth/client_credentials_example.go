@@ -6,7 +6,6 @@
 // - Configure OAuth for client credentials flow
 // - Authenticate machine-to-machine (M2M) applications
 // - Request access tokens with specific scopes
-// - Handle token refresh
 //
 // Usage:
 //
@@ -79,7 +78,8 @@ func keycloakExample() {
 	// This makes a request to the token endpoint with client credentials
 	token, err := auth.AuthenticateClientCredentials(ctx)
 	if err != nil {
-		log.Printf("Authentication failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("Authentication failed")
 		fmt.Println()
 		fmt.Println("Note: This example requires:")
 		fmt.Println("  1. A Keycloak server configured and accessible")
@@ -128,7 +128,8 @@ func auth0Example() {
 	fmt.Println("--- Example 2: Auth0 Client Credentials ---")
 
 	// Configure OAuth for Auth0 client credentials
-	// Auth0 uses audience parameter to specify the target API
+	// This flow does not send an audience parameter, so the Auth0 tenant
+	// needs a default audience that names the target API
 	clientSecret, err := enclave.NewMemory([]byte("your-client-secret"))
 	if err != nil {
 		log.Fatalf("Failed to seal client secret: %v", err)
@@ -139,8 +140,7 @@ func auth0Example() {
 		Flow:         oauth.FlowClientCredentials,
 		ClientID:     "your-client-id",
 		ClientSecret: clientSecret,
-		// Audience identifies which API you're requesting access to
-		// This is required for Auth0 client credentials flow
+		// Request specific scopes your service needs
 		Scopes: []string{"read:users", "write:users"},
 	}
 
@@ -160,13 +160,14 @@ func auth0Example() {
 
 	token, err := auth.AuthenticateClientCredentials(ctx)
 	if err != nil {
-		log.Printf("Authentication failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("Authentication failed")
 		fmt.Println()
 		fmt.Println("To set up Auth0:")
 		fmt.Println("  1. Create a Machine to Machine Application")
 		fmt.Println("  2. Authorize it for your API")
 		fmt.Println("  3. Copy Client ID and Secret")
-		fmt.Println("  4. Configure API identifier as audience")
+		fmt.Println("  4. Set the tenant's default audience to your API identifier (this flow sends no audience)")
 		return
 	}
 
@@ -181,7 +182,6 @@ func auth0Example() {
 	fmt.Println("Client credentials flow benefits:")
 	fmt.Println("  - No user interaction required")
 	fmt.Println("  - Suitable for backend services and APIs")
-	fmt.Println("  - Automatic token management")
 	fmt.Println("  - Scope-based access control")
 	fmt.Println("  - Standard OAuth 2.0 flow")
 }

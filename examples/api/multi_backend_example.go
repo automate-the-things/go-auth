@@ -116,8 +116,11 @@ func multiBackendExample(ctx context.Context) {
 		Flow:     oauth.FlowTokenValidation,
 		ClientID: "your-client-id",
 		Validation: oauth.TokenValidationConfig{
-			Method:  oauth.ValidationJWT,
-			JWKSURL: "https://www.googleapis.com/oauth2/v3/certs",
+			Method:         oauth.ValidationJWT,
+			JWKSURL:        "https://www.googleapis.com/oauth2/v3/certs",
+			Issuer:         "https://accounts.google.com",
+			Audience:       "your-client-id", // The ClientID above
+			RequiredClaims: []string{"exp"},  // Reject a token with no expiry
 		},
 	})
 	if err != nil {
