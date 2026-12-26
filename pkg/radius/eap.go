@@ -174,34 +174,30 @@ func getEAPMessageAttr(packet *radiuslib.Packet) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// computeMessageAuthenticator returns the HMAC-MD5 of the packet with its
+// Message-Authenticator set to size zero octets, as RFC 2869 §5.14 defines it.
+// The packet is left holding the zeros; the caller sets the final value.
+func computeMessageAuthenticator(packet *radiuslib.Packet, secret []byte, size int) ([]byte, error) {
+	packet.Attributes.Set(radiusTypeMessageAuthenticator, make([]byte, size))
+	raw, err := packet.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(md5.New, secret)
+	mac.Write(raw)
+	return mac.Sum(nil), nil
+}
+
 func setMessageAuthenticator(packet *radiuslib.Packet, secret []byte) error {
 	if len(secret) == 0 {
 		return errors.New("radius: secret required for Message-Authenticator")
 	}
-	zeros := make([]byte, md5.Size)
-	packet.Attributes.Set(radiusTypeMessageAuthenticator, zeros)
-	raw, err := packet.MarshalBinary()
+	sum, err := computeMessageAuthenticator(packet, secret, md5.Size)
 	if err != nil {
 		return err
 	}
-	mac := hmac.New(md5.New, secret)
-	mac.Write(raw)
-	sum := mac.Sum(nil)
 	packet.Attributes.Set(radiusTypeMessageAuthenticator, sum)
 	return nil
-}
-
-// setResponseMessageAuthenticator computes the Message-Authenticator a server
-// puts on a response, over the request's Authenticator as RFC 2869 §5.14
-// requires. It is the counterpart of verifyResponseMessageAuthenticator.
-func setResponseMessageAuthenticator(resp *radiuslib.Packet, requestAuthenticator [16]byte, secret []byte) error {
-	if resp == nil {
-		return errors.New("radius: nil response packet")
-	}
-	saved := resp.Authenticator
-	resp.Authenticator = requestAuthenticator
-	defer func() { resp.Authenticator = saved }()
-	return setMessageAuthenticator(resp, secret)
 }
 
 // verifyResponseMessageAuthenticator validates the Message-Authenticator on a
@@ -239,33 +235,14 @@ func verifyMessageAuthenticator(packet *radiuslib.Packet, secret []byte) error {
 	original := make([]byte, len(attr))
 	copy(original, attr)
 
-	zeros := make([]byte, len(attr))
-	packet.Attributes.Set(radiusTypeMessageAuthenticator, zeros)
-	raw, err := packet.MarshalBinary()
+	expected, err := computeMessageAuthenticator(packet, secret, len(attr))
 	if err != nil {
 		return err
 	}
-
-	mac := hmac.New(md5.New, secret)
-	mac.Write(raw)
-	expected := mac.Sum(nil)
 	packet.Attributes.Set(radiusTypeMessageAuthenticator, original)
 
 	if !hmac.Equal(expected, original) {
 		return errors.New("radius: invalid Message-Authenticator")
 	}
 	return nil
-}
-
-func messageAuthenticatorAllZeros(packet *radiuslib.Packet) bool {
-	attr, ok := packet.Attributes.Lookup(radiusTypeMessageAuthenticator)
-	if !ok {
-		return false
-	}
-	for _, b := range attr {
-		if b != 0 {
-			return false
-		}
-	}
-	return true
 }
