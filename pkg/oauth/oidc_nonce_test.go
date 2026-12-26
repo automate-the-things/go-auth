@@ -3,6 +3,7 @@ package oauth
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -210,57 +211,62 @@ func TestNonceStore_Validate(t *testing.T) {
 }
 
 func TestNonceStore_CleanupExpired(t *testing.T) {
-	ns := newNonceStore(50 * time.Millisecond)
-	defer ns.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ttl := 50 * time.Millisecond
+		ns := newNonceStore(ttl)
+		defer ns.Close()
 
-	// Generate multiple nonces
-	for i := 0; i < 10; i++ {
-		_, err := ns.Generate()
-		if err != nil {
-			t.Fatalf("Generate() error = %v", err)
+		// Generate multiple nonces
+		for i := 0; i < 10; i++ {
+			_, err := ns.Generate()
+			if err != nil {
+				t.Fatalf("Generate() error = %v", err)
+			}
 		}
-	}
 
-	if ns.Count() != 10 {
-		t.Fatalf("Count() = %d, want 10", ns.Count())
-	}
+		// Just past expiry, and before the cleanup loop's next tick, so the
+		// manual call below is what removes the nonces.
+		synctest.Sleep(ttl + time.Millisecond)
 
-	// Wait for expiration + cleanup cycle
-	time.Sleep(150 * time.Millisecond)
+		if ns.Count() != 10 {
+			t.Fatalf("Count() = %d, want 10", ns.Count())
+		}
 
-	// Trigger cleanup manually
-	ns.cleanupExpired()
+		// Trigger cleanup manually
+		ns.cleanupExpired()
 
-	if ns.Count() != 0 {
-		t.Errorf("cleanupExpired() count = %d, want 0", ns.Count())
-	}
+		if ns.Count() != 0 {
+			t.Errorf("cleanupExpired() count = %d, want 0", ns.Count())
+		}
+	})
 }
 
 func TestNonceStore_CleanupLoop(t *testing.T) {
-	ns := newNonceStore(50 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		ns := newNonceStore(50 * time.Millisecond)
+		defer ns.Close()
 
-	// Generate nonces
-	for i := 0; i < 5; i++ {
-		_, err := ns.Generate()
-		if err != nil {
-			t.Fatalf("Generate() error = %v", err)
+		// Generate nonces
+		for i := 0; i < 5; i++ {
+			_, err := ns.Generate()
+			if err != nil {
+				t.Fatalf("Generate() error = %v", err)
+			}
 		}
-	}
 
-	if ns.Count() != 5 {
-		t.Fatalf("Count() = %d, want 5", ns.Count())
-	}
+		if ns.Count() != 5 {
+			t.Fatalf("Count() = %d, want 5", ns.Count())
+		}
 
-	// Wait for automatic cleanup
-	time.Sleep(150 * time.Millisecond)
+		// Wait for automatic cleanup
+		synctest.Sleep(150 * time.Millisecond)
 
-	// Close to stop cleanup goroutine
-	ns.Close()
-
-	// Nonces should have been cleaned up automatically
-	if ns.Count() != 0 {
-		t.Errorf("After cleanup loop, count = %d, want 0", ns.Count())
-	}
+		// Counted before Close, which drops every nonce whether or not the
+		// loop ran.
+		if ns.Count() != 0 {
+			t.Errorf("After cleanup loop, count = %d, want 0", ns.Count())
+		}
+	})
 }
 
 func TestNonceStore_Close(t *testing.T) {
@@ -412,33 +418,35 @@ func TestNonceStore_NonceFormat(t *testing.T) {
 }
 
 func TestNonceStore_Expiration(t *testing.T) {
-	ttl := 100 * time.Millisecond
-	ns := newNonceStore(ttl)
-	defer ns.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ttl := 100 * time.Millisecond
+		ns := newNonceStore(ttl)
+		defer ns.Close()
 
-	nonce, err := ns.Generate()
-	if err != nil {
-		t.Fatalf("Generate() error = %v", err)
-	}
+		nonce, err := ns.Generate()
+		if err != nil {
+			t.Fatalf("Generate() error = %v", err)
+		}
 
-	// Should be valid immediately
-	err = ns.Validate(nonce)
-	if err != nil {
-		t.Errorf("Validate() immediate error = %v, want nil", err)
-	}
+		// Should be valid immediately
+		err = ns.Validate(nonce)
+		if err != nil {
+			t.Errorf("Validate() immediate error = %v, want nil", err)
+		}
 
-	// Generate another nonce and let it expire
-	nonce2, err := ns.Generate()
-	if err != nil {
-		t.Fatalf("Generate() error = %v", err)
-	}
+		// Generate another nonce and let it expire
+		nonce2, err := ns.Generate()
+		if err != nil {
+			t.Fatalf("Generate() error = %v", err)
+		}
 
-	// Wait for expiration
-	time.Sleep(ttl + 50*time.Millisecond)
+		// Just past expiry, and before the cleanup loop's next tick, so
+		// Validate itself has to notice.
+		synctest.Sleep(ttl + time.Millisecond)
 
-	// Should be expired or cleaned up (both are valid)
-	err = ns.Validate(nonce2)
-	if err != ErrOIDCNonceExpired && err != ErrOIDCNonceNotFound {
-		t.Errorf("Validate() after expiration error = %v, want %v or %v", err, ErrOIDCNonceExpired, ErrOIDCNonceNotFound)
-	}
+		err = ns.Validate(nonce2)
+		if err != ErrOIDCNonceExpired {
+			t.Errorf("Validate() after expiration error = %v, want %v", err, ErrOIDCNonceExpired)
+		}
+	})
 }

@@ -85,10 +85,9 @@ func TestDo_Success(t *testing.T) {
 }
 
 func TestDo_ContextCanceled(t *testing.T) {
-	// Server that delays response
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(2 * time.Second)
-		w.WriteHeader(http.StatusOK)
+	// Server that never answers: it holds the request until the client gives up
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
 	}))
 	defer server.Close()
 
@@ -114,10 +113,9 @@ func TestDo_ContextCanceled(t *testing.T) {
 }
 
 func TestDo_Timeout(t *testing.T) {
-	// Server that delays response
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(5 * time.Second)
-		w.WriteHeader(http.StatusOK)
+	// Server that never answers: it holds the request until the client gives up
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
 	}))
 	defer server.Close()
 

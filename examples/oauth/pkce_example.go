@@ -15,8 +15,11 @@
 package main
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"log"
+	"net/http"
+	"net/http/httptest"
 
 	"github.com/jeremyhahn/go-auth/pkg/oauth"
 )
@@ -87,33 +90,18 @@ func microsoftExample() {
 	fmt.Println("  5. Exchange code for tokens using ExchangeAuthorizationCodePKCE()")
 	fmt.Println()
 
-	// After user authenticates and you receive the callback:
-	// The callback URL will be: http://localhost:8080/callback?code=...&state=...
-	//
-	// Example callback handler:
-	//
-	// func callbackHandler(w http.ResponseWriter, r *http.Request) {
-	//     code := r.URL.Query().Get("code")
-	//     receivedState := r.URL.Query().Get("state")
-	//
-	//     // Validate state to prevent CSRF
-	//     if receivedState != state {
-	//         http.Error(w, "Invalid state", http.StatusBadRequest)
-	//         return
-	//     }
-	//
-	//     ctx := context.Background()
-	//     token, err := auth.ExchangeAuthorizationCodePKCE(ctx, code, verifier)
-	//     if err != nil {
-	//         http.Error(w, "Failed to exchange code", http.StatusInternalServerError)
-	//         return
-	//     }
-	//
-	//     defer token.Destroy()
-	//
-	//     // token.AccessToken(), IDToken() and RefreshToken() lend enclaves;
-	//     // read one only inside WithBytes, at the point you use it
-	// }
+	// After the user authenticates, the provider redirects the browser to
+	// http://localhost:8080/callback?code=...&state=... and this handler
+	// answers it. An application serves mux on the redirect URL's address.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", callbackHandler(auth, state, verifier))
+
+	// Without a real login the only callback to show is a forged one: its state
+	// does not match, so it is refused before the code or verifier is used.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/callback?code=stolen&state=forged", nil))
+	fmt.Printf("Callback with a forged state: HTTP %d\n", rec.Code)
+	fmt.Println()
 
 	fmt.Println("Example code exchange (after receiving callback):")
 	fmt.Println()
@@ -126,6 +114,32 @@ func microsoftExample() {
 	fmt.Println("  defer token.Destroy()")
 	fmt.Println("  // token.AccessToken(), token.IDToken(), token.RefreshToken() lend")
 	fmt.Println("  // enclaves: read them only inside WithBytes")
+}
+
+// callbackHandler answers the provider's redirect for the one login that state
+// and verifier belong to.
+func callbackHandler(auth *oauth.Authenticator, state string, verifier *oauth.Verifier) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		code := r.URL.Query().Get("code")
+		receivedState := r.URL.Query().Get("state")
+
+		// Validate state to prevent CSRF
+		if subtle.ConstantTimeCompare([]byte(receivedState), []byte(state)) != 1 {
+			http.Error(w, "Invalid state", http.StatusBadRequest)
+			return
+		}
+
+		token, err := auth.ExchangeAuthorizationCodePKCE(r.Context(), code, verifier)
+		if err != nil {
+			http.Error(w, "Failed to exchange code", http.StatusInternalServerError)
+			return
+		}
+		defer token.Destroy()
+
+		// token.AccessToken(), IDToken() and RefreshToken() lend enclaves;
+		// read one only inside WithBytes, at the point you use it
+		fmt.Fprintln(w, "Login complete")
+	}
 }
 
 func googleExample() {

@@ -359,7 +359,7 @@ func pkceChallenge(verifier enclave.ByteAccess) (string, error) {
 // The verifier is not named in the error — it is the secret being checked.
 func validatePKCEVerifier(v []byte) error {
 	if len(v) < pkceMinVerifierLen || len(v) > pkceMaxVerifierLen {
-		return fmt.Errorf("code verifier must be %d to %d characters, got %d",
+		return fmt.Errorf("oauth: code verifier must be %d to %d characters, got %d",
 			pkceMinVerifierLen, pkceMaxVerifierLen, len(v))
 	}
 
@@ -368,7 +368,7 @@ func validatePKCEVerifier(v []byte) error {
 		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
 		case c == '-', c == '.', c == '_', c == '~':
 		default:
-			return errors.New("code verifier holds a character outside the RFC 7636 unreserved set")
+			return errors.New("oauth: code verifier holds a character outside the RFC 7636 unreserved set")
 		}
 	}
 

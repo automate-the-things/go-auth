@@ -778,8 +778,8 @@ func TestAuthenticateContextTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
 	defer cancel()
 
-	// Wait to ensure timeout
-	time.Sleep(1 * time.Millisecond)
+	// Wait for the timeout
+	<-ctx.Done()
 
 	err = auth.Authenticate(ctx, sealed(t, correctPassword))
 	if err == nil {

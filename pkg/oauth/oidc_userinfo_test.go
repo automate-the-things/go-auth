@@ -341,10 +341,9 @@ func TestUserInfoClient_GetUserInfo(t *testing.T) {
 	})
 
 	t.Run("respects timeout", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(200 * time.Millisecond)
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(validUserInfo)
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			// Never answers: only the client's own timeout ends the request.
+			<-r.Context().Done()
 		}))
 		defer server.Close()
 

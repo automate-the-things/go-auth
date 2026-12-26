@@ -467,7 +467,7 @@ func TestAuthenticateContextHandling(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
 		defer cancel()
-		time.Sleep(2 * time.Millisecond)
+		<-ctx.Done()
 
 		err = auth.Authenticate(ctx, sealed(t, "password"))
 		if !errors.Is(err, context.DeadlineExceeded) {
