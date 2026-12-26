@@ -48,6 +48,7 @@ ENV SECRETS_SYSTEM=youReallyNeedToChangeThis \
     CGO_ENABLED=0
 
 # Start Hydra, set up test clients, and run integration tests
+# GO_BUILD_TAGS: extra build tags, comma separated, set by `make integration-test`.
 CMD ["bash", "-c", "\
     hydra serve all --dev & HYDRA_PID=$!; \
     echo 'Waiting for Hydra to start...'; \
@@ -71,7 +72,7 @@ CMD ["bash", "-c", "\
         exit $SETUP_STATUS; \
     fi; \
     source /tmp/oauth-test-env.sh; \
-    /usr/local/go/bin/go test -v -tags integration ./test/integration/oauth; \
+    /usr/local/go/bin/go test -v -tags \"integration${GO_BUILD_TAGS:+,$GO_BUILD_TAGS}\" ./test/integration/oauth; \
     TEST_STATUS=$?; \
     kill $HYDRA_PID 2>/dev/null || true; \
     exit $TEST_STATUS"]

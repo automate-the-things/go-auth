@@ -14,4 +14,5 @@ RUN --mount=type=secret,id=gomodauth,required=false \
 COPY . .
 
 ENV CGO_ENABLED=0
-CMD ["go", "test", "-v", "-tags", "integration", "./test/integration/ldap"]
+# GO_BUILD_TAGS: extra build tags, comma separated, set by `make integration-test`.
+CMD ["sh", "-c", "exec go test -v -tags \"integration${GO_BUILD_TAGS:+,$GO_BUILD_TAGS}\" ./test/integration/ldap"]

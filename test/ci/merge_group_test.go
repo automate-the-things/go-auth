@@ -1,13 +1,16 @@
 package ci_test
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -156,12 +159,64 @@ func TestWorkflow_GateFailsClosed(t *testing.T) {
 	}
 }
 
-// dryRun returns the commands `make -n` prints for args in dir.
+// savedGoSettings returns what the developer saved with `go env -w`, without the
+// GOFLAGS line.
+var savedGoSettings = sync.OnceValues(func() (string, error) {
+	out, err := exec.Command("go", "env", "GOENV").Output()
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSpace(string(out))
+	if path == "" || path == "off" {
+		return "", nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var kept strings.Builder
+	for line := range strings.Lines(string(data)) {
+		if !strings.HasPrefix(line, "GOFLAGS=") {
+			kept.WriteString(strings.TrimRight(line, "\r\n") + "\n")
+		}
+	}
+	return kept.String(), nil
+})
+
+// goEnvFile writes a settings file for GOENV: the developer's own, with their
+// GOFLAGS replaced by goflags, or left out when that is empty.
+func goEnvFile(t *testing.T, goflags string) string {
+	t.Helper()
+	settings, err := savedGoSettings()
+	if err != nil {
+		t.Fatalf("read the saved go settings: %v", err)
+	}
+	if goflags != "" {
+		settings += "GOFLAGS=" + goflags + "\n"
+	}
+	path := filepath.Join(t.TempDir(), "goenv")
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// dryRun returns the commands `make -n` prints for args in dir, with no GOFLAGS
+// from the environment or from `go env -w`.
 func dryRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	return dryRunGOFLAGS(t, dir, "", goEnvFile(t, ""), args...)
+}
+
+// dryRunGOFLAGS is dryRun with GOFLAGS and go's settings file set by the caller.
+func dryRunGOFLAGS(t *testing.T, dir, goflags, goEnv string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("make", append([]string{"-n", "--no-print-directory"}, args...)...)
 	cmd.Dir = filepath.Join(repoRoot, dir)
-	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "GOFLAGS=", "GO_BUILD_TAGS=")
+	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "GOFLAGS="+goflags, "GO_BUILD_TAGS=", "GOENV="+goEnv)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n %v: %v\n%s", args, err, out)
@@ -303,6 +358,65 @@ func TestGoBuildTags_UnterminatedQuoteInGOFLAGS(t *testing.T) {
 		}
 		// Without GO_BUILD_TAGS the file does nothing and go reports it.
 		dryRun(t, "pkg/ldap", "unit", "GOFLAGS="+goflags)
+	}
+}
+
+// Tags saved with `go env -w GOFLAGS=...` are in go's env file, not in make's
+// GOFLAGS, and an explicit -tags would replace them just the same. make asks go
+// for them only when it needs them: GOFLAGS empty, and GO_BUILD_TAGS set or an
+// integration target run.
+func TestGoBuildTags_WithPersistedGOFLAGS(t *testing.T) {
+	dir := t.TempDir()
+	goEnv := goEnvFile(t, "-mod=readonly '-tags=saved more'")
+	// The real go answers, so its own reading of the file is under test; the
+	// wrapper records each call.
+	calls := filepath.Join(dir, "calls")
+	goWrapper := filepath.Join(dir, "go")
+	script := "#!/bin/sh\necho \"$*\" >> \"$GO_CALLS\"\nexec go \"$@\"\n"
+	if err := os.WriteFile(goWrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const ask = "env GOFLAGS\n"
+	cases := []struct {
+		name, target string
+		env          []string
+		want, calls  string
+	}{
+		{"merged", "unit", []string{"GO_BUILD_TAGS=a b"}, " test -tags=saved,more,a,b ./...", ask},
+		{"empty GOFLAGS", "unit", []string{"GO_BUILD_TAGS=a b", "GOFLAGS="}, " test -tags=saved,more,a,b ./...", ask},
+		{"docker", "integration-test", []string{"GO_BUILD_TAGS=a b"}, "run --rm -e GO_BUILD_TAGS=saved,more,a,b ", ask},
+		{"docker, no GO_BUILD_TAGS", "integration-test", nil, "run --rm -e GO_BUILD_TAGS=saved,more ", ask},
+		{"docker, GOFLAGS wins", "integration-test", []string{"GOFLAGS=-tags=mine"}, "run --rm -e GO_BUILD_TAGS=mine ", ""},
+		{"GOFLAGS wins", "unit", []string{"GO_BUILD_TAGS=a b", "GOFLAGS=-tags=mine"}, " test -tags=mine,a,b ./...", ""},
+		{"GOFLAGS without tags wins", "unit", []string{"GO_BUILD_TAGS=a b", "GOFLAGS=-mod=mod"}, " test -tags=a,b ./...", ""},
+		{"no GO_BUILD_TAGS", "unit", nil, " test ./...", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if err := os.WriteFile(calls, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// env -u: a GOFLAGS that is unset, not just empty, unless c.env has one.
+			args := []string{"-u", "GOFLAGS", "-u", "GO_BUILD_TAGS", "-u", "MAKEFLAGS", "GOENV=" + goEnv, "GO_CALLS=" + calls}
+			args = append(args, c.env...)
+			args = append(args, "make", "-n", "--no-print-directory", c.target, "GO="+goWrapper)
+			cmd := exec.Command("env", args...)
+			cmd.Dir = filepath.Join(repoRoot, "pkg/ldap")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %v\n%s", args, err, out)
+			}
+			if !strings.Contains(string(out), c.want) {
+				t.Errorf("want %q in\n%s", c.want, out)
+			}
+			got, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != c.calls {
+				t.Errorf("make ran go with %q, want %q", got, c.calls)
+			}
+		})
 	}
 }
 

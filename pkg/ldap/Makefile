@@ -25,7 +25,7 @@ docker-build-integration:
 
 .PHONY: integration-test
 integration-test: docker-build-integration
-	$(DOCKER) run --rm $(INTEGRATION_IMAGE)
+	$(DOCKER) run --rm$(INTEGRATION_ENV_FLAG) $(INTEGRATION_IMAGE)
 
 .PHONY: clean
 clean:

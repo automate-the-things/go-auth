@@ -324,7 +324,8 @@ echo "==> TPM device available at /dev/tpmrm0"
 echo "==> Running integration tests..."
 cd /workspace
 export TPM_LOCKOUT_RESET_SCRIPT="/usr/local/bin/tpm-reset-lockout"
-go test -v -tags integration -timeout 60s ./test/integration/tpm2
+# GO_BUILD_TAGS: extra build tags, comma separated, set by `make integration-test`.
+go test -v -tags "integration${GO_BUILD_TAGS:+,$GO_BUILD_TAGS}" -timeout 60s ./test/integration/tpm2
 
 TEST_EXIT_CODE=$?
 

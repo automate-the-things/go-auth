@@ -25,7 +25,7 @@ docker-build-integration:
 
 .PHONY: integration-test
 integration-test: docker-build-integration
-	$(DOCKER) run --rm \
+	$(DOCKER) run --rm$(INTEGRATION_ENV_FLAG) \
 		-e ENABLE_RADIUS_EAP_TLS_INTEGRATION \
 		$(INTEGRATION_IMAGE)
 

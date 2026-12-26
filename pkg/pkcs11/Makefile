@@ -22,7 +22,7 @@ coverage:
 .PHONY: integration-test
 integration-test:
 	DOCKER=$(DOCKER) $(SHELL) $(REPO_ROOT)/scripts/docker-build-integration.sh $(MODULE_ROOT)Dockerfile $(INTEGRATION_IMAGE) $(REPO_ROOT)
-	$(DOCKER) run --rm $(INTEGRATION_IMAGE)
+	$(DOCKER) run --rm$(INTEGRATION_ENV_FLAG) $(INTEGRATION_IMAGE)
 
 .PHONY: clean
 clean:
