@@ -21,7 +21,7 @@ import (
 // A credential is opened with WithBytes only where a dependency forces it, and
 // every such site carries a one-line comment naming its residue:
 //
-//   - R5 (go-auth#3): net/http and crypto/tls keep their own copies of request
+//   - R5: net/http and crypto/tls keep their own copies of request
 //     bodies and headers, and of response bodies, in ordinary heap that this
 //     package cannot wipe. Form bodies are assembled in locked pages and token
 //     responses are decoded straight into enclaves, so R5 is the transport's
