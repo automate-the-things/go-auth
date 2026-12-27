@@ -202,8 +202,8 @@ func TestAuthenticateContextDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
 	defer cancel()
 
-	if err := auth.Authenticate(ctx, "user", sealed(t, "pass")); err == nil {
-		t.Fatalf("expected timeout error")
+	if err := auth.Authenticate(ctx, "user", sealed(t, "pass")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
 }
 
@@ -331,8 +331,8 @@ func TestHandleReplyRestartNilSession(t *testing.T) {
 	}
 
 	err = auth.handleReply(context.Background(), nil, &tacplus.AuthenReply{Status: tacplus.AuthenStatusRestart}, "user", sealed(t, "pass"))
-	if err == nil {
-		t.Fatalf("expected error when restart requested without session")
+	if !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("RESTART: err = %v, want ErrAuthenticationFailed", err)
 	}
 }
 

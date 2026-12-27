@@ -84,6 +84,7 @@
 //   - ErrPCRMismatch: Platform state doesn't match sealed policy
 //   - ErrNilAuthenticator: Nil authenticator used
 //   - ErrEmptyPassword: Nil or destroyed password enclave provided
+//   - ErrSystemProviderUnavailable: No provider given and none installed
 //
 // # Testing
 //

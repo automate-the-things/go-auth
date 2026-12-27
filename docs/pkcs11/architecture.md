@@ -56,4 +56,6 @@ that the binding makes for C; see [Trust boundaries](#trust-boundaries).
   token, not the identity behind a username.
 - It does not challenge a key on the token or check a certificate.
 - It does not sign, encrypt, or manage keys and PINs.
-- It does not pool or reuse sessions.
+- It does not pool or reuse sessions, or run native logins in parallel. A token's
+  login state is shared by the whole process, so overlapping logins could not
+  tell whose PIN was accepted.
