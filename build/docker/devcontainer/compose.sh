@@ -11,8 +11,12 @@
 # kept there into a layer. Compose cannot check a path, so this wrapper does:
 # it refuses a secret file inside the checkout, with both paths resolved
 # physically so that no symlink can hide the nesting (the rule of
-# scripts/docker-build-integration.sh), then reads each file into its variable
-# and runs compose. Either file may be left unset: its secret is then empty.
+# scripts/docker-build-integration.sh). It also refuses a secret file with more
+# than one hard link, because another name for the same file may sit inside
+# the checkout, where COPY would take it, and no path check can see that name.
+# The link count and the content come from one open descriptor on the resolved
+# path. Then it reads each file into its variable and runs compose. Either file
+# may be left unset: its secret is then empty.
 #
 # Exit status: compose's, or 1 when a secret file is refused, 2 on usage.
 set -euo pipefail
@@ -46,9 +50,9 @@ physical() {
 }
 
 # secret <variable naming the file>: print the file's content, after refusing
-# a file inside the checkout.
+# a file inside the checkout or a file with a second name (a hard link).
 secret() {
-	local var=$1 f real
+	local var=$1 f real links
 	f=${!var:-}
 	[ -n "$f" ] || return 0
 	real=$(physical "$f")
@@ -58,7 +62,13 @@ secret() {
 		;;
 	esac
 	[ -f "$real" ] && [ -r "$real" ] || refuse "$var ($f) is not a readable file"
-	cat -- "$real"
+	exec 3<"$real"
+	links=$(stat -L -c %h /dev/fd/3 2>/dev/null || stat -L -f %l /dev/fd/3) ||
+		refuse "$var ($f): cannot read its link count"
+	[ "$links" = 1 ] ||
+		refuse "$var ($f, $real) has $links hard links; another name for it may be inside the build context ($context_dir), where COPY would put it into the image. Keep a copy of its own outside the checkout (cp, not ln)."
+	cat <&3
+	exec 3<&-
 }
 
 [ "$#" -gt 0 ] || {
