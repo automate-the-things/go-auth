@@ -61,13 +61,25 @@ func parseTarget(rawURL string) (target, error) {
 }
 
 func parseSocketTarget(rest string) (target, error) {
-	host, path, _ := strings.Cut(rest, "/")
-	socket, err := url.PathUnescape(host)
+	// The authority, up to the first "/", "?" or "#", may carry the socket
+	// path percent-encoded; net/url refuses that in a host, so it is
+	// unescaped here. The rest is parsed by net/url: the path is unescaped,
+	// a query or fragment is not part of the socket name, and a malformed
+	// escape is an error.
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	socket, err := url.PathUnescape(rest[:end])
 	if err != nil {
 		return target{}, err
 	}
-	if socket == "" && path != "" {
-		socket = "/" + path
+	u, err := url.Parse("ldapi://" + rest[end:])
+	if err != nil {
+		return target{}, err
+	}
+	if socket == "" && u.Path != "/" {
+		socket = u.Path
 	}
 	if socket == "" {
 		socket = defaultLDAPISocket
