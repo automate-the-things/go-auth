@@ -171,7 +171,8 @@ command from the repository root.
 Some tests fail a login on purpose. Afterwards they reset the lockout counter,
 so that later logins are not refused. They run the script named in
 `TPM_LOCKOUT_RESET_SCRIPT` if it is set, as it is in the Docker image, and
-otherwise `tpm2_dictionarylockout -c`.
+otherwise `tpm2_dictionarylockout -c`. A failed reset does not fail the test: it
+only logs a warning, which `go test -v` shows.
 
 ### Test objects
 

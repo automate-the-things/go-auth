@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 
 Use the service API to offer one or more authentication backends through a
-single `Login` call. The [documentation index](../README.md) covers installation.
+single `Login` call. The [project README](../../README.md#install) covers installation.
 [multi_backend_example.go](../../examples/api/multi_backend_example.go) has
 longer examples. Credentials need locked memory; see the
 [operational requirements](../credential-memory/user.md#operational-requirements).
@@ -100,9 +100,9 @@ and escape it first; see the [LDAP guide](../ldap/user.md#handle-usernames-safel
 ## Fall back through several backends
 
 Leave `Backend` empty to try every backend in the order you registered them.
-The first success wins. Each backend that is tried receives the password, so
-register only backends that may see it, and do not mix in one that ignores the
-username.
+The first success wins. Each backend that is tried can receive the password, so
+register only backends that may see it. Do not mix in one that ignores the
+username, or one that ignores the password, as RADIUS with EAP-TLS does.
 
 ## Require two factors
 
@@ -208,9 +208,12 @@ The service does not limit attempts or log them. Do both in your application.
 | Error | Cause and fix |
 |---|---|
 | `api: no authentication backends configured` | The backend list is empty. Register at least one. |
-| `api: duplicate backend name "..."` | Two backends share a name. Names are free-form, so give each its own. |
-| `api: backend at index N has no handler` | That entry's `Handler` is nil. |
+| `api: invalid backend at index N: no handler` | That entry's `Handler` is nil. |
+| `api: invalid backend at index N: nil handler function` | That entry's `Handler` is a nil `api.HandlerFunc`. |
+| `api: invalid backend at index N: ... adapter over a nil authenticator` | The authenticator given to the adapter is nil. Check the error of the backend's constructor before you use its result. |
+| `api: invalid backend at index N: empty name` | That entry has no `Name`. Set one. |
+| `api: invalid backend at index N: duplicate name "..."` | An earlier backend has the same name. Names are free-form, so give each its own. |
 | `api: requested backend not configured` | `Backend` does not match a registered name. |
 | `api: username and password are required` | One is missing, or the password was already used in an earlier `Login`. |
 | `api: otp required` | The YubiKey output belongs in `OTP`, not `Password`. |
-| Build fails on a missing PAM header | `pkg/api` imports `pkg/pam`, which needs the libpam headers when cgo is on. Install them (`libpam0g-dev` on Debian and Ubuntu), or build with `CGO_ENABLED=0` if you do not use PAM. |
+| Build fails on a missing PAM header | `pkg/api` imports `pkg/pam`, which needs the libpam headers when cgo is on. Install them (`libpam0g-dev` on Debian and Ubuntu), or build with `CGO_ENABLED=0` if you need neither the system PAM stack nor the native PKCS #11 provider: both need cgo. |

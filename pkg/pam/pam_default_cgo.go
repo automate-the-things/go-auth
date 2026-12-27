@@ -5,6 +5,7 @@ package pam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -47,8 +48,15 @@ func (defaultSessionOpener) Open(ctx context.Context, service, username string) 
 	return sess, nil
 }
 
+// transaction is the part of *pam.Transaction a login uses.
+type transaction interface {
+	Authenticate(f pam.Flags) error
+	AcctMgmt(f pam.Flags) error
+	End() error
+}
+
 type pamSession struct {
-	txn *pam.Transaction
+	txn transaction
 	mu  sync.Mutex
 	// response is the reply to a password prompt, set only while
 	// Authenticate is running. It is a string because msteinert/pam's
@@ -103,10 +111,32 @@ func (s *pamSession) Authenticate(ctx context.Context, password enclave.ByteAcce
 		defer s.clearResponse()
 
 		if err := s.txn.Authenticate(pam.Silent); err != nil {
-			return err
+			return refusal(err)
 		}
-		return s.txn.AcctMgmt(pam.Silent)
+		return refusal(s.txn.AcctMgmt(pam.Silent))
 	})
+}
+
+// refusals are the PAM answers that do not accept the user or the credential.
+// Every other code means that PAM could not decide the login.
+var refusals = []pam.Error{
+	pam.ErrAuth,
+	pam.ErrUserUnknown,
+	pam.ErrMaxtries,
+	pam.ErrAcctExpired,
+	pam.ErrNewAuthtokReqd,
+	pam.ErrPermDenied,
+}
+
+// refusal adds ErrRejected to a PAM answer listed in refusals and keeps the
+// answer itself matchable. Any other error, and nil, is returned as it is.
+func refusal(err error) error {
+	for _, code := range refusals {
+		if errors.Is(err, code) {
+			return fmt.Errorf("%w: %w", ErrRejected, err)
+		}
+	}
+	return err
 }
 
 func (s *pamSession) Close() error {

@@ -1,6 +1,7 @@
 # pkg/tpm2
 
-TPM 2.0 authentication: the password unseals an object at a persistent handle.
+TPM 2.0 authentication: a login succeeds when the TPM unseals the configured
+object. The application supplies the provider that talks to the TPM.
 The [TPM 2.0 guide](../../docs/tpm2.md) explains how to use it.
 [COVERAGE.md](../../test/integration/COVERAGE.md#tpm-20) lists what the
 integration tests prove.

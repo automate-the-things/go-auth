@@ -87,8 +87,8 @@ func keycloakExample() {
 		fmt.Println("  3. Client ID and secret from Keycloak")
 		fmt.Println()
 		fmt.Println("To set up Keycloak:")
-		fmt.Println("  1. Create a client with 'confidential' access type")
-		fmt.Println("  2. Enable 'Service Accounts Enabled'")
+		fmt.Println("  1. Create a client with 'Client authentication' on (a confidential client)")
+		fmt.Println("  2. Turn on 'Service accounts roles'")
 		fmt.Println("  3. Configure service account roles")
 		fmt.Println("  4. Get credentials from 'Credentials' tab")
 		return
@@ -108,8 +108,9 @@ func keycloakExample() {
 		fmt.Printf("Refresh Token: %d bytes, held in locked memory\n", rt.Size())
 	}
 
-	// Use the access token to call APIs. The plaintext exists only inside
-	// the borrow, at your own HTTP boundary.
+	// Use the access token to call APIs. WithBytes lends the plaintext only
+	// for the call, but the request header keeps its own copy as a string in
+	// ordinary memory: build the request just before you send it.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.example.com/resource", nil)
 	if err != nil {
 		log.Fatalf("Failed to build request: %v", err)
