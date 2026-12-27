@@ -37,7 +37,8 @@ No build installs a system provider. A nil `provider` works only after
 ## Configuration
 
 `NewAuthenticator` checks these in order, before it looks at the provider. The
-errors are untyped.
+errors are untyped. It copies `PCRSelection`, so a later change to the caller's
+slice has no effect.
 
 | Field | Rule | Error |
 |---|---|---|
@@ -93,6 +94,7 @@ See [Credentials](../credential-memory/engineering.md#ownership-rules) for the o
 
 | Error | Source |
 |---|---|
+| `ErrSystemProviderUnavailable` | `NewAuthenticator`: `provider` is nil and none is installed |
 | `ErrNilAuthenticator` | `Authenticate` on a nil receiver |
 | `context.Canceled`, `context.DeadlineExceeded` | The context was done before `Open`, or the provider returned it |
 | `ErrEmptyPassword` | The password is nil or destroyed; a destroyed one also matches `enclave.ErrEnclaveDestroyed` |
@@ -102,8 +104,7 @@ See [Credentials](../credential-memory/engineering.md#ownership-rules) for the o
 | `ErrInvalidHandle` | Provider: no usable object at the handle |
 
 Provider errors pass through unchanged. Several failures in one call are
-joined, so use `errors.Is`. A nil `provider` with none installed gives an
-untyped `tpm2: system provider unavailable; configure a TPM provider`.
+joined, so use `errors.Is`.
 
 ## Observability
 
@@ -119,9 +120,8 @@ unsealed data.
 ## Tests
 
 - `make tpm2-test` runs the unit tests against a mock provider. They cover
-  validation, error propagation, concurrency and the destruction of unsealed
-  data. They do not assert that the session is closed, or that a failed `Close`
-  fails the login.
+  validation, error propagation, concurrency, the destruction of unsealed data,
+  and that each session is closed once and a failed `Close` fails the login.
 - `make tpm2-integration-test` runs `test/integration/tpm2` (build tag
   `integration`) against a software TPM in Docker. It covers right and wrong
   passwords, a PCR policy, objects sealed with SHA-256 and SHA-384, a bad

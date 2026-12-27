@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
@@ -56,8 +57,9 @@ var (
 	ErrEmptyPassword = errors.New("tpm2: password must not be empty")
 	// ErrInvalidHandle indicates an invalid sealed object handle.
 	ErrInvalidHandle = errors.New("tpm2: invalid sealed object handle")
-	// errSystemProviderUnavailable indicates no system provider is configured.
-	errSystemProviderUnavailable = errors.New("tpm2: system provider unavailable; configure a TPM provider")
+	// ErrSystemProviderUnavailable indicates NewAuthenticator was given no
+	// provider and none is installed with SetSystemTPMProvider.
+	ErrSystemProviderUnavailable = errors.New("tpm2: system provider unavailable; configure a TPM provider")
 )
 
 // Config supplies the parameters required to locate and unseal data from a TPM 2.0 device.
@@ -137,10 +139,12 @@ func NewAuthenticator(cfg Config, provider TPMProvider) (*Authenticator, error) 
 	}
 	if provider == nil {
 		if systemTPMProvider == nil {
-			return nil, errSystemProviderUnavailable
+			return nil, ErrSystemProviderUnavailable
 		}
 		provider = systemTPMProvider
 	}
+	// The caller keeps its slice; a later change to it must not reach a login.
+	cfg.PCRSelection = slices.Clone(cfg.PCRSelection)
 	return &Authenticator{cfg: cfg, provider: provider}, nil
 }
 
