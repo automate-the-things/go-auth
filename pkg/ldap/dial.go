@@ -16,6 +16,9 @@ import (
 // defaultLDAPISocket is where OpenLDAP listens when an ldapi URL names no path.
 const defaultLDAPISocket = "/var/run/slapd/ldapi"
 
+// errMissingHost refuses a network URL that names no host.
+var errMissingHost = errors.New("url names no host")
+
 // target is what an LDAP URL says to connect to.
 type target struct {
 	network string
@@ -36,6 +39,9 @@ func parseTarget(rawURL string) (target, error) {
 		return target{}, err
 	}
 	t := target{network: "tcp", host: u.Hostname()}
+	if t.host == "" {
+		return target{}, errMissingHost
+	}
 	port := ldap.DefaultLdapPort
 	switch u.Scheme {
 	case "ldap":
@@ -102,10 +108,10 @@ func (a *Authenticator) dial(ctx context.Context) (ldapConn, error) {
 }
 
 func (a *Authenticator) connect(ctx context.Context) (*boundConn, error) {
-	t, err := parseTarget(a.url)
-	if err != nil {
-		return nil, err
+	if a.targetErr != nil {
+		return nil, a.targetErr
 	}
+	t := a.target
 	var dialer net.Dialer
 	raw, err := dialer.DialContext(ctx, t.network, t.address)
 	if err != nil {
@@ -125,19 +131,16 @@ func (a *Authenticator) connect(ctx context.Context) (*boundConn, error) {
 	return bindToContext(ctx, conn, raw), nil
 }
 
-// clientTLSConfig returns the configuration for connections to rawURL: a copy
-// of cfg, or the default when cfg is nil, that verifies the URL's host unless
-// cfg names another server. A URL that does not parse is left for the dial to
-// report.
-func clientTLSConfig(cfg *tls.Config, rawURL string) *tls.Config {
+// clientTLSConfig returns the configuration for connections to host: a copy
+// of cfg, or the default when cfg is nil, that verifies host unless cfg names
+// another server.
+func clientTLSConfig(cfg *tls.Config, host string) *tls.Config {
 	if cfg == nil {
 		cfg = defaultTLSConfig()
 	}
 	cfg = isolatedTLSConfig(cfg)
 	if cfg.ServerName == "" {
-		if t, err := parseTarget(rawURL); err == nil {
-			cfg.ServerName = t.host
-		}
+		cfg.ServerName = host
 	}
 	return cfg
 }

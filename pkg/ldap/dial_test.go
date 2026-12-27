@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +47,66 @@ func TestMalformedURLIsADialError(t *testing.T) {
 	err = auth.Authenticate(context.Background(), "alice", pw(t, "password"))
 	if !ldap.IsErrorWithCode(err, ldap.ErrorNetwork) {
 		t.Fatalf("Authenticate = %v, want a network error", err)
+	}
+}
+
+// TestURLWithoutHostIsADialError: a TCP or UDP URL that names no host is
+// refused before anything is dialled, as a dial error from Authenticate.
+func TestURLWithoutHostIsADialError(t *testing.T) {
+	for _, rawURL := range []string{"ldaps:/directory", "ldap:/directory", "ldaps://", "ldaps://:636", "LDAPS://:636", "cldap://:389"} {
+		if got, err := parseTarget(rawURL); !errors.Is(err, errMissingHost) {
+			t.Errorf("parseTarget(%q) = %+v, %v, want errMissingHost", rawURL, got, err)
+		}
+		for _, opts := range [][]Option{nil, {WithStartTLS()}} {
+			auth, err := NewAuthenticator(rawURL, append(opts, WithUserDNTemplate("cn=%s"))...)
+			if err != nil {
+				t.Fatalf("NewAuthenticator(%q): %v", rawURL, err)
+			}
+			err = auth.Authenticate(context.Background(), "alice", pw(t, "password"))
+			if !errors.Is(err, errMissingHost) || !ldap.IsErrorWithCode(err, ldap.ErrorNetwork) ||
+				!strings.HasPrefix(err.Error(), "ldap: dial failed: ") {
+				t.Errorf("Authenticate(%q) = %v, want a dial error for the missing host", rawURL, err)
+			}
+		}
+	}
+}
+
+// TestTLSIsChosenFromTheParsedURL: the scheme decides TLS in any case, and
+// the constructor and the dialer agree.
+func TestTLSIsChosenFromTheParsedURL(t *testing.T) {
+	for _, tc := range []struct {
+		url      string
+		startTLS bool
+		wantTLS  bool
+	}{
+		{"ldaps://dc.example.com", false, true},
+		{"LDAPS://dc.example.com", false, true},
+		{"LdApS://dc.example.com:636", true, true},
+		{"ldap://dc.example.com", false, false},
+		{"LDAP://dc.example.com", true, false},
+		{"ldapi:///var/run/slapd/ldapi", false, false},
+	} {
+		opts := []Option{WithUserDNTemplate("cn=%s")}
+		if tc.startTLS {
+			opts = append(opts, WithStartTLS())
+		}
+		auth, err := NewAuthenticator(tc.url, opts...)
+		if err != nil {
+			t.Fatalf("NewAuthenticator(%q): %v", tc.url, err)
+		}
+		target, err := parseTarget(tc.url)
+		if err != nil {
+			t.Fatalf("parseTarget(%q): %v", tc.url, err)
+		}
+		if target.tls != tc.wantTLS || auth.implicitTLS != tc.wantTLS {
+			t.Errorf("%q: dialer TLS %v, constructor TLS %v, want %v", tc.url, target.tls, auth.implicitTLS, tc.wantTLS)
+		}
+		if tc.wantTLS && auth.startTLS {
+			t.Errorf("%q: StartTLS kept on a TLS connection", tc.url)
+		}
+		if (tc.wantTLS || tc.startTLS) && (auth.tlsConfig == nil || auth.tlsConfig.ServerName != target.host) {
+			t.Errorf("%q: TLS configuration %+v, want one for %q", tc.url, auth.tlsConfig, target.host)
+		}
 	}
 }
 

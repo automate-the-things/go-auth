@@ -34,6 +34,9 @@ type Authenticator struct {
 	tlsConfig   *tls.Config
 	timeout     time.Duration
 	implicitTLS bool
+	// target is the parsed URL; targetErr, when set, is reported by the dial.
+	target    target
+	targetErr error
 	// inflight counts the calls that passed enter. Close sets closed first and
 	// then waits for them, so the credential is destroyed only once no call
 	// can still need it, and a call that arrives meanwhile is refused at once
@@ -165,12 +168,15 @@ func NewAuthenticator(url string, opts ...Option) (*Authenticator, error) {
 		return nil, credential.DestroyAll(err, auth.servicePassword)
 	}
 
-	if strings.HasPrefix(strings.ToLower(url), "ldaps://") {
+	// The URL is parsed once, here; the dial uses the result and reports a
+	// URL that does not parse.
+	auth.target, auth.targetErr = parseTarget(url)
+	if auth.target.tls {
 		auth.implicitTLS = true
 		auth.startTLS = false
 	}
-	if auth.implicitTLS || auth.startTLS {
-		auth.tlsConfig = clientTLSConfig(auth.tlsConfig, url)
+	if auth.targetErr == nil && (auth.implicitTLS || auth.startTLS) {
+		auth.tlsConfig = clientTLSConfig(auth.tlsConfig, auth.target.host)
 	}
 
 	return auth, nil
