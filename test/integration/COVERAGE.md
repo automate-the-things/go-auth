@@ -1,6 +1,6 @@
 # Integration test coverage
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This document maps each capability to the integration test that proves it.
@@ -16,7 +16,22 @@ backend and capability, not by transport.
 - **Unit test** names a related test in the package. It is not integration
   coverage. An empty cell means that none is listed here, not that none exists.
 
-[CLAUDE.md](CLAUDE.md) describes what each suite needs and how to run it.
+## Run the suites
+
+Run one suite with `make <backend>-integration-test`, or all with
+`make integration-test`. Each target except `otp` and `yubikey` builds an image
+from `pkg/<backend>/Dockerfile` and runs the tests inside it, so it needs only
+Docker. The `otp` and `yubikey` targets run `go test` on the host.
+
+| Suite | Directory | What the container provides |
+|---|---|---|
+| LDAP | `ldap` | Nothing; the test starts its own server |
+| OAuth | `oauth` | ORY Hydra v2.2.0, set up by `pkg/oauth/testdata/setup-hydra.sh`; see [its README](../../pkg/oauth/testdata/README.md) |
+| PAM | `pam` | Linux-PAM with `pam_unix`, the service `go-auth-test`, the users `pamuser` and `expireduser` |
+| PKCS#11 | `auth` | SoftHSM with the token `go-auth-token`; built with the tags `integration pkcs11` |
+| RADIUS | `radius` | FreeRADIUS with RadSec and EAP-TLS; certificates are made when the image is built |
+| TACACS+ | `tacacs` | Nothing; the test starts its own server |
+| TPM 2.0 | `tpm2` | swtpm, with the persistent objects that the tests open; see [the TPM README](../../pkg/tpm2/README.md) |
 
 ## Summary
 
