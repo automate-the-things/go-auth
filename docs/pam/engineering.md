@@ -88,6 +88,15 @@ expired account, a locked account, a password that must be changed, concurrent
 logins, cancellation before the call, password borrowing and a destroyed
 password. It is the only suite that runs a libpam transaction.
 
+The tests only log in; they create, change and remove no account. The
+accounts they use (`pamuser`, `otheruser`, `expireduser`, `lockeduser` and
+`changeuser`) and the `go-auth-test` service are made when the image is built
+from `pkg/pam/Dockerfile`. Outside that image a test stops before any login
+with a message that names it. The suite needs no root: a user that can read
+`/etc/shadow`, such as a member of the `shadow` group, is enough.
+`test/ci` fails if a Go file under `test/integration` runs an
+account-management command.
+
 To test code that uses this package, pass a fake `SessionOpener`. It works with
 and without cgo:
 
