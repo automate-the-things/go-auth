@@ -678,8 +678,8 @@ func TestIntrospectToken_Replies(t *testing.T) {
 		"null audience":     {reply: `{"active":true,"aud":null}`},
 		"no audience":       {reply: `{"active":true}`},
 		"number audience":   {reply: `{"active":true,"aud":42}`, wantErr: ErrIntrospectionFailed},
-		"error, no verdict": {reply: `{"error":"invalid_client","error_description":"unknown client"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: invalid_client"},
-		"error and active":  {reply: `{"active":true,"error":"server_error"}`, wantErr: ErrIntrospectionFailed, wantText: "server_error"},
+		"error, no verdict": {reply: `{"error":"invalid_client","error_description":"unknown client"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: status 200: invalid_client"},
+		"error and active":  {reply: `{"active":true,"error":"server_error"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: status 200: server_error"},
 		"error, inactive":   {reply: `{"active":false,"error":"invalid_token"}`, wantErr: ErrInvalidToken},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -770,6 +770,10 @@ func TestIntrospection_Audience(t *testing.T) {
 		"empty string":             {reply: `{"active":true,"sub":"u","aud":""}`, refused: true},
 		"array of an empty string": {reply: `{"active":true,"sub":"u","aud":[""]}`, refused: true},
 		"null":                     {reply: `{"active":true,"sub":"u","aud":null}`, refused: true},
+		// encoding/json decodes a repeated member into the same field.
+		"the audience, then null":        {reply: `{"active":true,"sub":"u","aud":"api","aud":null}`, refused: true},
+		"the audience, then empty array": {reply: `{"active":true,"sub":"u","aud":["api"],"aud":[]}`, refused: true},
+		"null, then the audience":        {reply: `{"active":true,"sub":"u","aud":null,"aud":"api"}`},
 	}
 	for _, method := range []ValidationMethod{ValidationIntrospection, ValidationHybrid} {
 		for name, tt := range cases {
