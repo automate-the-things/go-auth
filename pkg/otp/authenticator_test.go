@@ -178,11 +178,11 @@ func TestNewAuthenticatorTakesOwnership(t *testing.T) {
 	})
 }
 
-// TestClosedAuthenticatorFailsClosed proves nothing in the authenticator can
+// TestDestroyedSeedFailsClosed proves nothing in the authenticator can
 // derive a code once its seed is gone. A cached plaintext copy anywhere in the
 // type — a decoded []byte, a string field, a memoised HMAC state — would let
 // these calls keep succeeding.
-func TestClosedAuthenticatorFailsClosed(t *testing.T) {
+func TestDestroyedSeedFailsClosed(t *testing.T) {
 	auth, err := NewAuthenticator(Config{
 		Type: TypeHOTP, Seed: testSeed(t), Algorithm: testAlgorithm(), Counter: 1,
 		Issuer: "TestApp", AccountName: "user@example.com",
@@ -207,36 +207,37 @@ func TestClosedAuthenticatorFailsClosed(t *testing.T) {
 		}
 	}
 
-	if err := auth.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
+	// Destroy the seed directly: after Close every call stops at ErrClosed and
+	// would hide a cached copy. TestClose_* cover Close.
+	if err := auth.seed.Destroy(); err != nil {
+		t.Fatalf("Destroy: %v", err)
 	}
 
 	if _, err := auth.Generate(1); !errors.Is(err, enclave.ErrEnclaveDestroyed) {
-		t.Errorf("Generate after Close = %v, want ErrEnclaveDestroyed", err)
+		t.Errorf("Generate without a seed = %v, want ErrEnclaveDestroyed", err)
 	}
 	err = auth.Authenticate(context.Background(), codeOf(t, code))
 	if !errors.Is(err, ErrInvalidCode) || !errors.Is(err, enclave.ErrEnclaveDestroyed) {
-		t.Errorf("Authenticate after Close = %v, want ErrInvalidCode and ErrEnclaveDestroyed", err)
+		t.Errorf("Authenticate without a seed = %v, want ErrInvalidCode and ErrEnclaveDestroyed", err)
 	}
 	if _, err := auth.ValidateCounter(context.Background(), codeOf(t, code), 1); !errors.Is(err, ErrInvalidCode) {
-		t.Errorf("ValidateCounter after Close = %v, want ErrInvalidCode", err)
+		t.Errorf("ValidateCounter without a seed = %v, want ErrInvalidCode", err)
 	}
 	if uri, err := auth.ProvisioningURI(); !errors.Is(err, enclave.ErrEnclaveDestroyed) || uri != "" {
-		t.Errorf("ProvisioningURI after Close = %q, %v; want empty and ErrEnclaveDestroyed", uri, err)
+		t.Errorf("ProvisioningURI without a seed = %q, %v; want empty and ErrEnclaveDestroyed", uri, err)
 	}
 }
 
-// TestCloseDuringAuthentication runs Close against in-flight validations. The
-// enclave's read lock makes Close wait out every borrow, so each validation
-// either completes against the live seed or fails cleanly against a destroyed
-// one — never reads unmapped pages. Run under -race by the root test-race
-// target.
-func TestCloseDuringAuthentication(t *testing.T) {
-	auth, err := NewAuthenticator(Config{Type: TypeTOTP, Seed: testSeed(t), Algorithm: testAlgorithm()})
+// TestClose_ConcurrentAuthenticate runs Close against in-flight validations.
+// Close waits for every call that has started, so each one either completes
+// against the live seed with its ordinary result or returns ErrClosed. Run
+// under -race by the root test-race target.
+func TestClose_ConcurrentAuthenticate(t *testing.T) {
+	auth, err := NewAuthenticator(Config{Type: TypeHOTP, Seed: testSeed(t), Algorithm: testAlgorithm()})
 	if err != nil {
 		t.Fatalf("NewAuthenticator: %v", err)
 	}
-	code, err := auth.Generate()
+	good, err := auth.Generate(0)
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -244,15 +245,27 @@ func TestCloseDuringAuthentication(t *testing.T) {
 	const workers = 16
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	errs := make(chan error, workers)
-	for range workers {
+	for i := range workers {
+		submitted, want := codeOf(t, good), error(nil)
+		if i%2 == 1 {
+			submitted, want = codeOf(t, wrongCode(good)), ErrInvalidCode
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
-			err := auth.Authenticate(context.Background(), codeOf(t, code))
-			if err != nil && !errors.Is(err, enclave.ErrEnclaveDestroyed) {
-				errs <- err
+			// Every worker runs until it sees the closed state, so Close always
+			// has calls to race. Compared with ==: an ErrInvalidCode that wraps
+			// the destroyed seed is the failure this test looks for.
+			for {
+				err := auth.Authenticate(context.Background(), submitted)
+				if err == ErrClosed {
+					return
+				}
+				if err != want {
+					t.Errorf("Authenticate racing Close = %v, want %v or ErrClosed", err, want)
+					return
+				}
 			}
 		}()
 	}
@@ -262,9 +275,119 @@ func TestCloseDuringAuthentication(t *testing.T) {
 		t.Errorf("Close: %v", err)
 	}
 	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Errorf("validation racing Close failed for a reason other than the closed seed: %v", err)
+}
+
+// TestClose_AuthenticateReturnsErrClosed: a closed authenticator did not judge
+// the code, so its error must not read as a wrong one, whatever was submitted.
+func TestClose_AuthenticateReturnsErrClosed(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for _, typ := range []Type{TypeTOTP, TypeHOTP} {
+		t.Run(string(typ), func(t *testing.T) {
+			auth, err := NewAuthenticator(Config{Type: typ, Seed: testSeed(t), Algorithm: testAlgorithm()})
+			if err != nil {
+				t.Fatalf("NewAuthenticator: %v", err)
+			}
+			code, err := auth.Generate(0)
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			if err := auth.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			for name, err := range map[string]error{
+				"good code":        auth.Authenticate(context.Background(), codeOf(t, code)),
+				"wrong code":       auth.Authenticate(context.Background(), codeOf(t, wrongCode(code))),
+				"missing code":     auth.Authenticate(context.Background(), nil),
+				"canceled context": auth.Authenticate(canceled, codeOf(t, code)),
+			} {
+				requireOnlyErrClosed(t, name, err)
+			}
+		})
+	}
+}
+
+// TestClose_SeedMethodsReturnErrClosed covers every other method that reads the
+// seed, including the calls that would be refused for another reason while the
+// authenticator is open.
+func TestClose_SeedMethodsReturnErrClosed(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		typ    Type
+		issuer string
+	}{
+		{"totp", TypeTOTP, "MyApp"},
+		{"hotp", TypeHOTP, "MyApp"},
+		{"issuer with a colon", TypeHOTP, "My:App"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			auth, err := NewAuthenticator(Config{
+				Type: tt.typ, Seed: testSeed(t), Algorithm: testAlgorithm(),
+				Issuer: tt.issuer, AccountName: "user@example.com",
+			})
+			if err != nil {
+				t.Fatalf("NewAuthenticator: %v", err)
+			}
+			if err := auth.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			code, err := auth.Generate(0)
+			requireOnlyErrClosed(t, "Generate", err)
+			if code != "" {
+				t.Errorf("Generate returned %q after Close", code)
+			}
+			_, err = auth.Generate()
+			requireOnlyErrClosed(t, "Generate without a counter", err)
+
+			next, err := auth.ValidateCounter(context.Background(), codeOf(t, "123456"), 7)
+			requireOnlyErrClosed(t, "ValidateCounter", err)
+			if next != 0 {
+				t.Errorf("ValidateCounter returned counter %d after Close, want 0", next)
+			}
+
+			uri, err := auth.ProvisioningURI()
+			requireOnlyErrClosed(t, "ProvisioningURI", err)
+			if uri != "" {
+				t.Errorf("ProvisioningURI returned %q after Close", uri)
+			}
+		})
+	}
+}
+
+// TestClose_Idempotent: a second Close returns nil, so it can be deferred
+// alongside an explicit call, and it leaves the authenticator closed.
+func TestClose_Idempotent(t *testing.T) {
+	seed := testSeed(t)
+	auth, err := NewAuthenticator(Config{Type: TypeHOTP, Seed: seed, Algorithm: testAlgorithm()})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	for i := range 3 {
+		if err := auth.Close(); err != nil {
+			t.Fatalf("Close %d: %v", i+1, err)
+		}
+		if seed.IsAlive() {
+			t.Fatalf("seed still alive after Close %d", i+1)
+		}
+		_, err := auth.Generate(0)
+		requireOnlyErrClosed(t, "Generate", err)
+	}
+}
+
+// requireOnlyErrClosed fails unless err is ErrClosed and matches none of the
+// errors a caller could take for a refused code or a destroyed input.
+func requireOnlyErrClosed(t *testing.T, call string, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrClosed) {
+		t.Errorf("%s after Close = %v, want ErrClosed", call, err)
+	}
+	for _, other := range []error{ErrInvalidCode, ErrMissingCode, ErrInvalidConfig, enclave.ErrEnclaveDestroyed} {
+		if errors.Is(err, other) {
+			t.Errorf("%s after Close = %v, which also matches %q", call, err, other)
+		}
 	}
 }
 
@@ -613,14 +736,6 @@ func TestProvisioningURIRefusesColon(t *testing.T) {
 			}
 			if err := auth.Authenticate(context.Background(), codeOf(t, code)); err != nil {
 				t.Errorf("Authenticate: %v", err)
-			}
-
-			if err := auth.Close(); err != nil {
-				t.Fatalf("Close: %v", err)
-			}
-			uri, err := auth.ProvisioningURI()
-			if uri != "" || !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, enclave.ErrEnclaveDestroyed) {
-				t.Errorf("ProvisioningURI after Close = %q, %v; want empty, ErrInvalidConfig and ErrEnclaveDestroyed", uri, err)
 			}
 		})
 	}
