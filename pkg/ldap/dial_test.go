@@ -51,7 +51,7 @@ func TestMalformedURLIsADialError(t *testing.T) {
 }
 
 // TestURLWithoutHostIsADialError: a TCP or UDP URL that names no host is
-// refused before anything is dialled, as a dial error from Authenticate.
+// refused before anything is dialed, as a dial error from Authenticate.
 func TestURLWithoutHostIsADialError(t *testing.T) {
 	for _, rawURL := range []string{"ldaps:/directory", "ldap:/directory", "ldaps://", "ldaps://:636", "LDAPS://:636", "cldap://:389"} {
 		if got, err := parseTarget(rawURL); !errors.Is(err, errMissingHost) {
@@ -74,7 +74,7 @@ func TestURLWithoutHostIsADialError(t *testing.T) {
 // TestTLSIsChosenFromTheParsedURL: the scheme decides TLS in any case, and
 // the constructor and the dialer agree.
 //
-// It guards behaviour the old text check (a lowercased "ldaps://" prefix)
+// It guards behavior the old text check (a lowercased "ldaps://" prefix)
 // already had; it does not tell the two apart. They differ only on a URL
 // that has no host or does not parse (ldaps:/directory, ldaps:host,
 // ldaps:///host, ldaps://, ldaps://host:bad), and such a URL is refused
