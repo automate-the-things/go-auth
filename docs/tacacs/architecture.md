@@ -23,7 +23,10 @@ caller --username, password--> Authenticator --AuthenStart(username)--> server
 3. The server may prompt any number of times, within the protocol's packet
    limit. A username prompt gets the username. A password or data prompt gets
    the password.
-4. PASS succeeds, and every other final outcome is an error.
+4. PASS succeeds, and every other final outcome is an error. FOLLOW, which names
+   another server, counts as a refused login; go-auth never contacts that server.
+   RESTART, which asks for another authentication type, also counts as a
+   refused login, because ASCII is the only type this client sends.
 
 The wire protocol is implemented by `github.com/nwaples/tacplus`. go-auth owns
 credential handling, the FIPS check, the reply policy and the errors.

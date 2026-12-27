@@ -2,19 +2,22 @@
 //
 // This example shows how to:
 // - Configure the TPM 2.0 authenticator
-// - Unseal data with password validation
-// - Verify platform integrity with PCR validation
-// - Handle errors properly
+// - Pass it a TPM provider
+// - Tell a wrong password from a changed platform and from other failures
 //
 // Usage:
 //
-//	go run basic_example.go
+//	go run ./examples/tpm2
 //
-// Note: This example requires a TPM 2.0 device (physical or software emulator).
+// go-auth does not include a TPM provider: the application supplies one. This
+// example uses a stand-in, demoProvider, so it needs no TPM and proves nothing
+// about the machine it runs on. docs/tpm2/user.md explains how to seal an
+// object in a real TPM, and docs/tpm2/engineering.md what a provider must do.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -25,51 +28,12 @@ import (
 )
 
 func main() {
-	fmt.Println("==> TPM 2.0 Authentication Example")
+	fmt.Println("==> TPM 2.0 Authentication Example (simulated TPM)")
 	fmt.Println()
 
-	// Configure TPM 2.0 authenticator
-	// This example demonstrates unsealing data that was previously sealed
-	// with specific PCR values and a password.
-	cfg := tpm2.Config{
-		// Path to the TPM device
-		// Common paths:
-		//   - /dev/tpm0 (direct TPM access, requires root)
-		//   - /dev/tpmrm0 (TPM resource manager, recommended)
-		DevicePath: "/dev/tpmrm0",
-
-		// Handle where the sealed data is stored
-		// This is typically a persistent handle created during seal operation
-		// Persistent handles use range 0x81000000 - 0x81FFFFFF
-		SealedHandle: 0x81000001,
-
-		// PCR registers that must match for unsealing to succeed
-		// PCR values provide platform integrity verification:
-		//   0-7:   BIOS/Firmware measurements
-		//   8-15:  Operating system and boot loader
-		//   16-23: Application and runtime measurements
-		// This example uses PCR 7 (secure boot state) and PCR 14 (boot authority)
-		PCRSelection: []int{7, 14},
-
-		// Hash algorithm for PCR bank
-		// "SHA256" is recommended for TPM 2.0
-		HashAlgorithm: "SHA256",
-	}
-
-	// Create authenticator
-	// Pass nil to use the system TPM provider
-	auth, err := tpm2.NewAuthenticator(cfg, nil)
-	if err != nil {
-		log.Fatalf("Failed to create TPM authenticator: %v", err)
-	}
-
-	// Create context with timeout
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	// Password used when the data was sealed. It travels in go-enclave
-	// locked memory; in production build it with enclave.NewMemory
-	// over a []byte the reader fills, which wipes that slice.
+	// The password travels in go-enclave locked memory. In production build it
+	// with enclave.NewMemory over a []byte the reader fills, which wipes that
+	// slice; a string literal is only for the example.
 	password, err := enclave.NewMemory([]byte("my-secret-password"))
 	if err != nil {
 		log.Fatalf("Failed to seal the password: %v", err)
@@ -77,62 +41,70 @@ func main() {
 	// Authenticate borrows it; the caller destroys it.
 	defer password.Destroy()
 
-	fmt.Println("Attempting to unseal data from TPM...")
-	fmt.Printf("Device: %s\n", cfg.DevicePath)
-	fmt.Printf("Handle: 0x%X\n", cfg.SealedHandle)
-	fmt.Printf("PCR Selection: %v\n", cfg.PCRSelection)
-	fmt.Printf("Hash Algorithm: %s\n", cfg.HashAlgorithm)
-	fmt.Println()
-
-	// Perform authentication
-	// This attempts to unseal data from the TPM
-	// The TPM will automatically verify:
-	//   1. The password is correct
-	//   2. The current PCR values match the sealed policy
-	//
-	// If PCR values have changed (e.g., different boot state), unsealing fails
-	err = auth.Authenticate(ctx, password)
+	// The stand-in TPM keeps its own copy of the expected password, in an
+	// enclave of its own.
+	reference, err := enclave.NewMemory([]byte("my-secret-password"))
 	if err != nil {
-		switch err {
-		case tpm2.ErrInvalidPassword:
-			log.Printf("Invalid password")
-		case tpm2.ErrPCRMismatch:
-			log.Printf("PCR policy validation failed - platform state has changed")
-		case tpm2.ErrTPMUnavailable:
-			log.Printf("TPM device not available")
-		default:
-			log.Printf("Authentication failed: %v", err)
-		}
-		fmt.Println()
-		fmt.Println("Note: This example requires:")
-		fmt.Println("  1. A TPM 2.0 device (physical or swtpm emulator)")
-		fmt.Println("  2. TPM device accessible at /dev/tpmrm0 or /dev/tpm0")
-		fmt.Println("  3. Pre-sealed data at the specified handle")
-		fmt.Println("  4. Correct password and matching PCR values")
-		fmt.Println()
-		fmt.Println("To set up TPM for testing:")
-		fmt.Println("  1. Install tpm2-tools: apt-get install tpm2-tools")
-		fmt.Println("  2. List available TPMs: ls -l /dev/tpm*")
-		fmt.Println("  3. Create a primary key and seal data using tpm2_create")
-		fmt.Println("  4. Make the handle persistent using tpm2_evictcontrol")
-		fmt.Println()
-		fmt.Println("For software TPM emulator:")
-		fmt.Println("  1. Install swtpm: apt-get install swtpm swtpm-tools")
-		fmt.Println("  2. Start emulator: swtpm socket --tpmstate dir=/tmp/tpm \\")
-		fmt.Println("       --ctrl type=unixio,path=/tmp/tpm/ctrl.sock \\")
-		fmt.Println("       --tpm2 --flags startup-clear")
+		log.Printf("Failed to seal the password: %v", err)
 		return
 	}
+	defer reference.Destroy()
 
-	fmt.Println("✓ Authentication successful!")
-	fmt.Println()
-	fmt.Println("Data successfully unsealed from TPM.")
-	fmt.Println("Platform integrity verified via PCR validation.")
-	fmt.Println()
-	fmt.Println("TPM 2.0 authentication benefits:")
-	fmt.Println("  - Hardware-based credential storage")
-	fmt.Println("  - Platform integrity verification (PCR)")
-	fmt.Println("  - Protection against offline attacks")
-	fmt.Println("  - Sealed data only accessible in trusted state")
-	fmt.Println("  - Suitable for full-disk encryption, secure boot validation")
+	wrong, err := enclave.NewMemory([]byte("not-the-password"))
+	if err != nil {
+		log.Printf("Failed to seal the password: %v", err)
+		return
+	}
+	defer wrong.Destroy()
+
+	healthy := demoProvider{reference: reference}
+	changed := demoProvider{reference: reference, platformChanged: true}
+
+	fmt.Println("Right password:  ", describe(login(healthy, password)))
+	fmt.Println("Wrong password:  ", describe(login(healthy, wrong)))
+	fmt.Println("Changed platform:", describe(login(changed, password)))
+}
+
+// login authenticates once. In an application, create the authenticator once
+// and reuse it.
+func login(provider tpm2.TPMProvider, password enclave.ByteAccess) error {
+	auth, err := tpm2.NewAuthenticator(tpm2.Config{
+		// /dev/tpmrm0 is the kernel resource manager, which allows concurrent
+		// use; /dev/tpm0 allows one user at a time.
+		DevicePath: "/dev/tpmrm0",
+
+		// Persistent handle of the sealed object (0x81000000 - 0x81FFFFFF).
+		SealedHandle: 0x81000001,
+
+		// The PCRs used when sealing. PCR 7 measures the secure boot state.
+		PCRSelection: []int{7},
+
+		HashAlgorithm: "SHA256",
+	}, provider)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return auth.Authenticate(ctx, password)
+}
+
+// describe explains the outcome of a login. It uses errors.Is because an error
+// can be wrapped, or joined with the one from closing the session.
+func describe(err error) string {
+	switch {
+	case err == nil:
+		return "logged in"
+	case errors.Is(err, tpm2.ErrSystemProviderUnavailable):
+		return "no TPM provider: pass one, or install it with tpm2.SetSystemTPMProvider"
+	case errors.Is(err, tpm2.ErrPCRMismatch):
+		return "refused: the platform changed since the object was sealed"
+	case errors.Is(err, tpm2.ErrInvalidPassword):
+		return "refused: wrong password"
+	case errors.Is(err, tpm2.ErrTPMUnavailable):
+		return "not decided: no TPM, or no permission to use it"
+	default:
+		return fmt.Sprintf("not decided: %v", err)
+	}
 }

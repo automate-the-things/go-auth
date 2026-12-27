@@ -13,8 +13,8 @@ seed at this time or counter?
 - One `Authenticator` wraps one seed and one set of parameters. The application
   looks up the user, loads the seed, builds an authenticator and closes it.
 - The derivation is implemented here, on `crypto/hmac`, because the key must be
-  handed to the HMAC as bytes borrowed from an enclave. The seed is never a
-  string inside the authenticator.
+  handed to the HMAC as bytes borrowed from an enclave. Checking a code never
+  turns the seed into a string.
 - A submitted code also arrives in an enclave. It is a credential for as long as
   it is valid.
 

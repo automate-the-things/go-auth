@@ -187,7 +187,7 @@ each request.
 | Message | What to do |
 |---|---|
 | `yubikey: invalid OTP` | Touch the key again; an OTP works once. Check that all 44 characters arrived and use only `cbdefghijklnrtuv`. If every OTP fails, check the client ID, the API key and the service: their failures give the same message. |
-| `yubikey: response signature invalid` | The service answered `OK`, but the answer is not signed with your API key. Check the endpoint, and that no proxy alters responses. A wrong API key normally gives `yubikey: invalid OTP` instead. |
+| `yubikey: response signature invalid` | The service answered `OK`, but the answer is not signed with your API key. With `: no signature` at the end, it had no signature at all. Check the endpoint, and that no proxy alters responses. A wrong API key normally gives `yubikey: invalid OTP` instead. |
 | `yubikey: response nonce mismatch`, `yubikey: response otp mismatch` | The answer belongs to another request. Check for a caching proxy or a wrong endpoint. |
 | `context deadline exceeded` | Check that outbound HTTPS to the service is allowed, then raise the timeout if needed. |
 | `yubikey: YubiCloud validator unavailable under FIPS 140-only mode` | The process refuses HMAC-SHA-1, which the built-in validator needs. Supply your own validator; see [FIPS](../fips/user.md#use-a-yubikey-without-yubicloud). |

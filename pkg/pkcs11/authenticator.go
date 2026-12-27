@@ -3,6 +3,8 @@ package pkcs11
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
@@ -25,8 +27,14 @@ type SessionProvider interface {
 }
 
 var (
-	errSystemProviderUnavailable = errors.New("pkcs11: system provider unavailable; build with PKCS#11 support to use default")
-	// ErrInvalidPIN indicates the supplied PIN or passphrase was rejected by the token.
+	// ErrSystemProviderUnavailable indicates NewAuthenticator was given no
+	// provider and none is installed. The native one needs cgo and the pkcs11
+	// build tag.
+	ErrSystemProviderUnavailable = errors.New("pkcs11: system provider unavailable; build with PKCS#11 support to use default")
+	// ErrInvalidPIN is for custom providers to report a PIN the token rejected.
+	// This package never returns it: the native provider returns the token's
+	// own code, such as CKR_PIN_INCORRECT, as an Error of
+	// github.com/miekg/pkcs11.
 	ErrInvalidPIN = errors.New("pkcs11: invalid PIN")
 	// ErrNilAuthenticator indicates a method was called on a nil authenticator.
 	ErrNilAuthenticator = errors.New("pkcs11: authenticator is nil")
@@ -38,13 +46,18 @@ var (
 	// ErrMissingTokenSelector indicates the configuration names neither a
 	// token label nor a slot.
 	ErrMissingTokenSelector = errors.New("pkcs11: either token label or slot must be specified")
+	// ErrInvalidSlot indicates the configured slot is not a decimal slot ID
+	// that fits in 32 bits.
+	ErrInvalidSlot = errors.New("pkcs11: invalid slot")
 )
 
 // Config supplies the parameters required to locate and access a PKCS#11 token.
 type Config struct {
 	ModulePath string
 	TokenLabel string
-	Slot       string
+	// Slot is a decimal PKCS#11 slot ID that fits in 32 bits. It wins over
+	// TokenLabel when both are set.
+	Slot string
 }
 
 func (c Config) validate() error {
@@ -54,7 +67,21 @@ func (c Config) validate() error {
 	if c.TokenLabel == "" && c.Slot == "" {
 		return ErrMissingTokenSelector
 	}
+	if c.Slot != "" {
+		if _, err := c.slotID(); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// slotID parses Slot.
+func (c Config) slotID() (uint, error) {
+	id, err := strconv.ParseUint(c.Slot, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrInvalidSlot, err)
+	}
+	return uint(id), nil
 }
 
 var systemSessionProvider SessionProvider
@@ -81,7 +108,7 @@ func NewAuthenticator(cfg Config, provider SessionProvider) (*Authenticator, err
 	}
 	if provider == nil {
 		if systemSessionProvider == nil {
-			return nil, errSystemProviderUnavailable
+			return nil, ErrSystemProviderUnavailable
 		}
 		provider = systemSessionProvider
 	}

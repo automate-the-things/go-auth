@@ -195,3 +195,16 @@ func TestNilAuthenticator(t *testing.T) {
 		t.Fatalf("Close on nil: %v", err)
 	}
 }
+
+func TestZeroValueAuthenticator(t *testing.T) {
+	var auth Authenticator
+	if err := auth.Authenticate(context.Background(), sealed(t, "otp")); !errors.Is(err, ErrMissingClientID) {
+		t.Fatalf("err = %v, want ErrMissingClientID", err)
+	}
+	if err := auth.Close(); err != nil {
+		t.Fatalf("Close on the zero value: %v", err)
+	}
+	if err := auth.Authenticate(context.Background(), sealed(t, "otp")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("after Close: err = %v, want ErrClosed", err)
+	}
+}

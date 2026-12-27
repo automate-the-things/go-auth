@@ -5,7 +5,6 @@ package pkcs11
 import (
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -20,10 +19,35 @@ func init() {
 
 type nativeProvider struct{}
 
-func (nativeProvider) Open(ctx context.Context, cfg Config) (Session, error) {
+// loginSlot admits one native login at a time, from Open to Logout. PKCS#11
+// initialization is per process, and so is a token's login state: every session
+// on a token shares it, so overlapping logins could not tell whose PIN the
+// token accepted. The lock covers all modules because two paths can lead to
+// the same library. It is a channel so that waiting can honour the context.
+var loginSlot = make(chan struct{}, 1)
+
+// Open waits for the login in progress, if any. A session it returns holds
+// loginSlot until its Logout.
+func (nativeProvider) Open(ctx context.Context, cfg Config) (_ Session, err error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	select {
+	case loginSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() {
+		if err != nil {
+			<-loginSlot
+		}
+	}()
+	// select picks at random when both cases are ready: do not load the
+	// module for a caller that has already given up.
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	module := pkcs.New(cfg.ModulePath)
 	if module == nil {
 		return nil, errors.New("pkcs11: failed to load module")
@@ -52,11 +76,7 @@ func (nativeProvider) Open(ctx context.Context, cfg Config) (Session, error) {
 
 func selectSlot(module *pkcs.Ctx, cfg Config) (uint, error) {
 	if cfg.Slot != "" {
-		id, err := strconv.ParseUint(cfg.Slot, 10, 32)
-		if err != nil {
-			return 0, err
-		}
-		return uint(id), nil
+		return cfg.slotID()
 	}
 
 	slots, err := module.GetSlotList(true)
@@ -99,6 +119,7 @@ func (s *nativeSession) Logout(ctx context.Context) error {
 		s.module.CloseSession(s.session)
 		s.module.Finalize()
 		s.module.Destroy()
+		<-loginSlot
 	}()
 
 	if err := ctx.Err(); err != nil {
