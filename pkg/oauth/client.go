@@ -74,49 +74,51 @@ type retryTransport struct {
 	base http.RoundTripper
 }
 
-// RoundTrip implements http.RoundTripper with retry logic.
+// RoundTrip implements http.RoundTripper with retry logic. A network error, a
+// 5xx and a 429 are tried again with the whole request body, unless the request
+// has a body and no GetBody to replay it. When the attempts run out the caller
+// gets the last response or error. A context that ends during the wait ends the
+// call at once.
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	const maxRetries = 3
+	const maxAttempts = 3
 	const initialBackoff = 100 * time.Millisecond
 
-	var lastErr error
+	ctx := req.Context()
+	canReplay := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
 	backoff := initialBackoff
 
-	for attempt := 0; attempt < maxRetries; attempt++ {
+	for attempt := 1; ; attempt++ {
 		resp, err := t.base.RoundTrip(req)
-
-		// Success - return immediately
 		if err == nil && !shouldRetry(resp) {
 			return resp, nil
 		}
-
-		// Don't retry client errors (4xx) except 429 Too Many Requests
-		if err == nil && resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
-			return resp, nil
+		if attempt == maxAttempts || !canReplay || (err != nil && ctx.Err() != nil) {
+			return resp, err
 		}
-
-		// Save error and cleanup response
-		lastErr = err
 		if resp != nil {
 			resp.Body.Close()
 		}
 
-		// Last attempt - return error
-		if attempt == maxRetries-1 {
-			break
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
 		}
-
-		// Wait before retry with exponential backoff
-		time.Sleep(backoff)
 		backoff *= 2
-	}
 
-	if lastErr != nil {
-		return nil, lastErr
+		// The transport consumed and closed the body: send a fresh one, on a
+		// copy, because a RoundTripper must not modify its request.
+		if req.GetBody != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			req = req.Clone(ctx)
+			req.Body = body
+		}
 	}
-
-	// This shouldn't happen, but return a generic error if it does
-	return nil, http.ErrHandlerTimeout
 }
 
 // shouldRetry determines if an HTTP response indicates a transient failure.

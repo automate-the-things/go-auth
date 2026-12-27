@@ -511,6 +511,32 @@ func TestRequestBodyRewindReplaysTheWholeBody(t *testing.T) {
 	}
 }
 
+// TestRequestBodyReplayIsIndependent covers a retry after an early response:
+// the transport may still be reading the first body while the second is sent.
+func TestRequestBodyReplayIsIndependent(t *testing.T) {
+	const payload = "grant_type=authorization_code&code=abc"
+	body := &requestBody{buf: []byte(payload)}
+
+	replay := body.rewind()
+	if _, err := io.ReadAll(body); err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+
+	got, err := io.ReadAll(replay)
+	if err != nil {
+		t.Fatalf("ReadAll of the replay: %v", err)
+	}
+	if string(got) != payload {
+		t.Errorf("replayed body = %q, want %q", got, payload)
+	}
+
+	late := body.rewind()
+	body.release()
+	if _, err := late.Read(make([]byte, 1)); !errors.Is(err, ErrRequestBodyReleased) {
+		t.Errorf("replay Read() after release = %v, want ErrRequestBodyReleased", err)
+	}
+}
+
 // TestTokenRequestIsLengthDelimited pins the framing. A body read from a reader
 // net/http does not recognize would be sent chunked, which a token endpoint is
 // under no obligation to accept.

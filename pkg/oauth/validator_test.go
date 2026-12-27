@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -616,6 +618,59 @@ func TestIntrospectToken_Inactive(t *testing.T) {
 
 	if err != ErrInvalidToken {
 		t.Errorf("Expected ErrInvalidToken, got %v", err)
+	}
+}
+
+// TestIntrospectToken_Replies covers the forms a 200 introspection reply can
+// take: RFC 7662 section 2.2 allows aud to be a string or an array, and an
+// error in place of a verdict is a failed introspection, not a refused token.
+func TestIntrospectToken_Replies(t *testing.T) {
+	for name, tt := range map[string]struct {
+		reply    string
+		audience []string
+		wantErr  error
+		wantText string
+	}{
+		"string audience":   {reply: `{"active":true,"aud":"api"}`, audience: []string{"api"}},
+		"array audience":    {reply: `{"active":true,"aud":["api","web"]}`, audience: []string{"api", "web"}},
+		"null audience":     {reply: `{"active":true,"aud":null}`},
+		"no audience":       {reply: `{"active":true}`},
+		"number audience":   {reply: `{"active":true,"aud":42}`, wantErr: ErrIntrospectionFailed},
+		"error, no verdict": {reply: `{"error":"invalid_client","error_description":"unknown client"}`, wantErr: ErrIntrospectionFailed, wantText: "invalid_client: unknown client"},
+		"error and active":  {reply: `{"active":true,"error":"server_error"}`, wantErr: ErrIntrospectionFailed, wantText: "server_error"},
+		"error, inactive":   {reply: `{"active":false,"error":"invalid_token"}`, wantErr: ErrInvalidToken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(tt.reply))
+			}))
+			defer server.Close()
+
+			validator, err := newTokenValidator(&Config{
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+				Validation:   TokenValidationConfig{Method: ValidationIntrospection, IntrospectionURL: server.URL},
+			}, newDefaultHTTPClient(30*time.Second, nil, false))
+			if err != nil {
+				t.Fatalf("newTokenValidator() failed: %v", err)
+			}
+			defer validator.Close()
+
+			claims, err := validator.introspectToken(context.Background(), sealedForTest(t, "test-token"))
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) || !strings.Contains(err.Error(), tt.wantText) {
+					t.Errorf("introspectToken() error = %v, want %v with %q", err, tt.wantErr, tt.wantText)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("introspectToken() failed: %v", err)
+			}
+			if !slices.Equal(claims.Audience, tt.audience) {
+				t.Errorf("Audience = %q, want %q", claims.Audience, tt.audience)
+			}
+		})
 	}
 }
 

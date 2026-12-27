@@ -5,8 +5,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -514,6 +517,10 @@ func TestClose_CleansUpResources(t *testing.T) {
 		Cache: CacheConfig{
 			Enabled: true,
 		},
+		OIDC: &OIDCConfig{
+			Enabled:       true,
+			ValidateNonce: true,
+		},
 	}
 
 	auth, err := NewAuthenticator(config)
@@ -531,6 +538,79 @@ func TestClose_CleansUpResources(t *testing.T) {
 	if err != nil {
 		t.Errorf("Second Close() failed: %v", err)
 	}
+
+	if nonce, err := auth.GenerateNonce(); !errors.Is(err, ErrOIDCNonceStoreClosed) || nonce != "" {
+		t.Errorf("GenerateNonce() after Close = %q, %v, want ErrOIDCNonceStoreClosed", nonce, err)
+	}
+}
+
+// TestClose_StopsTheBackgroundGoroutines counts the goroutines an authenticator
+// starts by the function they run: the key refresh, the nonce sweep and the
+// cache sweep. Other tests may leave their own, so the count is compared with
+// the one before the authenticator was made.
+func TestClose_StopsTheBackgroundGoroutines(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	background := []string{"jwkset.NewStorageFromHTTP.func", "(*nonceStore).cleanupLoop(", "(*lruCache).cleanupExpired("}
+	count := func() map[string]int {
+		buf := make([]byte, 1<<20)
+		for n := runtime.Stack(buf, true); ; n = runtime.Stack(buf, true) {
+			if n < len(buf) {
+				buf = buf[:n]
+				break
+			}
+			buf = make([]byte, 2*len(buf))
+		}
+		counts := make(map[string]int)
+		for _, stack := range strings.Split(string(buf), "\n\n") {
+			for _, name := range background {
+				if strings.Contains(stack, name) {
+					counts[name]++
+				}
+			}
+		}
+		return counts
+	}
+	// waitFor polls: a goroutine starts and ends a moment after it is told to.
+	waitFor := func(when string, want map[string]int, extra int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for _, name := range background {
+			for got := count()[name]; got != want[name]+extra; got = count()[name] {
+				if time.Now().After(deadline) {
+					t.Errorf("%s: %d goroutines run %s, want %d", when, got, name, want[name]+extra)
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}
+
+	before := count()
+	auth, err := NewAuthenticator(&Config{
+		Provider:     Google(),
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+		Flow:         FlowTokenValidation,
+		Validation:   TokenValidationConfig{Method: ValidationJWT, JWKSURL: jwksServer.URL},
+		Cache:        CacheConfig{Enabled: true},
+		OIDC:         &OIDCConfig{Enabled: true, ValidateNonce: true},
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator() failed: %v", err)
+	}
+	waitFor("after NewAuthenticator", before, 1)
+
+	if err := auth.Close(); err != nil {
+		t.Errorf("Close() failed: %v", err)
+	}
+	waitFor("after Close", before, 0)
 }
 
 // Helper functions
