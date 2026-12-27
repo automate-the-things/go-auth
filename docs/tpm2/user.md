@@ -124,6 +124,9 @@ default:
 }
 ```
 
+`examples/tpm2` is a runnable program with a simulated TPM. It shows these
+outcomes, and needs no device.
+
 ## Use it with the login service
 
 The login service in `pkg/api` runs one or more backends. The

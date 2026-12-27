@@ -77,9 +77,27 @@ func TestConfigValidate(t *testing.T) {
 
 func TestNewAuthenticatorRequiresProvider(t *testing.T) {
 	cfg := Config{ModulePath: "mod.so", TokenLabel: "token"}
+	old := systemSessionProvider
+	t.Cleanup(func() { systemSessionProvider = old })
 	systemSessionProvider = nil
-	if _, err := NewAuthenticator(cfg, nil); !errors.Is(err, errSystemProviderUnavailable) {
-		t.Fatalf("expected errSystemProviderUnavailable, got %v", err)
+	if _, err := NewAuthenticator(cfg, nil); !errors.Is(err, ErrSystemProviderUnavailable) {
+		t.Fatalf("expected ErrSystemProviderUnavailable, got %v", err)
+	}
+}
+
+// TestNewAuthenticatorRejectsMalformedSlot: a slot that can never name a token
+// fails at construction, not at the first login.
+func TestNewAuthenticatorRejectsMalformedSlot(t *testing.T) {
+	for _, slot := range []string{"abc", "-1", "0x1", " 1", "1.5", "4294967296"} {
+		auth, err := NewAuthenticator(Config{ModulePath: "mod.so", TokenLabel: "token", Slot: slot}, &fakeSessionProvider{})
+		if !errors.Is(err, ErrInvalidSlot) || auth != nil {
+			t.Errorf("Slot %q: authenticator = %v, err = %v, want ErrInvalidSlot", slot, auth, err)
+		}
+	}
+	for _, slot := range []string{"0", "4294967295"} {
+		if _, err := NewAuthenticator(Config{ModulePath: "mod.so", Slot: slot}, &fakeSessionProvider{}); err != nil {
+			t.Errorf("Slot %q: %v", slot, err)
+		}
 	}
 }
 

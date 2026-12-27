@@ -3,6 +3,7 @@ package tpm2
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,12 +15,11 @@ import (
 
 // mockTPMProvider implements TPMProvider for testing
 type mockTPMProvider struct {
-	openErr     error
-	unsealErr   error
-	unsealData  []byte
-	closeErr    error
-	openCalled  atomic.Bool
-	closeCalled atomic.Bool
+	openErr    error
+	unsealErr  error
+	unsealData []byte
+	closeErr   error
+	openCalled atomic.Bool
 
 	mu       sync.Mutex
 	sessions []*mockTPMSession
@@ -31,6 +31,7 @@ func (m *mockTPMProvider) Open(ctx context.Context, cfg Config) (TPMSession, err
 		return nil, m.openErr
 	}
 	session := &mockTPMSession{
+		cfg:        cfg,
 		unsealErr:  m.unsealErr,
 		unsealData: m.unsealData,
 		closeErr:   m.closeErr,
@@ -53,10 +54,11 @@ func (m *mockTPMProvider) unsealed() []enclave.ByteAccess {
 }
 
 type mockTPMSession struct {
+	cfg         Config
 	unsealErr   error
 	unsealData  []byte
 	closeErr    error
-	closed      atomic.Bool
+	closeCount  atomic.Int32
 	unsealCount atomic.Int32
 	// lastPassword is a copy of the authorization value, taken during the
 	// call: the enclave itself is only borrowed.
@@ -93,7 +95,7 @@ func (m *mockTPMSession) Unseal(ctx context.Context, handle Handle, password enc
 }
 
 func (m *mockTPMSession) Close(ctx context.Context) error {
-	m.closed.Store(true)
+	m.closeCount.Add(1)
 	return m.closeErr
 }
 
@@ -293,6 +295,30 @@ func TestNewAuthenticatorWithSystemProvider(t *testing.T) {
 	}
 }
 
+// TestNewAuthenticatorCopiesPCRSelection: the caller's slice is not shared, so
+// changing it later cannot change which PCRs a login checks.
+func TestNewAuthenticatorCopiesPCRSelection(t *testing.T) {
+	selection := []int{0, 7}
+	provider := &mockTPMProvider{}
+	auth, err := NewAuthenticator(Config{
+		DevicePath:   "/dev/tpm0",
+		SealedHandle: 0x81000000,
+		PCRSelection: selection,
+	}, provider)
+	if err != nil {
+		t.Fatalf("NewAuthenticator() failed: %v", err)
+	}
+
+	selection[0], selection[1] = 16, 23
+
+	if err := auth.Authenticate(context.Background(), sealed(t, "password")); err != nil {
+		t.Fatalf("Authenticate() failed: %v", err)
+	}
+	if got := provider.sessions[0].cfg.PCRSelection; !slices.Equal(got, []int{0, 7}) {
+		t.Fatalf("the provider got PCRs %v, want [0 7]", got)
+	}
+}
+
 func TestAuthenticateSuccess(t *testing.T) {
 	cfg := Config{
 		DevicePath:   "/dev/tpm0",
@@ -476,65 +502,58 @@ func TestAuthenticateContextHandling(t *testing.T) {
 	})
 }
 
+// requireClosedOnce fails unless the provider opened one session and that
+// session was closed exactly once.
+func requireClosedOnce(t *testing.T, provider *mockTPMProvider) {
+	t.Helper()
+	if len(provider.sessions) != 1 {
+		t.Fatalf("%d sessions were opened, want 1", len(provider.sessions))
+	}
+	if got := provider.sessions[0].closeCount.Load(); got != 1 {
+		t.Fatalf("Close was called %d times, want 1", got)
+	}
+}
+
 func TestAuthenticateSessionCleanup(t *testing.T) {
-	cfg := Config{
-		DevicePath:   "/dev/tpm0",
-		SealedHandle: 0x81000000,
-		PCRSelection: []int{0},
+	closeErr := errors.New("close failed")
+	tests := []struct {
+		name     string
+		provider *mockTPMProvider
+		want     []error
+	}{
+		{"session closed on success", &mockTPMProvider{}, nil},
+		{"session closed on error", &mockTPMProvider{unsealErr: ErrInvalidPassword}, []error{ErrInvalidPassword}},
+		{"close error fails the login", &mockTPMProvider{closeErr: closeErr}, []error{closeErr}},
+		{
+			"close error joins the unseal error",
+			&mockTPMProvider{unsealErr: ErrInvalidPassword, closeErr: closeErr},
+			[]error{ErrInvalidPassword, closeErr},
+		},
 	}
 
-	t.Run("session closed on success", func(t *testing.T) {
-		provider := &mockTPMProvider{
-			unsealData: []byte("secret"),
-		}
-		auth, err := NewAuthenticator(cfg, provider)
-		if err != nil {
-			t.Fatalf("NewAuthenticator() failed: %v", err)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			auth, err := NewAuthenticator(Config{
+				DevicePath:   "/dev/tpm0",
+				SealedHandle: 0x81000000,
+				PCRSelection: []int{0},
+			}, tt.provider)
+			if err != nil {
+				t.Fatalf("NewAuthenticator() failed: %v", err)
+			}
 
-		err = auth.Authenticate(context.Background(), sealed(t, "password"))
-		if err != nil {
-			t.Errorf("Authenticate() failed: %v", err)
-		}
-	})
-
-	t.Run("session closed on error", func(t *testing.T) {
-		provider := &mockTPMProvider{
-			unsealErr: ErrInvalidPassword,
-		}
-		auth, err := NewAuthenticator(cfg, provider)
-		if err != nil {
-			t.Fatalf("NewAuthenticator() failed: %v", err)
-		}
-
-		err = auth.Authenticate(context.Background(), sealed(t, "wrong"))
-		if !errors.Is(err, ErrInvalidPassword) {
-			t.Errorf("Authenticate() error = %v, want ErrInvalidPassword", err)
-		}
-	})
-
-	t.Run("close error is propagated", func(t *testing.T) {
-		closeErr := errors.New("close failed")
-		provider := &mockTPMProvider{
-			unsealData: []byte("secret"),
-		}
-		// We need to set closeErr on the session, but mockTPMProvider creates sessions
-		// This test verifies error joining behavior
-		auth, err := NewAuthenticator(cfg, provider)
-		if err != nil {
-			t.Fatalf("NewAuthenticator() failed: %v", err)
-		}
-
-		// Modify provider to return close error
-		provider.closeErr = closeErr
-
-		err = auth.Authenticate(context.Background(), sealed(t, "password"))
-		// The implementation should join the close error
-		if err != nil && !errors.Is(err, closeErr) {
-			// This is acceptable - close error might be wrapped or joined
-			t.Logf("Close error handling: %v", err)
-		}
-	})
+			err = auth.Authenticate(context.Background(), sealed(t, "password"))
+			if len(tt.want) == 0 && err != nil {
+				t.Errorf("Authenticate() failed: %v", err)
+			}
+			for _, want := range tt.want {
+				if !errors.Is(err, want) {
+					t.Errorf("Authenticate() error = %v, want it to match %v", err, want)
+				}
+			}
+			requireClosedOnce(t, tt.provider)
+		})
+	}
 }
 
 func TestConcurrentAuthenticate(t *testing.T) {
