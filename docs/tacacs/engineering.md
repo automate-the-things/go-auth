@@ -31,7 +31,7 @@ or the OTP when there is no live password.
 | `sharedSecret` | required | Live enclave holding the shared secret |
 | `WithPrivLevel` | 1 | Sent unchanged, with no range check |
 | `WithTimeout` | 0 (none) | Per-packet read and write timeout; see below |
-| `WithDialContext` | standard dialer | Opens the connection for each call. It must return a new connection every time |
+| `WithDialContext` | standard dialer | Opens the connection for each call |
 
 Nil options are ignored.
 
