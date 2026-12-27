@@ -59,7 +59,7 @@ Neither TLS configuration gets a minimum version from this package; without `Min
 
 - The password is ignored and may be nil.
 - **The username is ignored when `Identity` is set.** The result then speaks for the configured certificate and identity, not for the username passed in.
-- `Identity` goes in the EAP identity response and `OuterIdentity` in the User-Name attribute. Both are sent before any TLS.
+- `Identity` goes in the EAP identity response and `OuterIdentity` in the User-Name attribute. Both are sent before the EAP-TLS handshake, so only RadSec hides them. `OuterIdentity`, or the name used in its place, may be at most 253 bytes.
 - Success needs all three: an Access-Accept that verifies, an EAP-Success inside it, and a TLS handshake that finished without error.
 - A reply that fails Message-Authenticator verification changes no state, and the same EAP message is sent again in a new request.
 - A conversation ends with an error after 100 round trips.
