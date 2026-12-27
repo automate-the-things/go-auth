@@ -11,8 +11,11 @@
   (with its test clients) or swtpm on loopback, with their state in the
   tmpfs. A run fails when no top-level test ran and passed, and an `auth`
   or `tpm2` run also fails on any skipped test or when the SoftHSM module
-  is missing ([#91]). The PAM accounts and service, and the RADIUS certificates, are
-  made when the image is built; no key is committed. The user `dev` is in
+  is missing ([#91]). Run this way, `auth`, `ldap`, `oauth`, `otp`, `pam`,
+  `radius` and `tacacs` pass, and `tpm2` is refused. Hydra is pinned to its
+  SQLite build, which `DSN=memory` needs. The PAM accounts and service, and
+  the RADIUS certificates, are made when the image is built; no key is
+  committed. The user `dev` is in
   the `shadow` group, because `pam_unix` run as a user other than root
   cannot check another account's password otherwise under
   `no-new-privileges`.
