@@ -49,7 +49,7 @@ absent.
 The enclave is **locked-only**: it performs no cryptography. It has no sealing
 key, no cipher and no hash, so the protected-memory layer sits outside the
 FIPS 140-3 boundary question. What a FIPS deployment restricts is the primitive
-a backend keys with the borrowed credential; see [FIPS 140-3](../fips.md).
+a backend keys with the borrowed credential; see [FIPS 140-3](../fips/engineering.md#refusals-by-component).
 
 When the kernel refuses to lock memory, every constructor fails **closed** with
 an error matching `enclave.ErrLockedMemoryUnavailable`. go-auth surfaces that

@@ -46,7 +46,7 @@ Neither TLS configuration gets a minimum version from this package; without `Min
 ## Invariants
 
 - **Ownership.** `NewAuthenticator` owns the shared secret on every return path: it destroys it on error, and `Close` destroys it otherwise. The password given to `Authenticate` is borrowed and never destroyed.
-- **FIPS first.** Under FIPS activation the constructor returns `ErrFIPSUnsupported` before looking at any argument, and destroys the secret. RFC 2865 §3 authenticates packets with MD5, so no option or transport avoids it; without the refusal the process would panic on the first request. FIPS is active when the Go runtime refuses HMAC-MD5, as it does under `GODEBUG=fips140=only`; `fips140=on` does not trigger the refusal. See [FIPS](../fips.md).
+- **FIPS first.** Under FIPS activation the constructor returns `ErrFIPSUnsupported` before looking at any argument, and destroys the secret. RFC 2865 §3 authenticates packets with MD5, so no option or transport avoids it; without the refusal the process would panic on the first request. FIPS is active when the Go runtime refuses HMAC-MD5, as it does under `GODEBUG=fips140=only`; `fips140=on` does not trigger the refusal. See [FIPS](../fips/engineering.md#radius).
 - **Concurrency.** `Authenticate` may be called concurrently. `Close` waits for calls in flight, is idempotent, and makes later calls fail with `ErrClosed`.
 - **Context.** Cancellation and deadlines are honored on entry and during an exchange. Without a deadline, a silent server blocks the call, and `Close` with it. A nil `ctx` means `context.Background()`.
 

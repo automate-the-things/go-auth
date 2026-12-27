@@ -59,7 +59,7 @@ key that does not decode as raw bytes, without an error.
   `GODEBUG=fips140=only` triggers the refusal; `fips140=on` does not.
 - The package does not check the OTP's length or alphabet.
 
-See [Credentials](../credentials.md) for the ownership rules.
+See [Credentials](../credential-memory/engineering.md#ownership-rules) for the ownership rules.
 
 ## Errors
 
