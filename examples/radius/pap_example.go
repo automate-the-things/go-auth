@@ -30,7 +30,8 @@ func main() {
 
 	// Create RADIUS authenticator
 	// The address must include both host and port (typically 1812 for authentication)
-	// The shared secret is used to encrypt the Access-Request packet
+	// The shared secret keys the MD5-based hiding of the password and verifies
+	// the response. The rest of the Access-Request is sent in clear
 	// The shared secret travels in go-enclave locked memory. In production
 	// build it with enclave.NewMemory over a []byte read from a key
 	// file or secrets manager, which wipes that slice.
@@ -70,7 +71,8 @@ func main() {
 
 	// Perform authentication
 	// The authenticator sends an Access-Request packet with the username and password
-	// The RADIUS server responds with Access-Accept or Access-Reject
+	// The RADIUS server responds with Access-Accept or Access-Reject; any other
+	// response is an error
 	err = auth.Authenticate(ctx, username, password)
 	if err != nil {
 		if errors.Is(err, radius.ErrRejected) {
@@ -91,7 +93,7 @@ func main() {
 	fmt.Println("The RADIUS server accepted the credentials.")
 	fmt.Println()
 	fmt.Println("Additional RADIUS options:")
-	fmt.Println("  - Use WithNetwork() to specify UDP transport")
-	fmt.Println("  - Use WithMaxPacketErrors() to handle malformed responses")
+	fmt.Println("  - Use WithNetwork() to choose another network, such as udp6 (default: udp)")
+	fmt.Println("  - Use WithMaxPacketErrors() to limit how many invalid responses are ignored")
 	fmt.Println("  - See eap_tls_example.go for EAP-TLS authentication")
 }
