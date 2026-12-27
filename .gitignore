@@ -1,6 +1,9 @@
 go.work
 go.work.sum
 
+# Release assets (make sbom)
+/build/release/
+
 # Test keys and certificates are generated, never committed
 *.key
 pkg/radius/testdata/certs/
