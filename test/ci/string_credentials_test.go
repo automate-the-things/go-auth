@@ -18,14 +18,16 @@ package ci_test
 // exported signature takes or hands out, and the methods of an instantiated
 // generic type with its type arguments substituted. A string counts wherever it
 // is in the parameter's or result's type: a named string type, a slice, a map, a
-// callback. The fields of a struct do not. Packages under internal/ cannot be
-// imported by a consumer: their types are read, their API is not listed.
+// callback. The fields of a struct do not: exported struct fields are not
+// scanned. Packages under internal/ cannot be imported by a consumer: their
+// types are read, their API is not listed.
 //
 // Each entry names its type: "path:function value type". A change of type, also
 // deep inside a map or a callback, is a new entry, and the reviewed one is stale:
 // both fail until a reviewer looks again. A named type of the module built from
-// string has its own entry, "path:Name type underlying", so a change behind the
-// name fails too.
+// string has its own entry, "path:Name type underlying", and so has an alias of
+// the module, "path:Name type right-hand side", generic or naming another alias,
+// so a change behind a name, at any depth, fails too.
 //
 // The packages are type-checked with go/types, from source, with the files a
 // build on this platform compiles, so names resolve as the compiler resolves
@@ -421,6 +423,50 @@ func Start() *List[string] { return nil }
 `})
 	if _, err := collectStringSignatures(root); err == nil || !strings.Contains(err.Error(), "nest deeper") {
 		t.Errorf("want an error naming the nesting, got %v", err)
+	}
+}
+
+// TestStringCredentialScannerAliases holds that an alias in an entry's type is
+// followed: a change of what it stands for, at any depth, changes the entries.
+func TestStringCredentialScannerAliases(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	const reviewed = "map[string]string"
+	const changed = "map[string]func(password string) string"
+	for _, tc := range []struct{ name, src string }{
+		{"alias", "type Params = %s\n\nfunc BuildAuthURL(p Params) {}\n"},
+		{"alias in a container", "type Params = %s\n\nfunc BuildAuthURL(p []map[int]Params) {}\n"},
+		{"alias in a callback", "type Params = %s\n\nfunc BuildAuthURL(cb func(p Params)) {}\n"},
+		{"alias in a type argument", "type Params = %s\n\ntype Holder[T any] []T\n\nfunc BuildAuthURL(h Holder[Params]) {}\n"},
+		{"alias in a generic alias's type argument", "type Params = %s\n\ntype Box[T any] = map[string]T\n\nfunc BuildAuthURL(b Box[Params]) {}\n"},
+		{"alias of an alias", "type Params = Inner\n\ntype Inner = %s\n\nfunc BuildAuthURL(p Params) {}\n"},
+		{"generic alias", "type Box[T any] = %s\n\nfunc BuildAuthURL(b Box[int]) {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := scan("package g\n\n" + fmt.Sprintf(tc.src, reviewed))
+			after := scan("package g\n\n" + fmt.Sprintf(tc.src, changed))
+			if diffSiteCounts(before, after) == "" {
+				t.Errorf("the alias changed, the entries did not: %v", after)
+			}
+		})
+	}
+
+	got := scan("package g\n\ntype Params = Inner\n\ntype Inner = map[string]string\n\ntype Box[T any] = map[string]T\n\nfunc F(p Params, b Box[int]) {}\n")
+	want := map[string]int{
+		"pkg/g/g.go:F p pkg/g.Params":             1,
+		"pkg/g/g.go:F b pkg/g.Box[int]":           1,
+		"pkg/g/g.go:Params type pkg/g.Inner":      1,
+		"pkg/g/g.go:Inner type map[string]string": 1,
+		"pkg/g/g.go:Box type map[string]T":        1,
+	}
+	if diff := diffSiteCounts(want, got); diff != "" {
+		t.Errorf("scanner found the wrong strings:\n%s", diff)
 	}
 }
 
@@ -946,7 +992,16 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 		}
 		return t.Info()&types.IsString != 0
 	case *types.Alias:
-		return some(types.Unalias(t))
+		// The key prints the alias's name: what it stands for has an entry
+		// of its own, and so do the aliases in its type arguments and on its
+		// right-hand side.
+		s.defineAlias(t)
+		var args []types.Type
+		for i := range t.TypeArgs().Len() {
+			args = append(args, t.TypeArgs().At(i))
+		}
+		found := some(args...)
+		return some(types.Unalias(t)) || found
 	case *types.Named:
 		if seen[t] {
 			return false
@@ -1026,6 +1081,24 @@ func (s *signatureScan) define(n *types.Named) {
 	}
 	s.defined[key] = true
 	if s.hasString(o.Underlying(), map[types.Type]bool{o: true}) {
+		s.found[key] = 1
+	}
+}
+
+// defineAlias records an alias of root that a signature uses, when what it
+// stands for is built from string: "path:Name type right-hand side". The
+// right-hand side may name another alias, which is followed in turn.
+func (s *signatureScan) defineAlias(a *types.Alias) {
+	o := a.Origin()
+	if !s.inRoot(o.Obj()) {
+		return
+	}
+	key := s.rel(o.Obj().Pos()) + ":" + o.Obj().Name() + " type " + types.TypeString(o.Rhs(), s.qualifier)
+	if s.defined[key] {
+		return
+	}
+	s.defined[key] = true
+	if s.hasString(o.Rhs(), map[types.Type]bool{}) {
 		s.found[key] = 1
 	}
 }
