@@ -425,18 +425,20 @@ func TestClose_AuthenticateReturnsErrClosed(t *testing.T) {
 // authenticator is open.
 func TestClose_SeedMethodsReturnErrClosed(t *testing.T) {
 	for _, tt := range []struct {
-		name   string
-		typ    Type
-		issuer string
+		name    string
+		typ     Type
+		issuer  string
+		account string
 	}{
-		{"totp", TypeTOTP, "MyApp"},
-		{"hotp", TypeHOTP, "MyApp"},
-		{"issuer with a colon", TypeHOTP, "My:App"},
+		{"totp", TypeTOTP, "MyApp", "user@example.com"},
+		{"hotp", TypeHOTP, "MyApp", "user@example.com"},
+		{"issuer with a colon", TypeHOTP, "My:App", "user@example.com"},
+		{"account name with a colon", TypeHOTP, "MyApp", "CORP:user"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			auth, err := NewAuthenticator(Config{
 				Type: tt.typ, Seed: testSeed(t), Algorithm: testAlgorithm(),
-				Issuer: tt.issuer, AccountName: "user@example.com",
+				Issuer: tt.issuer, AccountName: tt.account,
 			})
 			if err != nil {
 				t.Fatalf("NewAuthenticator: %v", err)
@@ -457,6 +459,14 @@ func TestClose_SeedMethodsReturnErrClosed(t *testing.T) {
 			requireOnlyErrClosed(t, "ValidateCounter", err)
 			if next != 0 {
 				t.Errorf("ValidateCounter returned counter %d after Close, want 0", next)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			next, err = auth.ValidateCounter(ctx, codeOf(t, "123456"), 7)
+			requireOnlyErrClosed(t, "ValidateCounter with a canceled context", err)
+			if next != 0 {
+				t.Errorf("ValidateCounter with a canceled context returned counter %d after Close, want 0", next)
 			}
 
 			uri, err := auth.ProvisioningURI()
@@ -495,7 +505,7 @@ func requireOnlyErrClosed(t *testing.T, call string, err error) {
 	if !errors.Is(err, ErrClosed) {
 		t.Errorf("%s after Close = %v, want ErrClosed", call, err)
 	}
-	for _, other := range []error{ErrInvalidCode, ErrMissingCode, ErrInvalidConfig, enclave.ErrEnclaveDestroyed} {
+	for _, other := range []error{ErrInvalidCode, ErrMissingCode, ErrInvalidConfig, enclave.ErrEnclaveDestroyed, context.Canceled} {
 		if errors.Is(err, other) {
 			t.Errorf("%s after Close = %v, which also matches %q", call, err, other)
 		}
