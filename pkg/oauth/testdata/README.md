@@ -1,12 +1,12 @@
 # OAuth integration test setup
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The OAuth integration tests run against a real ORY Hydra v2.2.0 server.
 `setup-hydra.sh`, in this directory, registers the clients they use. The tests
 are in `test/integration/oauth`. Some OpenID Connect tests
-[skip as expected](../../../docs/oauth/engineering.md#expected-skips).
+[skip as expected](../../../test/integration/COVERAGE.md#oauth-and-oidc).
 
 ## Run the tests
 
@@ -36,8 +36,9 @@ docker run --rm go-auth-oauth-integration:latest bash -c '
     -run "TestOAuthIntegration_ClientCredentialsFlow$"'
 ```
 
-To use a Hydra that is already running, follow
-[Run without Docker](../../../docs/oauth/engineering.md#run-without-docker).
+To use a Hydra that is already running, run `setup-hydra.sh` against it, source
+`/tmp/oauth-test-env.sh`, and run the same `go test` command from the
+repository root. The tests expect Hydra at `127.0.0.1:4444` and `127.0.0.1:4445`.
 
 ## Test clients
 
