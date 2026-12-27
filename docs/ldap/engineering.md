@@ -29,7 +29,7 @@ Nil options are skipped. The URL scheme selects the transport: `ldaps://` (in an
 
 ## Configuration that is not checked for you
 
-- `NewAuthenticator` refuses only a blank URL. A malformed URL or an unknown scheme is reported by `Authenticate`, as `ldap: dial failed: `.
+- `NewAuthenticator` refuses only a blank URL. A malformed URL, an unknown scheme, or an `ldap`, `ldaps` or `cldap` URL that names no host is reported by `Authenticate`, as `ldap: dial failed: `.
 - The TLS 1.2 minimum above is not merged into a caller-supplied `tls.Config`.
 
 ## Invariants
