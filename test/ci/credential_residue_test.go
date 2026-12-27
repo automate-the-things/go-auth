@@ -13,16 +13,21 @@ package ci_test
 //
 // What counts as a site:
 //
-//   - x.WithBytes(fn) with exactly one argument. That is go-enclave's one
-//     plaintext-exposing method and its arity (Open and OpenString are gone
-//     since v0.8.0-alpha). Matching on name and arity rather than on the
-//     receiver's type keeps this test free of a type-checker (pkg/pam and
-//     pkg/pkcs11 have cgo files that cannot be type-checked without libpam
-//     and the pkcs11 tag).
-//   - credential.WithTransientString(e, fn), the internal helper that lends a
-//     credential to a string-only dependency. Its own WithBytes call is a site
-//     too; the calls to it are counted separately because each is a distinct
-//     residue.
+//   - Any selector x.WithBytes: a call, or a method value or method expression
+//     that is called later. That is go-enclave's one plaintext-exposing method
+//     (Open and OpenString are gone since v0.8.0-alpha). Matching on the name
+//     rather than on the receiver's type keeps this test free of a type-checker
+//     (pkg/pam and pkg/pkcs11 have cgo files that cannot be type-checked without
+//     libpam and the pkcs11 tag).
+//   - credential.WithTransientString and credential.WithBytes, the internal
+//     helpers that lend a credential, called or used as a value, under whatever
+//     name the file imports the package, including a dot import. The helpers'
+//     own WithBytes calls are sites too; the uses of the helpers are counted
+//     separately because each is a distinct residue.
+//
+// A site in a function or method is named after it; a site in a package-level
+// variable's initializer, such as a function literal, is named after the
+// variable.
 //
 // Every file is parsed regardless of build constraints, so the cgo-only sites
 // are gated on a host that cannot compile them.
@@ -30,8 +35,8 @@ package ci_test
 // Each allowlist line is "path:function ID", where ID is a residue ID from
 // docs/security/credential-residues.md (R1, R2, ...) or "internal" for a
 // borrow whose plaintext stays inside locked memory or the process's own
-// crypto (an HMAC key, a constant-time compare). Every residue ID used must
-// have a row in the register.
+// crypto (an HMAC key, a constant-time compare). Every site with a residue ID
+// must be named, as `path:function`, by exactly one register row with that ID.
 
 import (
 	"bufio"
@@ -41,6 +46,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -53,16 +59,16 @@ const (
 	residueRegister  = "docs/security/credential-residues.md"
 )
 
-// plaintextMethods maps each plaintext-exposing go-enclave method to the
-// number of arguments it takes.
-var plaintextMethods = map[string]int{
-	"WithBytes": 1,
-}
+// plaintextMethod is go-enclave's plaintext-exposing method.
+const plaintextMethod = "WithBytes"
 
-// plaintextHelpers are package-qualified functions that lend plaintext.
+// helperPackage is the repository path of the package whose helpers lend
+// plaintext, and plaintextHelpers are those helpers.
+const helperPackage = "pkg/internal/credential"
+
 var plaintextHelpers = map[string]bool{
-	"credential.WithTransientString": true,
-	"credential.WithBytes":           true,
+	"WithTransientString": true,
+	"WithBytes":           true,
 }
 
 var residueIDPattern = regexp.MustCompile(`^(R[0-9]+|internal)$`)
@@ -72,7 +78,7 @@ func TestCredentialResidueAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan pkg/: %v", err)
 	}
-	want, ids := readResidueAllowlist(t, filepath.Join(repoRoot, "test", "ci", residueAllowlist))
+	want, residues := readResidueAllowlist(t, filepath.Join(repoRoot, "test", "ci", residueAllowlist))
 
 	if diff := diffSiteCounts(want, got); diff != "" {
 		t.Errorf("plaintext call sites in pkg/ differ from %s.\n"+
@@ -84,13 +90,67 @@ func TestCredentialResidueAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the residue register: %v", err)
 	}
-	for id := range ids {
-		if id == "internal" {
+	for _, problem := range checkRegister(string(register), registeredSites(residues)) {
+		t.Error(problem)
+	}
+}
+
+// TestCredentialResidueRegisterRowDeletion deletes each row of the register in
+// turn and requires the check to notice.
+func TestCredentialResidueRegisterRowDeletion(t *testing.T) {
+	_, residues := readResidueAllowlist(t, filepath.Join(repoRoot, "test", "ci", residueAllowlist))
+	want := registeredSites(residues)
+	data, err := os.ReadFile(filepath.Join(repoRoot, residueRegister))
+	if err != nil {
+		t.Fatalf("read the residue register: %v", err)
+	}
+	register := string(data)
+
+	deleted := 0
+	for _, row := range parseRegister(register) {
+		if row.closed {
 			continue
 		}
-		if !strings.Contains(string(register), "| "+id+" |") {
-			t.Errorf("%s uses residue %s, which has no row in %s", residueAllowlist, id, residueRegister)
+		deleted++
+		if problems := checkRegister(strings.Replace(register, row.text+"\n", "", 1), want); len(problems) == 0 {
+			t.Errorf("deleting this row of %s goes unnoticed:\n%s", residueRegister, row.text)
 		}
+	}
+	if deleted == 0 {
+		t.Fatalf("no rows found in %s", residueRegister)
+	}
+}
+
+// TestCredentialResidueRegisterCheck covers each way the register and the
+// sites can disagree.
+func TestCredentialResidueRegisterCheck(t *testing.T) {
+	const (
+		rowA = "| R1 | `pkg/a/a.go:A.Do` (bind) | cause | bound | fix |\n"
+		rowB = "| R1 | `pkg/b/b.go:B` | cause | bound | fix |\n"
+	)
+	want := map[string]bool{"R1 pkg/a/a.go:A.Do": true, "R1 pkg/b/b.go:B": true}
+
+	for _, tc := range []struct {
+		name, register, problem string
+	}{
+		{"complete", rowA + rowB, ""},
+		{"closed row needs no site", rowA + rowB + "| R4 | `pkg/c` (closed) | cause | - | gone |\n", ""},
+		{"row missing while its ID remains", rowA, "no R1 row"},
+		{"row under another ID", rowA + strings.Replace(rowB, "R1", "R2", 1), "no R1 row"},
+		{"site named outside its column", rowA + "| R1 | elsewhere | `pkg/b/b.go:B` | bound | fix |\n", "no R1 row"},
+		{"site named twice", rowA + rowB + rowB, "more than one"},
+		{"stale row", rowA + rowB + "| R1 | `pkg/c/c.go:C` | cause | bound | fix |\n", "not a listed site"},
+		{"row without a site", rowA + rowB + "| R1 | somewhere | cause | bound | fix |\n", "names no"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Join(checkRegister(tc.register, want), "\n")
+			if tc.problem == "" && got != "" {
+				t.Errorf("unexpected problems:\n%s", got)
+			}
+			if !strings.Contains(got, tc.problem) {
+				t.Errorf("want a problem containing %q, got:\n%s", tc.problem, got)
+			}
+		})
 	}
 }
 
@@ -101,13 +161,15 @@ func TestCredentialResidueScannerFindsSites(t *testing.T) {
 	dir := t.TempDir()
 	src := `package fixture
 
+import "github.com/jeremyhahn/go-auth/pkg/internal/credential"
+
 type T struct{ e interface{} }
 
 func (t *T) Use(e enclaveLike) {
 	_ = e.WithBytes(func([]byte) error { return nil })
 	_ = credential.WithTransientString(e, nil)
 	_ = credential.WithBytes(e, func([]byte) error { return nil })
-	_, _ = provider.Open(ctx, cfg) // not a site: takes arguments
+	_, _ = provider.Open(ctx, cfg) // not a site: not a plaintext method
 	_, _ = e.EqualTo(nil)          // not a site: does not expose plaintext
 }
 
@@ -135,15 +197,160 @@ func Free(e enclaveLike) {
 	}
 }
 
+// TestCredentialResidueScannerCallForms gives the scanner each form a use of a
+// plaintext method or helper can take, one fixture file per form.
+func TestCredentialResidueScannerCallForms(t *testing.T) {
+	const helperImport = `"github.com/jeremyhahn/go-auth/pkg/internal/credential"`
+
+	for _, tc := range []struct {
+		name, src string
+		want      map[string]int
+	}{
+		{
+			name: "aliased import",
+			src: `import cred ` + helperImport + `
+func F(e enclaveLike) {
+	_ = cred.WithTransientString(e, nil)
+	_ = cred.WithBytes(e, nil)
+	_ = cred.Require(e, nil) // not a site
+}`,
+			want: map[string]int{"F": 2},
+		},
+		{
+			name: "dot import",
+			src: `import . ` + helperImport + `
+func F(e enclaveLike) {
+	_ = WithTransientString(e, nil)
+	_ = WithBytes(e, nil)
+	_ = Require(e, nil) // not a site
+}`,
+			want: map[string]int{"F": 2},
+		},
+		{
+			name: "same names without a dot import",
+			src: `func F(e enclaveLike) {
+	_ = WithTransientString(e, nil)
+	_ = other.WithTransientString(e, nil)
+}`,
+			want: map[string]int{},
+		},
+		{
+			name: "method value",
+			src: `func F(e enclaveLike) {
+	borrow := e.WithBytes
+	_ = borrow(nil)
+}`,
+			want: map[string]int{"F": 1},
+		},
+		{
+			name: "method expression",
+			src: `func F(e enclaveLike) {
+	_ = enclave.ByteAccess.WithBytes(e, nil)
+}`,
+			want: map[string]int{"F": 1},
+		},
+		{
+			name: "helper as a value",
+			src: `import ` + helperImport + `
+func F(e enclaveLike) {
+	lend := credential.WithTransientString
+	_ = lend(e, nil)
+}`,
+			want: map[string]int{"F": 1},
+		},
+		{
+			name: "dot-imported helper as a value",
+			src: `import . ` + helperImport + `
+func F(e enclaveLike) {
+	lend := WithTransientString
+	_ = lend(e, nil)
+}`,
+			want: map[string]int{"F": 1},
+		},
+		{
+			name: "package-level function literal",
+			src:  `var borrow = func(e enclaveLike) error { return e.WithBytes(nil) }`,
+			want: map[string]int{"borrow": 1},
+		},
+		{
+			name: "package-level function literals in one spec and in a composite",
+			src: `var (
+	one, two = func(e enclaveLike) error { return nil }, func(e enclaveLike) error { return e.WithBytes(nil) }
+	table = map[string]func(enclaveLike) error{
+		"a": func(e enclaveLike) error { return e.WithBytes(nil) },
+		"b": func(e enclaveLike) error { return e.WithBytes(nil) },
+	}
+)`,
+			want: map[string]int{"two": 1, "table": 2},
+		},
+		{
+			name: "declaring the method is not a site",
+			src: `type borrower interface{ WithBytes(func([]byte) error) error }
+func (t T) WithBytes(fn func([]byte) error) error { return nil }`,
+			want: map[string]int{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "fixture.go"), []byte("package fixture\n\n"+tc.src+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := collectPlaintextSites(dir)
+			if err != nil {
+				t.Fatalf("scan fixture: %v", err)
+			}
+			want := map[string]int{}
+			for name, n := range tc.want {
+				want[filepath.Base(dir)+"/fixture.go:"+name] = n
+			}
+			if diff := diffSiteCounts(want, got); diff != "" {
+				t.Errorf("scanner found the wrong sites:\n%s", diff)
+			}
+		})
+	}
+}
+
 // collectPlaintextSites returns path:function -> number of plaintext-exposing
-// calls, for every non-test .go file under root. Paths are relative to root's
+// uses, for every non-test .go file under root. Paths are relative to root's
 // parent, so a scan of <repo>/pkg yields "pkg/...".
 func collectPlaintextSites(root string) (map[string]int, error) {
-	base := filepath.Dir(root)
 	sites := map[string]int{}
+	err := walkGoFiles(root, func(rel string, file *ast.File) {
+		helpers := helperNamesIn(rel, file)
+		for _, decl := range file.Decls {
+			switch decl := decl.(type) {
+			case *ast.FuncDecl:
+				if decl.Body != nil {
+					helpers.count(sites, rel+":"+funcName(decl), decl.Body)
+				}
+			case *ast.GenDecl:
+				for _, spec := range decl.Specs {
+					vars, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for i, value := range vars.Values {
+						// One call can initialize several variables; name the first.
+						name := vars.Names[0]
+						if len(vars.Names) == len(vars.Values) {
+							name = vars.Names[i]
+						}
+						helpers.count(sites, rel+":"+name.Name, value)
+					}
+				}
+			}
+		}
+	})
+	return sites, err
+}
+
+// walkGoFiles parses every non-test .go file under root, whatever its build
+// constraints, and passes it to visit with its path relative to root's parent.
+func walkGoFiles(root string, visit func(rel string, file *ast.File)) error {
+	base := filepath.Dir(root)
 	fset := token.NewFileSet()
 
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -165,42 +372,129 @@ func collectPlaintextSites(root string) (map[string]int, error) {
 		if err != nil {
 			return err
 		}
-		rel = filepath.ToSlash(rel)
-
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			name := funcName(fn)
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if isPlaintextCall(call) {
-					sites[rel+":"+name]++
-				}
-				return true
-			})
-		}
+		visit(filepath.ToSlash(rel), file)
 		return nil
 	})
-	return sites, err
 }
 
-// isPlaintextCall reports whether call is one of the plaintext-exposing
-// selector calls.
-func isPlaintextCall(call *ast.CallExpr) bool {
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
+// helperNames is how one file can refer to the helper package.
+type helperNames struct {
+	qualifiers map[string]bool // names the package is imported under
+	bare       bool            // helpers are in scope unqualified
+}
+
+// helperNamesIn reads file's imports. The helper package itself uses its
+// helpers unqualified, as a file that dot-imports it does.
+func helperNamesIn(rel string, file *ast.File) helperNames {
+	names := helperNames{qualifiers: map[string]bool{}, bare: path.Dir(rel) == helperPackage}
+	for _, imp := range file.Imports {
+		if !strings.HasSuffix(strings.Trim(imp.Path.Value, "\"`"), "/"+helperPackage) {
+			continue
+		}
+		switch {
+		case imp.Name == nil:
+			names.qualifiers[path.Base(helperPackage)] = true
+		case imp.Name.Name == ".":
+			names.bare = true
+		default:
+			names.qualifiers[imp.Name.Name] = true
+		}
 	}
-	if pkg, ok := sel.X.(*ast.Ident); ok && plaintextHelpers[pkg.Name+"."+sel.Sel.Name] {
+	return names
+}
+
+// count adds to sites[site] each use of a plaintext method or helper in node.
+func (h helperNames) count(sites map[string]int, site string, node ast.Node) {
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			pkg, _ := n.X.(*ast.Ident)
+			if n.Sel.Name == plaintextMethod ||
+				(pkg != nil && h.qualifiers[pkg.Name] && plaintextHelpers[n.Sel.Name]) {
+				sites[site]++
+			}
+			// Only the operand: the selected name is not a bare identifier.
+			h.count(sites, site, n.X)
+			return false
+		case *ast.Ident:
+			if h.bare && plaintextHelpers[n.Name] {
+				sites[site]++
+			}
+		}
 		return true
+	})
+}
+
+// registerRow is one row of the residue register's table.
+type registerRow struct {
+	id     string
+	text   string   // the whole line
+	sites  []string // the path:function names in its file:function column
+	closed bool     // the residue was removed and has no site
+}
+
+var (
+	registerRowPattern  = regexp.MustCompile(`(?m)^\| (R[0-9]+) \|([^|]*)\|.*$`)
+	registerSitePattern = regexp.MustCompile("`(pkg/[^`: ]+\\.go:[A-Za-z0-9_.]+)`")
+)
+
+// parseRegister returns the rows of the register's table.
+func parseRegister(register string) []registerRow {
+	var rows []registerRow
+	for _, m := range registerRowPattern.FindAllStringSubmatch(register, -1) {
+		row := registerRow{id: m[1], text: m[0], closed: strings.Contains(m[2], "(closed)")}
+		for _, site := range registerSitePattern.FindAllStringSubmatch(m[2], -1) {
+			row.sites = append(row.sites, site[1])
+		}
+		rows = append(rows, row)
 	}
-	arity, ok := plaintextMethods[sel.Sel.Name]
-	return ok && len(call.Args) == arity
+	return rows
+}
+
+// registeredSites returns the "ID path:function" pairs the register must name:
+// the residues of the call-site allowlist and the string credentials.
+func registeredSites(residues map[string]bool) map[string]bool {
+	want := map[string]bool{}
+	for residue := range residues {
+		want[residue] = true
+	}
+	for _, c := range stringCredentials {
+		want[c.residue+" "+c.function] = true
+	}
+	return want
+}
+
+// checkRegister compares the register's rows with the "ID path:function" pairs
+// it must name. Each pair needs exactly one row, so no row can be deleted
+// unnoticed, and a row may not name anything else.
+func checkRegister(register string, want map[string]bool) []string {
+	var problems []string
+	named := map[string]int{}
+	for _, row := range parseRegister(register) {
+		if len(row.sites) == 0 && !row.closed {
+			problems = append(problems, fmt.Sprintf("%s: this row names no `pkg/...go:function` and is not (closed):\n%s", residueRegister, row.text))
+		}
+		for _, site := range row.sites {
+			named[row.id+" "+site]++
+		}
+	}
+	for residue, rows := range named {
+		id, site, _ := strings.Cut(residue, " ")
+		if !want[residue] {
+			problems = append(problems, fmt.Sprintf("%s: the %s row for %s is not a listed site", residueRegister, id, site))
+		}
+		if rows > 1 {
+			problems = append(problems, fmt.Sprintf("%s: more than one %s row names %s", residueRegister, id, site))
+		}
+	}
+	for residue := range want {
+		if named[residue] == 0 {
+			id, site, _ := strings.Cut(residue, " ")
+			problems = append(problems, fmt.Sprintf("%s: no %s row names `%s`", residueRegister, id, site))
+		}
+	}
+	sort.Strings(problems)
+	return problems
 }
 
 // funcName renders a declaration as "Func" or "Recv.Method".
@@ -225,8 +519,8 @@ func funcName(fn *ast.FuncDecl) string {
 }
 
 // readResidueAllowlist parses the allowlist into path:function -> count, and
-// the set of residue IDs it uses. A site may appear on several lines, once per
-// call.
+// the set of "ID path:function" residues it lists, leaving out internal sites. A
+// site may appear on several lines, once per call.
 func readResidueAllowlist(t *testing.T, path string) (map[string]int, map[string]bool) {
 	t.Helper()
 	f, err := os.Open(path)
@@ -236,7 +530,7 @@ func readResidueAllowlist(t *testing.T, path string) (map[string]int, map[string
 	defer f.Close()
 
 	sites := map[string]int{}
-	ids := map[string]bool{}
+	residues := map[string]bool{}
 	scanner := bufio.NewScanner(f)
 	for line := 1; scanner.Scan(); line++ {
 		text := scanner.Text()
@@ -252,12 +546,14 @@ func readResidueAllowlist(t *testing.T, path string) (map[string]int, map[string
 			continue
 		}
 		sites[fields[0]]++
-		ids[fields[1]] = true
+		if fields[1] != "internal" {
+			residues[fields[1]+" "+fields[0]] = true
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("read allowlist: %v", err)
 	}
-	return sites, ids
+	return sites, residues
 }
 
 // diffSiteCounts describes how got differs from want, or returns "".

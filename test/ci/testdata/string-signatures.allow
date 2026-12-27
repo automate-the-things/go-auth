@@ -1,0 +1,68 @@
+# Strings in the exported API of pkg/ that are not credentials
+# (gate: test/ci/string_credentials_test.go).
+#
+# One line per string: "path:function value". The value is the parameter's or
+# result's name, or param<n> / result<n> when it has none.
+#
+# Adding a line is a security review. A password, PIN, code, seed, token or
+# secret does not belong here: it goes in an enclave.ByteAccess, or, when it has
+# to be a string, in the test's stringCredentials list.
+
+# User names, client IDs and directory names: they identify, and prove nothing.
+pkg/api/api.go:Handler.Authenticate username
+pkg/api/api.go:HandlerFunc username
+pkg/api/api.go:HandlerFunc.Authenticate username
+pkg/ldap/authenticator.go:Authenticator.Authenticate username
+pkg/ldap/authenticator.go:WithServiceAccount dn
+pkg/ldap/authenticator.go:WithUserDNTemplate template
+pkg/oauth/authenticator.go:Authenticator.Authenticate param2
+pkg/oauth/authenticator.go:Authenticator.AuthenticatePassword username
+pkg/pam/auth.go:Authenticator.Authenticate username
+pkg/pam/auth.go:SessionOpener.Open username
+pkg/radius/authenticator.go:Authenticator.Authenticate username
+pkg/tacacs/authenticator.go:Authenticator.Authenticate username
+pkg/yubikey/authenticator.go:OTPValidator.Validate clientID
+pkg/yubikey/yubicloud_validator.go:HTTPValidator.Validate clientID
+
+# Addresses, networks, service names and provider endpoints.
+pkg/ldap/authenticator.go:NewAuthenticator url
+pkg/oauth/provider.go:Auth0 domain
+pkg/oauth/provider.go:Keycloak baseURL
+pkg/oauth/provider.go:Keycloak realm
+pkg/oauth/provider.go:Okta domain
+pkg/oauth/provider.go:Provider.AuthURL result1
+pkg/oauth/provider.go:Provider.IntrospectionURL result1
+pkg/oauth/provider.go:Provider.Issuer result1
+pkg/oauth/provider.go:Provider.JWKSURL result1
+pkg/oauth/provider.go:Provider.Name result1
+pkg/oauth/provider.go:Provider.TokenURL result1
+pkg/oauth/provider.go:Provider.UserInfoURL result1
+pkg/pam/auth.go:NewAuthenticator service
+pkg/pam/auth.go:SessionOpener.Open service
+pkg/radius/authenticator.go:NewAuthenticator address
+pkg/radius/authenticator.go:WithNetwork network
+pkg/tacacs/authenticator.go:NewAuthenticator addr
+pkg/tacacs/authenticator.go:WithDialContext dial
+pkg/yubikey/yubicloud_validator.go:NewHTTPValidator endpoint
+
+# The authorization URL and what it carries through the user's browser: state,
+# nonce and the caller's own parameters. The PKCE verifier is not in it, only
+# its S256 challenge.
+pkg/oauth/authenticator.go:Authenticator.BuildAuthURL additionalParams
+pkg/oauth/authenticator.go:Authenticator.BuildAuthURL result1
+pkg/oauth/authenticator.go:Authenticator.BuildAuthURL state
+pkg/oauth/authenticator.go:Authenticator.GenerateNonce result1
+pkg/oauth/authenticator.go:Authenticator.GetIdentityClaims nonce
+pkg/oauth/authenticator.go:Authenticator.ValidateIDToken nonce
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE additionalParams
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE authURL
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE state
+
+# Cache keys: the token's SHA-256 fingerprint, never the token.
+pkg/oauth/cache.go:TokenCache.Delete key
+pkg/oauth/cache.go:TokenCache.Get key
+pkg/oauth/cache.go:TokenCache.Set key
+
+# Redacted placeholders.
+pkg/oauth/pkce.go:Verifier.GoString result1
+pkg/oauth/pkce.go:Verifier.String result1
