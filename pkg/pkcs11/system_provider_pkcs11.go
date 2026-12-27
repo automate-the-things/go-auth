@@ -42,6 +42,11 @@ func (nativeProvider) Open(ctx context.Context, cfg Config) (_ Session, err erro
 			<-loginSlot
 		}
 	}()
+	// select picks at random when both cases are ready: do not load the
+	// module for a caller that has already given up.
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	module := pkcs.New(cfg.ModulePath)
 	if module == nil {

@@ -37,3 +37,25 @@ func TestNativeOpenFailureLetsTheNextLoginIn(t *testing.T) {
 		}
 	}
 }
+
+// TestNativeOpenCancelledDoesNotLoadModule: with the slot free and the context
+// already ended, select may still pick the slot. Open must then return the
+// context's error without loading the module, and free the slot. One call can
+// pass by chance, so it runs many.
+func TestNativeOpenCancelledDoesNotLoadModule(t *testing.T) {
+	cfg := Config{ModulePath: filepath.Join(t.TempDir(), "absent.so"), TokenLabel: "token"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := range 200 {
+		session, err := nativeProvider{}.Open(ctx, cfg)
+		if !errors.Is(err, context.Canceled) || session != nil {
+			t.Fatalf("call %d: session = %v, err = %v, want context.Canceled", i, session, err)
+		}
+	}
+	select {
+	case loginSlot <- struct{}{}:
+		<-loginSlot
+	default:
+		t.Fatal("loginSlot still held after cancelled Opens")
+	}
+}
