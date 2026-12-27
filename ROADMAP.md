@@ -40,6 +40,7 @@ Nothing queued.
 
 - **tls-1.3** — TLS 1.3 is the minimum on every connection — [#108](../../issues/108) — open
 - **sbom** — signed SBOM per release and a licence check per pull request — [#107](../../issues/107) — open
+- **release-readiness** — the published tree names nothing internal, and CI keeps it so — [#45](../../issues/45) — open
 
 ## Future
 
@@ -47,6 +48,6 @@ None.
 
 ## Dependencies
 
-- Up: go-enclave — pinned v0.13.11-alpha
+- Up: go-enclave — pinned v0.13.25-alpha
 - Down: go-quicbaas (`pkg/otp`); go-trusted-platform indirectly
 - Standards watch: none pinned
