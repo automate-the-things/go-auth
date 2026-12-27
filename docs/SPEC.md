@@ -37,6 +37,7 @@ go-quicbaas consumes `pkg/otp`; go-trusted-platform consumes the library indirec
 | tls-1.3 | planned | Every TLS connection the library opens or configures requires TLS 1.3 as its minimum version ([#108](../../../issues/108)). | none |
 | sbom | planned | Every released artifact has a signed CycloneDX SBOM. Every pull request checks dependency licences against an allowlist ([#107](../../../issues/107)). | none |
 | docs-match-main | in progress | The SPEC statuses, every docs/<feature>/ folder, the README, the API and SDK reference and the operator guides describe what main does today ([#113](../../../issues/113)). | none |
+| release-readiness | planned | The repository is ready for public release ([#45](../../../issues/45)). The published tree holds no internal addresses, host names, workstation paths or local agent settings, and no workflow that serves only the private development process. CI fails a change that adds one. | none |
 
 ## Interfaces
 
