@@ -8,7 +8,8 @@
   the option out for no service bind ([#128]).
 - `ldapauth.WithTimeout` limits the whole login, not only the connect ([#128]).
 - `ldapauth.WithTLSConfig`: the configuration is copied by `NewAuthenticator`,
-  so changing it afterwards has no effect ([#128]).
+  with its own `RootCAs` pool, certificates and lists, so changing them
+  afterwards has no effect ([#128]).
 - `pkg/ldap`: a login that starts while `Close` is waiting for others fails with
   `ErrClosed` at once instead of waiting too ([#128]).
 

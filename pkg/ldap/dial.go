@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/go-ldap/ldap/v3"
@@ -132,13 +133,54 @@ func clientTLSConfig(cfg *tls.Config, rawURL string) *tls.Config {
 	if cfg == nil {
 		cfg = defaultTLSConfig()
 	}
-	cfg = cfg.Clone()
+	cfg = isolatedTLSConfig(cfg)
 	if cfg.ServerName == "" {
 		if t, err := parseTarget(rawURL); err == nil {
 			cfg.ServerName = t.host
 		}
 	}
 	return cfg
+}
+
+// isolatedTLSConfig is cfg.Clone with its own certificate pools, certificate
+// chains and lists, so that changing the caller's values after construction
+// does not reach the copy. Callbacks, Rand, KeyLogWriter and
+// ClientSessionCache stay shared, and so do private keys and parsed leaves.
+func isolatedTLSConfig(cfg *tls.Config) *tls.Config {
+	c := cfg.Clone()
+	if c.RootCAs != nil {
+		c.RootCAs = c.RootCAs.Clone()
+	}
+	if c.ClientCAs != nil {
+		c.ClientCAs = c.ClientCAs.Clone()
+	}
+	if c.Certificates != nil {
+		certs := make([]tls.Certificate, len(c.Certificates))
+		for i, crt := range c.Certificates {
+			crt.Certificate = cloneByteSlices(crt.Certificate)
+			crt.SignedCertificateTimestamps = cloneByteSlices(crt.SignedCertificateTimestamps)
+			crt.OCSPStaple = slices.Clone(crt.OCSPStaple)
+			crt.SupportedSignatureAlgorithms = slices.Clone(crt.SupportedSignatureAlgorithms)
+			certs[i] = crt
+		}
+		c.Certificates = certs
+	}
+	c.NextProtos = slices.Clone(c.NextProtos)
+	c.CipherSuites = slices.Clone(c.CipherSuites)
+	c.CurvePreferences = slices.Clone(c.CurvePreferences)
+	c.EncryptedClientHelloConfigList = slices.Clone(c.EncryptedClientHelloConfigList)
+	return c
+}
+
+func cloneByteSlices(in [][]byte) [][]byte {
+	if in == nil {
+		return nil
+	}
+	out := make([][]byte, len(in))
+	for i, b := range in {
+		out[i] = slices.Clone(b)
+	}
+	return out
 }
 
 func defaultTLSConfig() *tls.Config {

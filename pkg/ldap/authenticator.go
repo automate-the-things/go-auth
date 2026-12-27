@@ -292,6 +292,11 @@ func (a *Authenticator) Authenticate(ctx context.Context, username string, passw
 	if err != nil {
 		return stepError(ctx, "user bind", err)
 	}
+	// The connection is closed asynchronously when ctx ends, so a success can
+	// arrive after it: a login decided after its deadline does not count.
+	if err := ctx.Err(); err != nil {
+		return stepError(ctx, "user bind", err)
+	}
 
 	return nil
 }
