@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,24 +50,50 @@ func TestNewTokenValidator_Success(t *testing.T) {
 	validator.Close()
 }
 
+// TestNewTokenValidator_InvalidJWKS pins what an unreachable JWKS URL does: the
+// failed first fetch is logged, not returned, so construction succeeds with an
+// empty key set, and a token that is otherwise valid is refused.
 func TestNewTokenValidator_InvalidJWKS(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+
+	// A closed local listener refuses the connection at once.
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	jwksServer.Close()
+
 	config := &Config{
 		Provider:     Google(),
 		ClientID:     "test-client",
 		ClientSecret: sealedForTest(t, "test-secret"),
 		Validation: TokenValidationConfig{
 			Method:  ValidationJWT,
-			JWKSURL: "http://invalid-url-that-does-not-exist.local/jwks",
+			JWKSURL: jwksServer.URL,
 		},
 	}
 
-	httpClient := newDefaultHTTPClient(100*time.Millisecond, nil, false)
-	_, err := newTokenValidator(config, httpClient)
-	// JWKS fetching now happens in background, so it may not fail immediately
-	// Just verify that if it fails, it fails with an appropriate error
-	t.Skip("Skipping - JWKS errors are logged but may not fail initialization")
-	if err == nil {
-		t.Error("Expected error for invalid JWKS URL")
+	httpClient := newDefaultHTTPClient(30*time.Second, nil, false)
+	validator, err := newTokenValidator(config, httpClient)
+	if err != nil {
+		t.Fatalf("newTokenValidator() failed: %v", err)
+	}
+	defer validator.Close()
+
+	token := createTestJWT(t, privateKey, jwt.MapClaims{
+		"sub": "user123",
+		"exp": time.Now().Add(1 * time.Hour).Unix(),
+		"iat": time.Now().Unix(),
+	})
+
+	// Validate one token only: the JWKS client refetches for an unknown key and
+	// rate-limits the next refetch, which would block.
+	claims, err := validator.validate(context.Background(), sealedForTest(t, token))
+	if !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("validate() error = %v, want ErrInvalidToken", err)
+	}
+	if claims != nil {
+		t.Errorf("validate() claims = %+v, want nil", claims)
 	}
 }
 
@@ -679,7 +706,7 @@ func TestValidateRequiredClaims_Missing(t *testing.T) {
 func TestContainsAudience_StringAudience(t *testing.T) {
 	audiences := []string{"client1", "client2", "client3"}
 
-	if !containsAudience(audiences, "client2") {
+	if !containsString(audiences, "client2") {
 		t.Error("Expected to find 'client2' in audiences")
 	}
 }
@@ -687,7 +714,7 @@ func TestContainsAudience_StringAudience(t *testing.T) {
 func TestContainsAudience_NotFound(t *testing.T) {
 	audiences := []string{"client1", "client2", "client3"}
 
-	if containsAudience(audiences, "client4") {
+	if containsString(audiences, "client4") {
 		t.Error("Should not find 'client4' in audiences")
 	}
 }
@@ -695,7 +722,7 @@ func TestContainsAudience_NotFound(t *testing.T) {
 func TestContainsAudience_EmptyList(t *testing.T) {
 	var audiences []string
 
-	if containsAudience(audiences, "client1") {
+	if containsString(audiences, "client1") {
 		t.Error("Should not find audience in empty list")
 	}
 }

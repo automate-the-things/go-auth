@@ -61,17 +61,25 @@ func (dc *discoveryClient) getDiscovery(ctx context.Context, issuer string) (*OI
 		return nil, err
 	}
 
-	// Validate discovery document
-	if err := doc.Validate(); err != nil {
+	if err := dc.storeDiscovery(doc); err != nil {
 		return nil, err
 	}
 
-	// Update cache
-	dc.mu.Lock()
-	dc.cache = doc
-	dc.mu.Unlock()
-
 	return doc, nil
+}
+
+// storeDiscovery validates doc and makes it the cached discovery document. An
+// invalid document leaves the cache as it was.
+func (dc *discoveryClient) storeDiscovery(doc *OIDCDiscoveryConfig) error {
+	if err := doc.Validate(); err != nil {
+		return err
+	}
+
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	dc.cache = doc
+
+	return nil
 }
 
 // fetchDiscovery retrieves the OIDC discovery document from the provider.
@@ -133,15 +141,7 @@ func (dc *discoveryClient) RefreshDiscovery(ctx context.Context, issuer string) 
 		return err
 	}
 
-	if err := doc.Validate(); err != nil {
-		return err
-	}
-
-	dc.mu.Lock()
-	dc.cache = doc
-	dc.mu.Unlock()
-
-	return nil
+	return dc.storeDiscovery(doc)
 }
 
 // GetCachedDiscovery returns the cached discovery document without fetching.
@@ -153,13 +153,5 @@ func (dc *discoveryClient) GetCachedDiscovery() *OIDCDiscoveryConfig {
 
 // SetDiscovery manually sets the discovery document (for testing or manual configuration).
 func (dc *discoveryClient) SetDiscovery(doc *OIDCDiscoveryConfig) error {
-	if err := doc.Validate(); err != nil {
-		return err
-	}
-
-	dc.mu.Lock()
-	defer dc.mu.Unlock()
-	dc.cache = doc
-
-	return nil
+	return dc.storeDiscovery(doc)
 }

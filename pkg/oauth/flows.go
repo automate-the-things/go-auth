@@ -41,6 +41,26 @@ func (f *flowHandler) clientSecretFields() []sealedFormField {
 	return []sealedFormField{{name: "client_secret", value: f.config.ClientSecret}}
 }
 
+// authorizationCodeFields returns the public form fields of an authorization
+// code exchange, with or without PKCE.
+func (f *flowHandler) authorizationCodeFields(code string) url.Values {
+	data := url.Values{}
+	data.Set("grant_type", "authorization_code")
+	data.Set("code", code)
+	data.Set("client_id", f.config.ClientID)
+	data.Set("redirect_uri", f.config.RedirectURL)
+
+	return data
+}
+
+// setScope adds the configured scopes to values, space-separated. With none
+// configured the parameter is left out.
+func (f *flowHandler) setScope(values url.Values) {
+	if len(f.config.Scopes) > 0 {
+		values.Set("scope", strings.Join(f.config.Scopes, " "))
+	}
+}
+
 // exchangeAuthorizationCode exchanges an authorization code for tokens without
 // PKCE.
 func (f *flowHandler) exchangeAuthorizationCode(ctx context.Context, code string) (*Token, error) {
@@ -48,13 +68,7 @@ func (f *flowHandler) exchangeAuthorizationCode(ctx context.Context, code string
 		return nil, fmt.Errorf("%w: authorization code is required", ErrTokenExchangeFailed)
 	}
 
-	data := url.Values{}
-	data.Set("grant_type", "authorization_code")
-	data.Set("code", code)
-	data.Set("client_id", f.config.ClientID)
-	data.Set("redirect_uri", f.config.RedirectURL)
-
-	return f.postTokenRequest(ctx, data, f.clientSecretFields())
+	return f.postTokenRequest(ctx, f.authorizationCodeFields(code), f.clientSecretFields())
 }
 
 // exchangeAuthorizationCodePKCE exchanges an authorization code for tokens with
@@ -77,14 +91,8 @@ func (f *flowHandler) exchangeAuthorizationCodePKCE(ctx context.Context, code st
 		return nil, errors.Join(ErrTokenExchangeFailed, err)
 	}
 
-	data := url.Values{}
-	data.Set("grant_type", "authorization_code")
-	data.Set("code", code)
-	data.Set("client_id", f.config.ClientID)
-	data.Set("redirect_uri", f.config.RedirectURL)
-
 	sealed := append(f.clientSecretFields(), sealedFormField{name: "code_verifier", value: verifier})
-	return f.postTokenRequest(ctx, data, sealed)
+	return f.postTokenRequest(ctx, f.authorizationCodeFields(code), sealed)
 }
 
 // authenticateClientCredentials performs the client credentials flow. The
@@ -94,9 +102,7 @@ func (f *flowHandler) authenticateClientCredentials(ctx context.Context) (*Token
 	data.Set("grant_type", "client_credentials")
 	data.Set("client_id", f.config.ClientID)
 
-	if len(f.config.Scopes) > 0 {
-		data.Set("scope", strings.Join(f.config.Scopes, " "))
-	}
+	f.setScope(data)
 
 	return f.postTokenRequest(ctx, data, []sealedFormField{
 		{name: "client_secret", value: f.config.ClientSecret},
@@ -115,9 +121,7 @@ func (f *flowHandler) authenticatePassword(ctx context.Context, username string,
 	data.Set("username", username)
 	data.Set("client_id", f.config.ClientID)
 
-	if len(f.config.Scopes) > 0 {
-		data.Set("scope", strings.Join(f.config.Scopes, " "))
-	}
+	f.setScope(data)
 
 	return f.postTokenRequest(ctx, data, []sealedFormField{
 		{name: "password", value: password},
@@ -136,9 +140,7 @@ func (f *flowHandler) refreshToken(ctx context.Context, refreshToken enclave.Byt
 	data.Set("grant_type", "refresh_token")
 	data.Set("client_id", f.config.ClientID)
 
-	if len(f.config.Scopes) > 0 {
-		data.Set("scope", strings.Join(f.config.Scopes, " "))
-	}
+	f.setScope(data)
 
 	sealed := append([]sealedFormField{{name: "refresh_token", value: refreshToken}}, f.clientSecretFields()...)
 	return f.postTokenRequest(ctx, data, sealed)
@@ -299,7 +301,6 @@ func newFormRequest(ctx context.Context, target string, body []byte) (*http.Requ
 	return req, reader, nil
 }
 
-// buildAuthURL builds the authorization URL for the authorization code flow.
 // reservedAuthParams are the authorization-request parameters this package owns.
 // A caller that could set them through additionalParams could decouple the URL
 // from the state and PKCE verifier the caller was handed — the code_challenge
@@ -315,6 +316,7 @@ var reservedAuthParams = map[string]struct{}{
 	"code_challenge_method": {},
 }
 
+// buildAuthURL builds the authorization URL for the authorization code flow.
 func (f *flowHandler) buildAuthURL(state string, codeChallenge string, additionalParams map[string]string) (string, error) {
 	for key := range additionalParams {
 		if _, reserved := reservedAuthParams[key]; reserved {
@@ -328,9 +330,7 @@ func (f *flowHandler) buildAuthURL(state string, codeChallenge string, additiona
 	params.Set("response_type", "code")
 	params.Set("state", state)
 
-	if len(f.config.Scopes) > 0 {
-		params.Set("scope", strings.Join(f.config.Scopes, " "))
-	}
+	f.setScope(params)
 
 	// Add PKCE challenge if provided
 	if codeChallenge != "" {
