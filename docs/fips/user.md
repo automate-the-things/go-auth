@@ -106,7 +106,7 @@ if err != nil {
 defer auth.Close()
 ```
 
-See the [OTP guide](../otp.md) for the full enrollment steps.
+See the [OTP guide](../otp/user.md#enroll-a-user) for the full enrollment steps.
 
 ## Use a YubiKey without YubiCloud
 
@@ -122,7 +122,7 @@ type OTPValidator interface {
 
 Pass it as the second argument to `yubikey.NewAuthenticator`. If you pass `nil`,
 the package default is used, which is YubiCloud unless you replaced it. See the
-[YubiKey guide](../yubikey.md) for the rest of the setup.
+[YubiKey guide](../yubikey/user.md) for the rest of the setup.
 
 ## Troubleshooting
 
@@ -134,4 +134,4 @@ the package default is used, which is YubiCloud unless you replaced it. See the
 | Refusals, but `GODEBUG` is not set in the environment | The main package may contain a `//go:debug fips140=only` directive, or the main module's `go.mod` a `godebug fips140=only` line |
 | No refusal although the binary was built with `GOFIPS140=latest` | That build setting alone gives `fips140=on`, which still permits MD5 and SHA-1 |
 | One-time codes are rejected after changing the algorithm | The user enrolled with the old one. Enroll the user again |
-| An error matching `enclave.ErrLockedMemoryUnavailable` | Not a FIPS problem: the system refused to lock memory. See [operational requirements](../credentials.md#operational-requirements) |
+| An error matching `enclave.ErrLockedMemoryUnavailable` | Not a FIPS problem: the system refused to lock memory. See [operational requirements](../credential-memory/user.md#operational-requirements) |
