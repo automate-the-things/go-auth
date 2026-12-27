@@ -54,6 +54,9 @@ if err != nil {
 
 `uri` contains the seed. Render it, drop it, and never log it.
 
+`Issuer` and `AccountName` are what the authenticator app shows. Neither may
+contain a colon: `ProvisioningURI` returns `ErrInvalidConfig` if one does.
+
 Render `uri` as a QR code for the user to scan, over TLS only. go-auth has no QR
 code support. With the third-party `github.com/skip2/go-qrcode`:
 
@@ -205,6 +208,7 @@ configured counter is tried, so call `ValidateCounter` yourself instead.
 | `ErrFIPSUnsupported` | FIPS is enforced and the enrollment uses SHA-1, names no algorithm, or has a seed under 14 bytes |
 | `ErrLockedMemoryUnavailable` | The locked-memory limit is too low; see [credential memory](../credentials.md#operational-requirements) |
 | `ErrEnclaveDestroyed` | The authenticator was closed, or a seed or code was used after it was destroyed. If `ErrMissingCode` is also present, it is the code |
+| `ErrInvalidConfig` from `ProvisioningURI` | The issuer or the account name contains a colon |
 | `ErrInvalidConfig` from `DecodeSeed` | The stored seed is empty, cut short or not clean base32; remove spaces inside it |
 
 Runnable programs: [totp_example.go](../../examples/otp/totp_example.go) and
