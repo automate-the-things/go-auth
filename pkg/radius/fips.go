@@ -5,11 +5,12 @@
 // to start with a typed error.
 //
 // This file is that gate. It exists because there is no approved RADIUS: RFC
-// 2865 §3 authenticates every packet with MD5 and RFC 2869 §5.14 signs it with
-// HMAC-MD5, and RadSec (RFC 6614) only wraps the same packet in TLS. Without
-// the gate a FIPS-activated deployment configured for RADIUS starts happily and
-// panics inside crypto/hmac on the first Access-Request — a runtime crash on a
-// login path instead of a refusal at startup.
+// 2865 authenticates every reply (§3) and hides the PAP password (§5.2) with
+// MD5, RFC 2869 §5.14 signs EAP packets with HMAC-MD5, and RadSec (RFC 6614)
+// only wraps the same packet in TLS. Without the gate a FIPS-activated
+// deployment configured for RADIUS starts happily and panics inside crypto/md5
+// or crypto/hmac on the first Access-Request — a runtime crash on a login path
+// instead of a refusal at startup.
 //
 // It is the only FIPS mechanism in this package. There is no FIPS-only build:
 // the one build contains RADIUS and refuses to run it when FIPS is activated.
@@ -26,10 +27,10 @@ import (
 // ErrFIPSUnsupported reports that the process is running under Go's FIPS
 // 140-only mode, in which the RADIUS backend cannot operate at all.
 //
-// Every RADIUS packet carries an MD5 Request/Response Authenticator (RFC 2865
-// §3) and an HMAC-MD5 Message-Authenticator (RFC 2869 §5.14), so there is no
-// configuration, transport or option that avoids the primitive — RadSec
-// included. A caller that must authenticate under FIPS 140-3 uses a different
+// RADIUS authenticates every reply with MD5 (RFC 2865 §3), hides the PAP
+// password with MD5 (RFC 2865 §5.2) and signs EAP packets with HMAC-MD5 (RFC
+// 2869 §5.14), so there is no configuration, transport or option that avoids
+// the primitive — RadSec included. A caller that must authenticate under FIPS 140-3 uses a different
 // backend; see docs/fips.md.
 var ErrFIPSUnsupported = errors.New("radius: unavailable under FIPS 140-only mode: " +
 	"RFC 2865 §3 authenticates every packet with MD5 and RFC 2869 §5.14 signs it with HMAC-MD5, " +
