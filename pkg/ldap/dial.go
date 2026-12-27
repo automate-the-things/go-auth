@@ -20,11 +20,6 @@ const defaultLDAPISocket = "/var/run/slapd/ldapi"
 // errMissingHost refuses a network URL that names no host.
 var errMissingHost = errors.New("url names no host")
 
-// errLDAPINul refuses an ldapi URL whose decoded socket path, or the base DN
-// after it, holds a NUL byte: the kernel ends a socket path at the first NUL,
-// so the dial would reach another socket than the URL names.
-var errLDAPINul = fmt.Errorf("%w: a NUL byte is not allowed", ErrInvalidLDAPIURL)
-
 // target is what an LDAP URL says to connect to.
 type target struct {
 	network string
@@ -33,16 +28,24 @@ type target struct {
 	tls     bool   // TLS from the first byte
 }
 
-// parseTarget accepts the URLs go-ldap's DialURL accepts.
+// parseTarget selects what go-ldap's DialURL dials for rawURL, by the same
+// rules, and reports the URLs it refuses.
 func parseTarget(rawURL string) (target, error) {
-	// net/url rejects the percent-encoded socket path an ldapi URL carries as
-	// its host.
-	if scheme, rest, ok := strings.Cut(rawURL, "://"); ok && strings.EqualFold(scheme, "ldapi") {
-		return parseSocketTarget(rest)
-	}
-	u, err := url.Parse(rawURL)
+	u, err := parseLDAPURL(rawURL)
 	if err != nil {
 		return target{}, err
+	}
+	if u.Scheme == "ldapi" {
+		// As go-ldap: the host is the socket, or else the path; neither, or
+		// the path "/", selects the default socket.
+		socket := u.Host
+		if socket == "" {
+			socket = u.Path
+		}
+		if socket == "" || socket == "/" {
+			socket = defaultLDAPISocket
+		}
+		return target{network: "unix", address: socket}, nil
 	}
 	t := target{network: "tcp", host: u.Hostname()}
 	if t.host == "" {
@@ -66,47 +69,25 @@ func parseTarget(rawURL string) (target, error) {
 	return t, nil
 }
 
-func parseSocketTarget(rest string) (target, error) {
-	// A query or fragment would be dropped silently, and a client that
-	// treats it as part of the path would reach another socket: neither is
-	// accepted.
-	if strings.ContainsAny(rest, "?#") {
-		return target{}, fmt.Errorf("%w: a query or fragment is not allowed", ErrInvalidLDAPIURL)
+// parseLDAPURL is go-ldap's: a URL that starts with "ldapi://" carries its
+// socket path percent-encoded as its host, which net/url refuses. Up to the
+// first "/" is unescaped and is the host; the rest is the path, as written.
+// Any other URL, including another spelling of the ldapi scheme, is parsed by
+// net/url.
+func parseLDAPURL(rawURL string) (*url.URL, error) {
+	rest, ok := strings.CutPrefix(rawURL, "ldapi://")
+	if !ok {
+		return url.Parse(rawURL)
 	}
-	// The authority, up to the first "/", may carry the socket path
-	// percent-encoded; net/url refuses that in a host, so it is unescaped
-	// here. It must name an absolute path: anything else is a host, which a
-	// Unix socket does not have.
-	authority, path, hasPath := strings.Cut(rest, "/")
-	socket, err := url.PathUnescape(authority)
+	host, path := rest, ""
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		host, path = rest[:i], rest[i:]
+	}
+	host, err := url.PathUnescape(host)
 	if err != nil {
-		return target{}, fmt.Errorf("%w: %w", ErrInvalidLDAPIURL, err)
+		return nil, err
 	}
-	if strings.ContainsRune(socket, 0) {
-		return target{}, errLDAPINul
-	}
-	if socket != "" && !strings.HasPrefix(socket, "/") {
-		return target{}, fmt.Errorf("%w: a host is not allowed, encode the socket path or give it as the path", ErrInvalidLDAPIURL)
-	}
-	// The path is unescaped by net/url, which refuses a malformed escape. It
-	// names the socket when the authority does not; after an encoded socket
-	// path it is the base DN and is ignored.
-	if hasPath {
-		u, err := url.Parse("ldapi:///" + path)
-		if err != nil {
-			return target{}, fmt.Errorf("%w: %w", ErrInvalidLDAPIURL, err)
-		}
-		if strings.ContainsRune(u.Path, 0) {
-			return target{}, errLDAPINul
-		}
-		if socket == "" && u.Path != "/" {
-			socket = u.Path
-		}
-	}
-	if socket == "" {
-		socket = defaultLDAPISocket
-	}
-	return target{network: "unix", address: socket}, nil
+	return &url.URL{Scheme: "ldapi", Host: host, Path: path}, nil
 }
 
 // boundConn is a go-ldap connection that lives no longer than a context.

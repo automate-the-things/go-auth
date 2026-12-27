@@ -130,10 +130,6 @@ var (
 	ErrInvalidTemplate = errors.New("ldap: user DN template must contain exactly one %s and no other verb")
 	// ErrEmptyURL indicates NewAuthenticator was given no LDAP URL.
 	ErrEmptyURL = errors.New("ldap: url must not be empty")
-	// ErrInvalidLDAPIURL indicates NewAuthenticator was given an ldapi URL that
-	// names no socket path it can use: one with a query, a fragment, a host
-	// instead of a percent-encoded absolute path, or a malformed escape.
-	ErrInvalidLDAPIURL = errors.New("ldap: invalid ldapi url")
 	// ErrMissingCredentials indicates Authenticate was called without a
 	// username or without a live password enclave. A destroyed password also
 	// matches enclave.ErrEnclaveDestroyed.
@@ -172,13 +168,9 @@ func NewAuthenticator(url string, opts ...Option) (*Authenticator, error) {
 		return nil, credential.DestroyAll(err, auth.servicePassword)
 	}
 
-	// The URL is parsed once, here. An ldapi URL that names no usable socket is
-	// refused now; for another URL that does not parse, the dial reports the
-	// error, as go-ldap's DialURL does.
+	// The URL is parsed once, here; the dial uses the result and reports a
+	// URL that does not parse.
 	auth.target, auth.targetErr = parseTarget(url)
-	if errors.Is(auth.targetErr, ErrInvalidLDAPIURL) {
-		return nil, credential.DestroyAll(auth.targetErr, auth.servicePassword)
-	}
 	if auth.target.tls {
 		auth.implicitTLS = true
 		auth.startTLS = false
