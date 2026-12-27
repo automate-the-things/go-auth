@@ -204,7 +204,8 @@ RUN set -eu; \
 COPY --from=it-tools /out/hydra /usr/local/bin/hydra
 
 # PAM (pkg/pam/Dockerfile): the service go-auth-test and the accounts the
-# suite logs in with. The service runs as dev, and pam_unix run by a user other
+# suite logs in with: pamuser, expireduser (expired), otheruser, lockeduser
+# (locked) and changeuser (password change required). The service runs as dev, and pam_unix run by a user other
 # than root reads /etc/shadow itself or not at all: its setgid helper gains no
 # group under no-new-privileges. dev is therefore in the shadow group; the only
 # passwords in this image are the test accounts'.
@@ -214,6 +215,14 @@ RUN set -eu; \
     useradd -M -s /usr/sbin/nologin expireduser; \
     echo 'expireduser:secretpw' | chpasswd; \
     chage -E 0 expireduser; \
+    useradd -M -s /usr/sbin/nologin otheruser; \
+    echo 'otheruser:otherpw' | chpasswd; \
+    useradd -M -s /usr/sbin/nologin lockeduser; \
+    echo 'lockeduser:secretpw' | chpasswd; \
+    usermod -L lockeduser; \
+    useradd -M -s /usr/sbin/nologin changeuser; \
+    echo 'changeuser:secretpw' | chpasswd; \
+    chage -d 0 changeuser; \
     printf 'auth    required    pam_unix.so\naccount required    pam_unix.so\n' > /etc/pam.d/go-auth-test; \
     usermod -a -G shadow,freerad dev
 

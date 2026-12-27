@@ -529,9 +529,10 @@ type launcherSandbox struct {
 }
 
 type launcherResult struct {
-	status int
-	out    string
-	goArgs string // "<CGO_ENABLED> <go arguments>", empty when go was not run
+	status  int
+	out     string
+	goArgs  string // "<CGO_ENABLED> <go arguments>", empty when go was not run
+	started string // the fake daemons that were started, one per line
 }
 
 func newLauncherSandbox(t *testing.T) *launcherSandbox {
@@ -553,8 +554,8 @@ func newLauncherSandbox(t *testing.T) *launcherSandbox {
 	}
 	fakes := map[string]string{
 		"go":     "#!/bin/sh\nprintf '%s %s\\n' \"$CGO_ENABLED\" \"$*\" >\"$FAKE_GO_ARGS\"\ncat \"$FAKE_GO_OUTPUT\"\nexit \"$FAKE_GO_STATUS\"\n",
-		"swtpm":  "#!/bin/sh\nexec sleep 60\n",
-		"socat":  "#!/bin/sh\nexec sleep 60\n",
+		"swtpm":  "#!/bin/sh\necho swtpm >>\"$FAKE_STARTED\"\nexec sleep 60\n",
+		"socat":  "#!/bin/sh\necho socat >>\"$FAKE_STARTED\"\nexec sleep 60\n",
 		"stdin0": "#!/bin/sh\ncat >/dev/null\n",
 	}
 	for _, tool := range []string{"tpm2_createprimary", "tpm2_evictcontrol", "tpm2_flushcontext", "tpm2_create", "tpm2_load", "tpm2_pcrread", "tpm2_createpolicy", "tpm2_dictionarylockout", "tpm2_getcap"} {
@@ -587,7 +588,9 @@ func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env 
 	if err := os.WriteFile(output, []byte(goOutput), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	started := filepath.Join(sb.dir, "started")
 	_ = os.Remove(goArgs)
+	_ = os.Remove(started)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", append([]string{filepath.Join(devcontainerDir, "run-suite.sh")}, args...)...)
@@ -599,6 +602,7 @@ func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env 
 		"RUN_SUITE_TPM_DEVICE="+filepath.Join(sb.dir, "no-dev", "tpmrm0"),
 		"FAKE_GO_OUTPUT="+output,
 		"FAKE_GO_ARGS="+goArgs,
+		"FAKE_STARTED="+started,
 		fmt.Sprintf("FAKE_GO_STATUS=%d", goStatus),
 	)
 	cmd.Env = append(cmd.Env, env...)
@@ -614,6 +618,9 @@ func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env 
 	}
 	if b, err := os.ReadFile(goArgs); err == nil {
 		res.goArgs = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile(started); err == nil {
+		res.started = strings.TrimSpace(string(b))
 	}
 	return res
 }
@@ -633,6 +640,7 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 		status   int
 		want     string
 		goArgs   string // checked when set; "-" means go must not run
+		noDaemon bool   // no fake daemon may have started
 	}{
 		{name: "failed run", args: []string{"otp"}, goOutput: "=== RUN   TestA\n--- FAIL: TestA (0.00s)\nFAIL\n", goStatus: 1,
 			status: 1, want: "run-suite: FAILED otp: go test exited 1"},
@@ -656,14 +664,19 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 			status: 0, want: "run-suite: PASSED auth", goArgs: "1 test -count=1 -v -tags integration pkcs11 ./test/integration/auth"},
 		{name: "tpm2 refused", args: []string{"tpm2"}, goOutput: pass, tpm: true,
 			env: func(sb *launcherSandbox) []string {
-				return []string{"RUN_SUITE_TPM_DEVICE=" + sb.notADir(t) + "/tpmrm0"}
+				return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t), "RUN_SUITE_TPM_DEVICE=" + sb.notADir(t) + "/tpmrm0"}
 			},
 			status: 3, want: "run-suite: REFUSED tpm2: the simulator started and was provisioned", goArgs: "-"},
 		{name: "tpm2 with a skipped subtest", args: []string{"tpm2"}, goOutput: subtestSkip, tpm: true,
 			env: func(sb *launcherSandbox) []string {
-				return []string{"RUN_SUITE_TPM_DEVICE=" + filepath.Join(sb.dir, "tpmrm0")}
+				return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t), "RUN_SUITE_TPM_DEVICE=" + filepath.Join(sb.dir, "tpmrm0")}
 			},
 			status: 1, want: "run-suite: FAILED tpm2: a test was skipped"},
+		{name: "tpm2 without the SoftHSM module", args: []string{"tpm2"}, goOutput: pass, tpm: true,
+			env: func(sb *launcherSandbox) []string {
+				return []string{"RUN_SUITE_TPM_DEVICE=" + filepath.Join(sb.dir, "tpmrm0")}
+			},
+			status: 1, want: "run-suite: FAILED tpm2: the SoftHSM module", goArgs: "-", noDaemon: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sb := newLauncherSandbox(t)
@@ -680,6 +693,9 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 			}
 			if !strings.Contains(res.out, tc.want) {
 				t.Errorf("output lacks %q", tc.want)
+			}
+			if tc.noDaemon && res.started != "" {
+				t.Errorf("daemons started before the failure: %q", res.started)
 			}
 			switch tc.goArgs {
 			case "":
@@ -779,7 +795,7 @@ func TestDevcontainer_ComposeWrapperRefusesSecretsInTheCheckout(t *testing.T) {
 		const nested, hard = "is inside the build context", "hard links; another name for it may be inside the build context"
 		for _, tc := range []struct {
 			name, wrapper, file string
-			refusal            string // empty: the file must reach compose
+			refusal             string // empty: the file must reach compose
 		}{
 			{"file inside the checkout", wrapper, inside, nested},
 			{"symlink to a file inside", wrapper, filepath.Join(outside, "link-to-inside"), nested},
@@ -862,5 +878,36 @@ func TestDevcontainer_HydraPinIsTheSQLiteBuild(t *testing.T) {
 				t.Errorf("the build without SQLite for %s was not caught", arch)
 			}
 		})
+	}
+}
+
+// TestDevcontainer_PAMAccounts: the image makes every account the pam suite
+// logs in with, in the state the tests expect, and suite_pam checks for each.
+func TestDevcontainer_PAMAccounts(t *testing.T) {
+	dockerfile := readText(t, devcontainerFile)
+	launcher := readText(t, filepath.Join(devcontainerDir, "run-suite.sh"))
+	getent := regexp.MustCompile(`(?m)^\s*getent passwd ([a-z ]+) >/dev/null \|\|$`).FindStringSubmatch(launcher)
+	if getent == nil {
+		t.Fatal("suite_pam has no getent passwd check")
+	}
+	checked := map[string]bool{}
+	for _, a := range strings.Fields(getent[1]) {
+		checked[a] = true
+	}
+	for _, a := range []struct{ name, password, state string }{
+		{"pamuser", "secretpw", ""},
+		{"expireduser", "secretpw", "chage -E 0 expireduser"},
+		{"otheruser", "otherpw", ""},
+		{"lockeduser", "secretpw", "usermod -L lockeduser"},
+		{"changeuser", "secretpw", "chage -d 0 changeuser"},
+	} {
+		for _, want := range []string{"useradd -M -s /usr/sbin/nologin " + a.name + ";", "echo '" + a.name + ":" + a.password + "' | chpasswd;", a.state} {
+			if want != "" && !strings.Contains(dockerfile, want) {
+				t.Errorf("the Dockerfile lacks %q", want)
+			}
+		}
+		if !checked[a.name] {
+			t.Errorf("suite_pam does not check for the account %s", a.name)
+		}
 	}
 }
