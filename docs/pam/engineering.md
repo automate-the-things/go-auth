@@ -68,7 +68,8 @@ failures unwrapped, as `Error` values of `github.com/msteinert/pam/v2`. Code
 built with cgo can match them with `errors.Is`, for example `ErrAuth`,
 `ErrUserUnknown`, `ErrAcctExpired` or `ErrNewAuthtokReqd`. The errors for a
 refused prompt are not exported. The module that asked decides which PAM error
-follows, for example `ErrConv`. The text comes from the platform's libpam.
+follows, for example `ErrConv`. `pam_unix` reports a locked password as `ErrAuth`,
+the same as a wrong one. The text comes from the platform's libpam.
 
 ## Observability
 
@@ -78,13 +79,14 @@ The package emits no logs or metrics. PAM modules log to the host's system log.
 
 | Command | Covers |
 |---|---|
-| `make pam-test` | Unit tests without cgo, using fake openers |
+| `make pam-test` | Unit tests without cgo, using fake openers, and the error for a missing system opener |
+| `make test-race` | The unit tests with cgo, which add the answer to every prompt style. Needs the PAM headers |
 | `make pam-integration-test` | Tests in `test/integration/pam` with the `integration` build tag, in Docker, against real libpam and `pam_unix` |
 
 The integration suite covers success, a wrong password, an unknown user, an
-expired account, cancellation before the call, password borrowing and a
-destroyed password. It is the only suite that runs the libpam code. No test
-covers the error for a missing system opener, or a refused prompt.
+expired account, a locked account, a password that must be changed, concurrent
+logins, cancellation before the call, password borrowing and a destroyed
+password. It is the only suite that runs a libpam transaction.
 
 To test code that uses this package, pass a fake `SessionOpener`. It works with
 and without cgo:
