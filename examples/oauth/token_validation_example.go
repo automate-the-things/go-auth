@@ -54,7 +54,8 @@ func googleExample() {
 			Audience:       "your-google-client-id.apps.googleusercontent.com", // The ClientID above
 			RequiredClaims: []string{"exp"},                                    // Reject a token with no expiry
 		},
-		// Enable caching to avoid repeated JWKS fetches
+		// Cache the claims of valid tokens: a token seen again within the TTL
+		// is not verified again. This does not cache the JWKS.
 		Cache: oauth.CacheConfig{
 			Enabled: true,
 			MaxSize: 1000,
@@ -76,8 +77,9 @@ func googleExample() {
 	//   2. Mobile app Google authentication
 	//   3. Server-to-server OAuth flow
 	//
-	// Seal it as soon as it is read from the request: ValidateToken borrows
-	// the enclave and never sees a plaintext string.
+	// Seal it as soon as it is read from the request. ValidateToken borrows
+	// the enclave; the JWT parser needs a string, so it makes a short-lived
+	// plaintext copy.
 	token, err := enclave.NewMemory([]byte("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...")) // Truncated for example
 	if err != nil {
 		log.Fatalf("Failed to seal token: %v", err)
@@ -87,8 +89,8 @@ func googleExample() {
 	fmt.Println("Validating Google ID token...")
 
 	// Validate the token
-	// This will:
-	//   1. Fetch the JWKS from Google (or use cached keys)
+	// For a token that is not in the cache this will:
+	//   1. Find the signing key in Google's JWKS, which NewAuthenticator loaded
 	//   2. Verify the token signature
 	//   3. Validate issuer, audience, and expiration
 	//   4. Extract claims
@@ -103,7 +105,7 @@ func googleExample() {
 		fmt.Println()
 		fmt.Println("To get started:")
 		fmt.Println("  1. Create project: https://console.cloud.google.com")
-		fmt.Println("  2. Enable Google Sign-In API")
+		fmt.Println("  2. Configure the OAuth consent screen")
 		fmt.Println("  3. Create OAuth 2.0 credentials")
 		fmt.Println("  4. Implement Google Sign-In on your frontend")
 		fmt.Println("  5. Send the ID token to your backend for validation")
@@ -184,7 +186,7 @@ func apiIntegrationExample() {
 	fmt.Println("Token validation features:")
 	fmt.Println("  - No password storage required")
 	fmt.Println("  - Cryptographic verification of token authenticity")
-	fmt.Println("  - Claims-based access control")
-	fmt.Println("  - Automatic key rotation via JWKS")
-	fmt.Println("  - Performance optimization with caching")
+	fmt.Println("  - ValidateToken returns the claims, for your own access decisions; Login does not")
+	fmt.Println("  - Signing keys refreshed automatically from the JWKS URL")
+	fmt.Println("  - Optional cache for the claims of valid tokens")
 }

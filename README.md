@@ -23,7 +23,7 @@ supply.
 | [OTP](docs/otp/user.md) | `pkg/otp` | Generates and checks TOTP and HOTP codes |
 | [PAM](docs/pam/user.md) | `pkg/pam` | Authenticates against the system's PAM stack |
 | [PKCS #11](docs/pkcs11/user.md) | `pkg/pkcs11` | Logs in to a smart card or HSM with a PIN |
-| [RADIUS](docs/radius/user.md) | `pkg/radius` | PAP and EAP-TLS, over UDP or TLS (RadSec). For EAP-TLS, the server must offer it as its first EAP method |
+| [RADIUS](docs/radius/user.md) | `pkg/radius` | PAP and EAP-TLS, over UDP or TLS (RadSec). For EAP-TLS, the server must have it enabled |
 | [TACACS+](docs/tacacs/user.md) | `pkg/tacacs` | ASCII login at a chosen privilege level |
 | [TPM 2.0](docs/tpm2/user.md) | `pkg/tpm2` | Unseals a PCR-bound object through a TPM provider that you supply |
 | [YubiKey OTP](docs/yubikey/user.md) | `pkg/yubikey` | Checks a YubiKey one-time password with YubiCloud or your own validator |

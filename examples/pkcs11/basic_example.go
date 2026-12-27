@@ -158,7 +158,7 @@ func slotExample() {
 
 	fmt.Println("✓ Authentication successful!")
 	fmt.Println()
-	fmt.Println("PKCS#11 use cases:")
+	fmt.Println("What PKCS#11 devices are used for (this package only checks a PIN):")
 	fmt.Println("  - Hardware Security Modules (HSMs)")
 	fmt.Println("  - Smart cards and USB tokens")
 	fmt.Println("  - YubiKey PIV")

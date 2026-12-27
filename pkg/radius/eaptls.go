@@ -295,16 +295,27 @@ func (s *eapTLSSession) handleChallenge(ctx context.Context, resp *radiuslib.Pac
 
 	s.checkHandshakeResult()
 
-	switch msg.Type {
-	case eapTypeIdentity:
+	switch {
+	case msg.Type == eapTypeIdentity:
 		return &eapMessage{
 			Code:       eapCodeResponse,
 			Identifier: msg.Identifier,
 			Type:       eapTypeIdentity,
 			Data:       []byte(s.identity),
 		}, nil
-	case eapTypeTLS:
+	case msg.Type == eapTypeTLS:
 		return s.handleTLSRequest(ctx, msg)
+	case msg.Type >= eapTypeFirstMethod && !s.handshakeOnce:
+		// The server offers another method: ask for EAP-TLS (RFC 3748
+		// §5.3.1). Once EAP-TLS has started the server may not change method
+		// (§2.1), so the same Request is then an error. A server that never
+		// offers EAP-TLS is stopped by maxEAPTLSRoundTrips.
+		return &eapMessage{
+			Code:       eapCodeResponse,
+			Identifier: msg.Identifier,
+			Type:       eapTypeNak,
+			Data:       []byte{eapTypeTLS},
+		}, nil
 	default:
 		return nil, fmt.Errorf("radius: unsupported EAP type %d", msg.Type)
 	}

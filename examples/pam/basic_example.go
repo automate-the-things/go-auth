@@ -9,8 +9,8 @@
 //
 //	go run basic_example.go
 //
-// Note: This example requires PAM libraries to be installed and the binary
-// must be built with CGO enabled (CGO_ENABLED=1).
+// Note: This example requires the PAM headers and library (libpam0g-dev on
+// Debian/Ubuntu) and must be built with CGO enabled (CGO_ENABLED=1).
 package main
 
 import (
@@ -56,12 +56,13 @@ func main() {
 	fmt.Printf("Authenticating user: %s\n", username)
 
 	// Perform authentication
-	// PAM will check the credentials against the system's authentication stack
+	// PAM checks the credentials, then whether the account may log in. The
+	// context is checked before the PAM calls; it does not interrupt them
 	err = auth.Authenticate(ctx, username, password)
 	if err != nil {
 		log.Printf("Authentication failed: %v", err)
 		fmt.Println("\nNote: This example requires:")
-		fmt.Println("  1. PAM libraries installed (libpam-dev on Debian/Ubuntu)")
+		fmt.Println("  1. PAM libraries installed (libpam0g-dev on Debian/Ubuntu)")
 		fmt.Println("  2. CGO enabled: CGO_ENABLED=1 go build")
 		fmt.Println("  3. Valid system user credentials")
 		fmt.Println("  4. Appropriate permissions to access PAM")

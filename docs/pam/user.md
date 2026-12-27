@@ -102,6 +102,8 @@ The context is checked before and after the PAM transaction opens, not once
 authentication starts. A deadline cannot interrupt a PAM module, so set timeouts
 for slow directories in the module's own configuration.
 
+One authenticator can check several logins at the same time.
+
 [Credentials](../credential-memory/user.md) explains how to load passwords safely. A
 runnable program is in `examples/pam/basic_example.go`.
 
@@ -138,7 +140,7 @@ err = service.Login(ctx, api.LoginRequest{
 | Every login fails | That the service file exists and is readable, and that the service works outside your program: `pamtester myapp alice authenticate acct_mgmt` |
 | Logins work as root but not as the service user | The privileges the modules need. Prefer group membership or a module that needs no root over running as root |
 | The password is right but the login fails | The account may be locked or expired, or its password due for a change. Change it outside the application |
-| A conversation error | A module asked for visible input or used a binary prompt. Neither is supported |
+| A conversation error | A module asked for visible input or used a binary prompt, which are not supported, or the password was empty |
 | `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements) |
 
 The host's system log, for example `journalctl`, usually names the module that

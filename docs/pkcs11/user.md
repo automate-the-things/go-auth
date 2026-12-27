@@ -148,7 +148,9 @@ Other code in your program must not use the same library during a login.
 
 ## Use it with the login service
 
-The [login service](../README.md) takes the PIN in the `Password` field.
+The [login service](../service-api/user.md) takes the PIN in the `Password`
+field. Its package also imports the PAM backend, so a build with cgo needs the
+PAM headers (`libpam0g-dev` on Debian and Ubuntu).
 
 ```go
 service, err := api.NewService(api.Config{
@@ -189,8 +191,9 @@ use up the token's attempts.
 | `pkcs11: either token label or slot must be specified` | Set `TokenLabel` or `Slot`. |
 | `pkcs11: invalid slot: …` | Set `Slot` to a decimal slot ID, such as `0`. |
 | `pkcs11: pin must not be empty` | Pass a PIN that is not nil and not destroyed. |
-| `pkcs11: failed to load module` | Check that the library exists, is readable, and matches the program's architecture (`file <path>`). |
+| `pkcs11: failed to load module` | Check that the file exists, is readable, is a PKCS#11 library, and matches the program's architecture (`file <path>`). |
 | `pkcs11: token not found` | Insert the token, check that it is initialized, then compare its label with your configuration. |
+| `CKR_SLOT_ID_INVALID`, `CKR_TOKEN_NOT_PRESENT` | Compare `Slot` with the [slot IDs](#choose-the-token), and check that the token is inserted. |
 | `CKR_PIN_INCORRECT` | Check the PIN before trying again. |
 | `CKR_PIN_LOCKED` | Unlock the token with its PUK or SO PIN, using the vendor's tool. Reinitializing a token destroys its keys. |
 | `CKR_CRYPTOKI_ALREADY_INITIALIZED` | Other code in the process is using the library. Do not use it during a login. |
