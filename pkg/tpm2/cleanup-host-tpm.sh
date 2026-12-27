@@ -1,11 +1,12 @@
 #!/bin/bash
-# Cleanup script to remove test handles from the host TPM
-# This removes handles 0x81000000-0x81000004 created by setup-host-tpm.sh
+# Removes the persistent objects that setup-host-tpm.sh creates in the host TPM.
+# It removes whatever is at handles 0x81000000-0x81000004, and does not ask first.
+# It passes no owner password, so it cannot remove them if the TPM has one.
 
 set -e
 
 echo "==> Host TPM Test Cleanup Script"
-echo "This script will remove test sealed objects from handles 0x81000000-0x81000004"
+echo "This script will remove the primary key and the sealed test objects at handles 0x81000000-0x81000004"
 echo ""
 
 # Check if TPM device exists
@@ -31,8 +32,8 @@ for handle in 0x81000000 0x81000001 0x81000002 0x81000003 0x81000004; do
 done
 
 echo ""
-echo "==> Verifying handles were removed..."
+echo "==> Listing the persistent handles still in the TPM..."
 tpm2_getcap handles-persistent
 
 echo ""
-echo "==> Cleanup complete!"
+echo "==> Cleanup finished. If a warning appears above, that handle was not removed."

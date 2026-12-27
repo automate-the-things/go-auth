@@ -1,3 +1,8 @@
+// Package yubikey validates YubiKey one-time passwords.
+//
+// An Authenticator holds the Yubico client id and API key and passes each OTP
+// to an OTPValidator. The default validator is an HTTPValidator for YubiCloud,
+// which is refused under FIPS 140-only mode with ErrFIPSUnsupported.
 package yubikey
 
 import (
@@ -16,13 +21,18 @@ import (
 // authenticator's Yubico API key and otp is the caller's one-time password.
 // An implementation reads them through WithBytes, must not retain the bytes,
 // and must not destroy either enclave.
+//
+// An Authenticator does not serialize its calls, so an implementation must be
+// safe for concurrent use if the Authenticator is used from several goroutines.
 type OTPValidator interface {
 	Validate(ctx context.Context, clientID string, apiKey, otp enclave.ByteAccess) error
 }
 
 var (
 	errSystemValidatorUnavailable = errors.New("yubikey: system validator unavailable; configure a validator implementation")
-	// ErrInvalidOTP indicates the OTP was syntactically valid but rejected by the validation service.
+	// ErrInvalidOTP indicates HTTPValidator got a response whose status is not
+	// OK. That covers every refusal by the service, not only a bad OTP. This
+	// package does not check the syntax of the OTP.
 	ErrInvalidOTP = errors.New("yubikey: invalid OTP")
 	// ErrNilAuthenticator indicates a method was called on a nil authenticator.
 	ErrNilAuthenticator = errors.New("yubikey: authenticator is nil")
@@ -41,6 +51,7 @@ var (
 
 // Config contains the inputs required to talk to a YubiKey validation service.
 type Config struct {
+	// ClientID is the client id issued by Yubico. It is required.
 	ClientID string
 	// APIKey is the base64 API key issued by Yubico, in locked memory. Build
 	// it with enclave.NewMemory (which wipes the caller's slice) or,
@@ -62,11 +73,16 @@ var systemValidator OTPValidator
 
 // SetSystemValidator installs the package-level validator used when callers pass
 // nil to NewAuthenticator. Useful for tests or dependency injection.
+//
+// After SetSystemValidator(nil) there is no default, and NewAuthenticator fails
+// when its validator is nil. The call is not synchronized: do not run it at the
+// same time as NewAuthenticator.
 func SetSystemValidator(v OTPValidator) {
 	systemValidator = v
 }
 
 // Authenticator validates YubiKey generated OTPs using a configured validator.
+// It is safe for concurrent use if its validator is.
 type Authenticator struct {
 	cfg       Config
 	validator OTPValidator
