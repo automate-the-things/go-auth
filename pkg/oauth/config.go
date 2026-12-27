@@ -62,7 +62,11 @@ type TokenValidationConfig struct {
 	// such a reply.
 	Audience string
 
-	// Issuer specifies the expected issuer claim (optional).
+	// Issuer specifies the expected issuer claim (optional). A JWT must carry
+	// it in iss. An introspection reply that supplies iss must carry it, so a
+	// supplied "" or null is refused. A reply without the iss member is
+	// accepted, because RFC 7662 makes the member optional. Add "iss" to
+	// RequiredClaims to refuse such a reply.
 	Issuer string
 
 	// ClockSkew allows for clock drift between systems.

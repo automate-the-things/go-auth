@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -108,13 +109,23 @@ func TestNewAuthenticator_InvalidConfig(t *testing.T) {
 func discoveryStallAuthenticator(t *testing.T) (*Authenticator, <-chan struct{}, string) {
 	t.Helper()
 	arrived := make(chan struct{}, 8)
+	auth, issuer := discoveryAuthenticator(t, func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-r.Context().Done()
+	})
+	return auth, arrived, issuer
+}
+
+// discoveryAuthenticator returns an Authenticator whose OIDC discovery
+// endpoint is served by discovery, and the server's URL, which is the issuer.
+func discoveryAuthenticator(t *testing.T, discovery http.HandlerFunc) (*Authenticator, string) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		arrived <- struct{}{}
-		<-r.Context().Done()
+		discovery(w, r)
 	}))
 	t.Cleanup(server.Close)
 
@@ -143,7 +154,43 @@ func discoveryStallAuthenticator(t *testing.T) (*Authenticator, <-chan struct{},
 		t.Fatalf("NewAuthenticator() failed: %v", err)
 	}
 	t.Cleanup(func() { auth.Close() })
-	return auth, arrived, server.URL
+	return auth, server.URL
+}
+
+// TestDiscoveryIncompleteDocument covers a discovery reply with status 200
+// that decodes but lacks a required member: the public calls that need
+// discovery keep ErrOIDCInvalidDiscovery and the status.
+func TestDiscoveryIncompleteDocument(t *testing.T) {
+	calls := map[string]struct {
+		call     func(ctx context.Context, auth *Authenticator, issuer string) error
+		sentinel error
+	}{
+		"GetUserInfo": {func(ctx context.Context, auth *Authenticator, _ string) error {
+			_, err := auth.GetUserInfo(ctx, sealedForTest(t, "access-token"))
+			return err
+		}, ErrOIDCUserInfoFailed},
+		"ValidateIDToken": {func(ctx context.Context, auth *Authenticator, issuer string) error {
+			idToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": issuer, "sub": "u"}).SignedString([]byte("test-key-for-hs256-at-least-32-bytes"))
+			if err != nil {
+				t.Fatalf("signing the ID token: %v", err)
+			}
+			_, err = auth.ValidateIDToken(ctx, sealedForTest(t, idToken), "", nil)
+			return err
+		}, ErrOIDCDiscoveryFailed},
+	}
+	for name, c := range calls {
+		t.Run(name, func(t *testing.T) {
+			auth, issuer := discoveryAuthenticator(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				// No jwks_uri.
+				fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":"%[1]s/a","token_endpoint":"%[1]s/t","response_types_supported":["code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["RS256"]}`, "http://"+r.Host)
+			})
+			err := c.call(context.Background(), auth, issuer)
+			if !errors.Is(err, c.sentinel) || !errors.Is(err, ErrOIDCInvalidDiscovery) || err == nil || !strings.HasSuffix(err.Error(), "oauth: invalid oidc discovery document: status 200") {
+				t.Errorf("%s() error = %v, want %v and ErrOIDCInvalidDiscovery with status 200", name, err, c.sentinel)
+			}
+		})
+	}
 }
 
 // TestDiscoveryContextEnd covers a context that ends while the discovery

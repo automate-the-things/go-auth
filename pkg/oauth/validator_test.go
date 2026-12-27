@@ -658,7 +658,7 @@ func TestIntrospectToken_Inactive(t *testing.T) {
 		t.Error("Expected error for inactive token")
 	}
 
-	if err != ErrInvalidToken {
+	if !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("Expected ErrInvalidToken, got %v", err)
 	}
 }
@@ -680,7 +680,11 @@ func TestIntrospectToken_Replies(t *testing.T) {
 		"number audience":   {reply: `{"active":true,"aud":42}`, wantErr: ErrIntrospectionFailed},
 		"error, no verdict": {reply: `{"error":"invalid_client","error_description":"unknown client"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: status 200: invalid_client"},
 		"error and active":  {reply: `{"active":true,"error":"server_error"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: status 200: server_error"},
-		"error, inactive":   {reply: `{"active":false,"error":"invalid_token"}`, wantErr: ErrInvalidToken},
+		"error, inactive":   {reply: `{"active":false,"error":"invalid_token"}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: invalid_token"},
+		"unknown error, inactive": {reply: `{"active":false,"error":"token-c94e01"}`, wantErr: ErrInvalidToken,
+			wantText: "oauth: invalid token: status 200: the reply carries an unrecognized error code"},
+		"inactive":   {reply: `{"active":false}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: the token is not active"},
+		"no verdict": {reply: `{"sub":"u"}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: the token is not active"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -701,7 +705,7 @@ func TestIntrospectToken_Replies(t *testing.T) {
 
 			claims, err := validator.introspectToken(context.Background(), sealedForTest(t, "test-token"))
 			if tt.wantErr != nil {
-				if !errors.Is(err, tt.wantErr) || !strings.Contains(err.Error(), tt.wantText) {
+				if !errors.Is(err, tt.wantErr) || tt.wantText != "" && err.Error() != tt.wantText {
 					t.Errorf("introspectToken() error = %v, want %v with %q", err, tt.wantErr, tt.wantText)
 				}
 				return
@@ -812,6 +816,95 @@ func TestIntrospection_Audience(t *testing.T) {
 					if tt.refused {
 						if !errors.Is(err, ErrInvalidToken) || !strings.Contains(err.Error(), "invalid audience") {
 							t.Fatalf("ValidateToken() = %v, %v; want ErrInvalidToken, invalid audience", claims, err)
+						}
+					} else if err != nil {
+						t.Fatalf("ValidateToken() failed: %v", err)
+					}
+				}
+
+				// An accepted token is answered from the cache the second
+				// time; a refused one goes back to the provider.
+				want := int32(1)
+				if tt.refused {
+					want = 2
+				}
+				if n := requests.Load(); n != want {
+					t.Errorf("the introspection endpoint got %d requests, want %d", n, want)
+				}
+			})
+		}
+	}
+}
+
+// TestIntrospection_Issuer checks that an introspection reply, also the
+// fallback of hybrid validation for a signed JWT from another issuer, is
+// refused when its iss is supplied and is not the configured issuer.
+func TestIntrospection_Issuer(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	const expected, wrong = "https://expected-issuer.com", "https://wrong-issuer.com"
+	cases := map[string]struct {
+		reply   string
+		refused bool
+	}{
+		"the other issuer":      {reply: `{"active":true,"sub":"u","aud":"api","iss":"` + wrong + `"}`, refused: true},
+		"the issuer":            {reply: `{"active":true,"sub":"u","aud":"api","iss":"` + expected + `"}`},
+		"no issuer":             {reply: `{"active":true,"sub":"u","aud":"api"}`},
+		"empty issuer":          {reply: `{"active":true,"sub":"u","aud":"api","iss":""}`, refused: true},
+		"null issuer":           {reply: `{"active":true,"sub":"u","aud":"api","iss":null}`, refused: true},
+		"the issuer, then null": {reply: `{"active":true,"sub":"u","aud":"api","iss":"` + expected + `","iss":null}`, refused: true},
+		"null, then the issuer": {reply: `{"active":true,"sub":"u","aud":"api","iss":null,"iss":"` + expected + `"}`},
+	}
+	for _, method := range []ValidationMethod{ValidationIntrospection, ValidationHybrid} {
+		for name, tt := range cases {
+			t.Run(string(method)+"/"+name, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.Write([]byte(tt.reply))
+				}))
+				defer server.Close()
+
+				auth, err := NewAuthenticator(&Config{
+					Provider:     Google(),
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+					Flow:         FlowTokenValidation,
+					Validation: TokenValidationConfig{
+						Method:           method,
+						JWKSURL:          jwksServer.URL,
+						IntrospectionURL: server.URL,
+						Issuer:           expected,
+						Audience:         "api",
+					},
+					Cache: CacheConfig{Enabled: true, MaxSize: 10, TTL: time.Minute},
+				})
+				if err != nil {
+					t.Fatalf("NewAuthenticator() failed: %v", err)
+				}
+				defer auth.Close()
+
+				// A validly signed JWT from another issuer with the configured
+				// audience: hybrid validation refuses it locally and falls
+				// back to introspection.
+				token := sealedForTest(t, createTestJWT(t, privateKey, jwt.MapClaims{
+					"sub": "u",
+					"iss": wrong,
+					"aud": "api",
+					"exp": time.Now().Add(time.Hour).Unix(),
+					"iat": time.Now().Unix(),
+				}))
+				for range 2 {
+					claims, err := auth.ValidateToken(context.Background(), token)
+					if tt.refused {
+						if !errors.Is(err, ErrInvalidToken) || err.Error() != "oauth: invalid token: invalid issuer" {
+							t.Fatalf("ValidateToken() = %v, %v; want ErrInvalidToken, invalid issuer", claims, err)
 						}
 					} else if err != nil {
 						t.Fatalf("ValidateToken() failed: %v", err)

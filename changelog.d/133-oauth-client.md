@@ -11,6 +11,13 @@
   empty `aud` (`[]`, `""`, `[""]` or `null`). When `aud` is repeated, the
   last occurrence decides. A reply without `aud` is still accepted; add `aud`
   to `RequiredClaims` to refuse it ([#133]).
+- `pkg/oauth`: token introspection, alone or as the fallback of hybrid
+  validation, now applies the configured `Validation.Issuer` in the same way:
+  a reply whose `iss` is another issuer, `""` or `null` returns
+  `ErrInvalidToken`, so hybrid validation no longer accepts a JWT it refused
+  for its issuer when introspection vouches for it with another `iss`. A reply
+  without `iss` is still accepted; add `iss` to `RequiredClaims` to refuse it
+  ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,
   introspection, userinfo, discovery) names the status, 200 included, also
   when the reply cannot be read or decoded or lacks its access token or `sub`.
@@ -51,5 +58,11 @@
 - `pkg/oauth`: a userinfo or discovery reply with status 200 that carries an
   `error` returns `ErrOIDCUserInfoFailed` or `ErrOIDCDiscoveryFailed` with the
   status and the code instead of being read as a success ([#133]).
+- `pkg/oauth`: an introspection reply that says the token is not active returns
+  `ErrInvalidToken` with the status, and with the reply's `error` code when it
+  carries one ([#133]).
+- `pkg/oauth`: a discovery document that lacks a required member returns
+  `ErrOIDCInvalidDiscovery` with the status, also through `GetUserInfo` and
+  `ValidateIDToken` ([#133]).
 
 [#133]: https://github.com/jeremyhahn/go-auth/issues/133

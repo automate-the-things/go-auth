@@ -224,7 +224,7 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 		Nbf           int64            `json:"nbf"`
 		Sub           string           `json:"sub"`
 		Aud           suppliedAudience `json:"aud"` // a string or an array (RFC 7662 section 2.2)
-		Iss           string           `json:"iss"`
+		Iss           suppliedIssuer   `json:"iss"`
 		Jti           string           `json:"jti"`
 		Email         string           `json:"email"`
 		EmailVerified bool             `json:"email_verified"`
@@ -248,20 +248,31 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	}
 
 	// An error is a failed introspection, not a verdict on the token, unless the
-	// reply also says that the token is inactive.
+	// reply also says that the token is inactive. Then the token is refused,
+	// and the error keeps the status and the code.
 	inactive := result.Active != nil && !*result.Active
-	if replyErr != nil && !inactive {
-		return nil, replyErr
+	if replyErr != nil {
+		if !inactive {
+			return nil, replyErr
+		}
+		return nil, errorInReply(ErrInvalidToken, http.StatusOK, reply)
 	}
 
 	if result.Active == nil || inactive {
-		return nil, ErrInvalidToken
+		return nil, fmt.Errorf("%w: status %d: the token is not active", ErrInvalidToken, http.StatusOK)
+	}
+
+	// RFC 7662 makes iss optional, so an absent iss is accepted. A supplied
+	// one, even "" or null, must be the configured issuer: hybrid validation
+	// falls back here for a JWT whose issuer it refused.
+	if result.Iss.supplied && v.config.Validation.Issuer != "" && result.Iss.value != v.config.Validation.Issuer {
+		return nil, fmt.Errorf("%w: invalid issuer", ErrInvalidToken)
 	}
 
 	// Convert to TokenClaims
 	claims := &TokenClaims{
 		Subject:       result.Sub,
-		Issuer:        result.Iss,
+		Issuer:        result.Iss.value,
 		Audience:      result.Aud.values,
 		Email:         result.Email,
 		EmailVerified: result.EmailVerified,
@@ -328,6 +339,27 @@ func (a *suppliedAudience) UnmarshalJSON(data []byte) error {
 
 // checkAudience refuses an audience that does not contain the configured one.
 // Without a configured audience every audience passes.
+// suppliedIssuer is the iss member of an introspection reply. supplied is set
+// whenever the member is present, null included, so that an empty value is
+// told apart from an absent one.
+type suppliedIssuer struct {
+	value    string
+	supplied bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for null
+// too, since the field is not a pointer.
+func (i *suppliedIssuer) UnmarshalJSON(data []byte) error {
+	// encoding/json decodes a repeated member into the same field, so an
+	// earlier occurrence must not survive a later one.
+	i.supplied = true
+	i.value = ""
+	if string(data) == "null" {
+		return nil
+	}
+	return json.Unmarshal(data, &i.value)
+}
+
 func (v *tokenValidator) checkAudience(audience []string) error {
 	if v.config.Validation.Audience != "" && !containsString(audience, v.config.Validation.Audience) {
 		return fmt.Errorf("%w: invalid audience", ErrInvalidToken)
