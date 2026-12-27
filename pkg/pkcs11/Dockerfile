@@ -28,4 +28,6 @@ RUN mkdir -p /tmp/tokens && \
 ENV CGO_ENABLED=1
 ENV PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so
 
-CMD ["go", "test", "-tags", "integration pkcs11", "./test/integration/auth"]
+# GO_BUILD_TAGS: extra build tags, comma separated, set by `make integration-test`.
+# Commas throughout: go splits a list that has a space in it on spaces alone.
+CMD ["sh", "-c", "exec go test -tags \"integration,pkcs11${GO_BUILD_TAGS:+,$GO_BUILD_TAGS}\" ./test/integration/auth"]

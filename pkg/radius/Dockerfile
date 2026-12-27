@@ -56,4 +56,5 @@ RUN mkdir -p pkg/radius/testdata/certs \
         /etc/freeradius/3.0/certs/client.key pkg/radius/testdata/certs/
 
 ENV CGO_ENABLED=0
-CMD ["bash", "-lc", "freeradius -f -l stdout -x & PID=$!; sleep 5; /usr/local/go/bin/go test -v -tags integration ./test/integration/radius; STATUS=$?; kill $PID; exit $STATUS"]
+# GO_BUILD_TAGS: extra build tags, comma separated, set by `make integration-test`.
+CMD ["bash", "-lc", "freeradius -f -l stdout -x & PID=$!; sleep 5; /usr/local/go/bin/go test -v -tags \"integration${GO_BUILD_TAGS:+,$GO_BUILD_TAGS}\" ./test/integration/radius; STATUS=$?; kill $PID; exit $STATUS"]
