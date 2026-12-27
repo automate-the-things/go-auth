@@ -380,7 +380,8 @@ func (a *Authenticator) authenticateHOTP(code enclave.ByteAccess, counter uint64
 // read, because a URI without a usable seed still looks like an enrollment.
 //
 // A colon in Issuer or AccountName is refused with ErrInvalidConfig: the format
-// separates the two with one, so the label would be ambiguous.
+// separates the two with one, so the label would be ambiguous. After Close that
+// error also matches enclave.ErrEnclaveDestroyed.
 func (a *Authenticator) ProvisioningURI() (string, error) {
 	if a == nil {
 		return "", ErrNilAuthenticator
@@ -388,11 +389,18 @@ func (a *Authenticator) ProvisioningURI() (string, error) {
 
 	// Checked here and not in NewAuthenticator: the names matter only to the
 	// label, and accounts already enrolled must still be able to log in.
+	var labelErr error
 	if strings.Contains(a.cfg.Issuer, ":") {
-		return "", fmt.Errorf("%w: issuer must not contain a colon", ErrInvalidConfig)
+		labelErr = fmt.Errorf("%w: issuer must not contain a colon", ErrInvalidConfig)
+	} else if strings.Contains(a.cfg.AccountName, ":") {
+		labelErr = fmt.Errorf("%w: account name must not contain a colon", ErrInvalidConfig)
 	}
-	if strings.Contains(a.cfg.AccountName, ":") {
-		return "", fmt.Errorf("%w: account name must not contain a colon", ErrInvalidConfig)
+	if labelErr != nil {
+		// The liveness check reads no seed bytes; it keeps the Close contract.
+		if !credential.Alive(a.seed) {
+			return "", fmt.Errorf("%w: %w", labelErr, enclave.ErrEnclaveDestroyed)
+		}
+		return "", labelErr
 	}
 
 	v := url.Values{}

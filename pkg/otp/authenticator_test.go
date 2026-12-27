@@ -614,6 +614,14 @@ func TestProvisioningURIRefusesColon(t *testing.T) {
 			if err := auth.Authenticate(context.Background(), codeOf(t, code)); err != nil {
 				t.Errorf("Authenticate: %v", err)
 			}
+
+			if err := auth.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			uri, err := auth.ProvisioningURI()
+			if uri != "" || !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, enclave.ErrEnclaveDestroyed) {
+				t.Errorf("ProvisioningURI after Close = %q, %v; want empty, ErrInvalidConfig and ErrEnclaveDestroyed", uri, err)
+			}
 		})
 	}
 }
