@@ -73,6 +73,13 @@ func TestURLWithoutHostIsADialError(t *testing.T) {
 
 // TestTLSIsChosenFromTheParsedURL: the scheme decides TLS in any case, and
 // the constructor and the dialer agree.
+//
+// It guards behaviour the old text check (a lowercased "ldaps://" prefix)
+// already had; it does not tell the two apart. They differ only on a URL
+// that has no host or does not parse (ldaps:/directory, ldaps:host,
+// ldaps:///host, ldaps://, ldaps://host:bad), and such a URL is refused
+// before the TLS choice matters: TestURLWithoutHostIsADialError and
+// TestMalformedURLIsADialError cover those.
 func TestTLSIsChosenFromTheParsedURL(t *testing.T) {
 	for _, tc := range []struct {
 		url      string
