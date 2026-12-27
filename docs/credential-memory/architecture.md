@@ -35,7 +35,8 @@ plaintext in a page-aligned region that is:
 
 - locked with `mlock(2)`, so it is not swapped;
 - left out of core dumps, where the kernel allows it;
-- fenced by inaccessible guard pages, with a canary in front of the data;
+- fenced by inaccessible guard pages, with a canary in the unused space in front
+  of the data. Data that fills its pages exactly leaves no space for one;
 - read-only once frozen.
 
 `Destroy` zeroes the region and unmaps it. It returns an error when it cannot
@@ -52,8 +53,10 @@ FIPS 140-3 boundary question. What a FIPS deployment restricts is the primitive
 a backend keys with the borrowed credential; see [FIPS 140-3](../fips/engineering.md#refusals-by-component).
 
 When the kernel refuses to lock memory, every constructor fails **closed** with
-an error matching `enclave.ErrLockedMemoryUnavailable`. go-auth surfaces that
-error and never falls back to ordinary memory.
+an error matching `enclave.ErrLockedMemoryUnavailable`. go-auth never falls back
+to ordinary memory. It returns that error to the caller, with one exception:
+`GetIdentityClaims` in `pkg/oauth` ignores a failed UserInfo step, whatever the
+cause, and returns the claims it has.
 
 ## Data flow
 

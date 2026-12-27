@@ -46,8 +46,9 @@ func main() {
 	}
 
 	// Create authenticator with YubiCloud validator
-	// Note: This example uses YubiCloud. For self-hosted validation servers,
-	// you would implement a custom OTPValidator.
+	// Note: This example uses YubiCloud. For a self-hosted server that speaks
+	// the same protocol, pass yubikey.NewHTTPValidator(nil, endpoint) instead of
+	// nil. For any other service, implement OTPValidator.
 	auth, err := yubikey.NewAuthenticator(cfg, nil)
 	if err != nil {
 		log.Fatalf("Failed to create YubiKey authenticator: %v", err)
@@ -74,15 +75,15 @@ func main() {
 	fmt.Println()
 
 	// Perform authentication
-	// The authenticator sends the OTP to the validation service
-	// which verifies:
-	//   1. The OTP is valid
-	//   2. The OTP hasn't been used before (replay protection)
-	//   3. The signature is correct
+	// The authenticator signs the request with the API key and sends the OTP to
+	// the validation service, which checks that it is valid and not used before.
+	// The authenticator then checks the response: status, nonce, OTP and
+	// signature
 	err = auth.Authenticate(ctx, otp)
 	if err != nil {
 		if errors.Is(err, yubikey.ErrInvalidOTP) {
-			log.Printf("Invalid OTP - rejected by validation service")
+			// Any status but OK gives this error, also a wrong client ID or API key.
+			log.Printf("The validation service did not accept the request")
 		} else {
 			// Print a fixed message; the error detail belongs in a protected log.
 			log.Print("Authentication failed")
@@ -115,6 +116,6 @@ func main() {
 	fmt.Println()
 	fmt.Println("For self-hosted validation:")
 	fmt.Println("  - Deploy YubiKey Validation Server")
-	fmt.Println("  - Implement custom OTPValidator interface")
-	fmt.Println("  - Pass to NewAuthenticator() instead of nil")
+	fmt.Println("  - Create a validator for it: NewHTTPValidator(nil, endpoint), or your own OTPValidator")
+	fmt.Println("  - Pass the validator to NewAuthenticator() instead of nil")
 }
