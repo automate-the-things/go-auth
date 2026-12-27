@@ -19,7 +19,6 @@ const (
 	hydraAdminURL  = "http://127.0.0.1:4445"
 )
 
-// Helper function to get client credentials from environment
 // sealForTest seals a fixture credential into a fresh enclave and destroys it
 // when the test ends. Each Config gets its own: NewAuthenticator takes
 // ownership of the client secret it is given. An empty s yields nil.
@@ -55,19 +54,28 @@ func openForTest(t *testing.T, e enclave.ByteAccess) string {
 	return s
 }
 
+// getClientCredentials returns the client of the client credentials tests from
+// the environment. pkg/oauth/testdata/setup-hydra.sh writes these variables.
+//
+// Without TEST_OAUTH_CLIENT_CREDENTIALS_ID it returns fixed values. They are
+// for a Hydra where a client was registered by hand with this ID and secret.
+// setup-hydra.sh uses the same text as the client's name, but Hydra generates
+// the ID, so with its clients the fixed values do not work and the tests fail
+// to get a token.
 func getClientCredentials(t *testing.T) (clientID, clientSecret string) {
 	t.Helper()
 	clientID = os.Getenv("TEST_OAUTH_CLIENT_CREDENTIALS_ID")
 	clientSecret = os.Getenv("TEST_OAUTH_CLIENT_CREDENTIALS_SECRET")
 	if clientID == "" {
-		// Fallback to hardcoded values for local testing
 		clientID = "test-client-credentials"
 		clientSecret = "test-client-secret"
 	}
 	return
 }
 
-// Helper function to get password client credentials from environment
+// getPasswordClientCredentials returns the test-password-client credentials from
+// the environment. Its fixed values have the same limit as those of
+// getClientCredentials.
 func getPasswordClientCredentials(t *testing.T) (clientID, clientSecret string) {
 	t.Helper()
 	clientID = os.Getenv("TEST_OAUTH_PASSWORD_CLIENT_ID")
@@ -172,22 +180,17 @@ func TestOAuthIntegration_ClientCredentialsFlow_InvalidCredentials(t *testing.T)
 	ctx := context.Background()
 	_, err = authenticator.AuthenticateClientCredentials(ctx)
 	if err == nil {
-		t.Error("Expected client credentials flow with bad credentials to fail")
+		t.Fatal("Expected client credentials flow with bad credentials to fail")
 	}
 
 	t.Logf("Invalid credentials properly rejected: %v", err)
 }
 
-// TestOAuthIntegration_PasswordFlow tests the resource owner password credentials flow
-// against a real Hydra server.
+// TestOAuthIntegration_PasswordFlow is always skipped: ORY Hydra does not support
+// the password grant, in dev mode either. The code after the skip shows the flow
+// for a server that does support it. The unit tests cover the password grant.
 //
-// NOTE: This test is expected to fail or be skipped because ORY Hydra does not
-// support the password grant type in production mode. Hydra requires proper user
-// authentication through login flows and does not accept arbitrary username/password
-// combinations via the OAuth token endpoint, even in dev mode.
-//
-// The password grant type is considered insecure and is not recommended by OAuth 2.0
-// best practices. Most modern OAuth servers (including Hydra) do not support it.
+// OAuth 2.0 best practice (RFC 9700) forbids the password grant.
 func TestOAuthIntegration_PasswordFlow(t *testing.T) {
 	t.Skip("Skipping password flow test - ORY Hydra does not support password grant type. " +
 		"Hydra requires proper authentication flows and does not accept username/password " +
@@ -222,7 +225,6 @@ func TestOAuthIntegration_PasswordFlow(t *testing.T) {
 	defer authenticator.Close()
 
 	// Test password flow with valid credentials
-	// Note: Hydra in --dev mode accepts any username/password
 	ctx := context.Background()
 	token, err := authenticator.AuthenticatePassword(ctx, "testuser", sealForTest(t, "testpass"))
 	if err != nil {
@@ -238,7 +240,8 @@ func TestOAuthIntegration_PasswordFlow(t *testing.T) {
 		t.Error("Expected non-empty access token")
 	}
 
-	// Password flow with offline scope should return refresh token
+	// The config above does not ask for the 'offline' scope, so a refresh token
+	// is not required
 	if !(token.RefreshToken() != nil && token.RefreshToken().IsAlive()) {
 		t.Log("Note: No refresh token returned (may need 'offline' scope)")
 	}
@@ -324,9 +327,9 @@ func TestOAuthIntegration_TokenIntrospection(t *testing.T) {
 
 	if claims != nil {
 		t.Logf("Token validated successfully")
-		t.Logf("Client ID: %s, Active: %v", claims.Subject, true)
-		if "" != "" {
-			t.Logf("Scopes: %s", "")
+		t.Logf("Subject: %s", claims.Subject)
+		if len(claims.Scopes) > 0 {
+			t.Logf("Scopes: %v", claims.Scopes)
 		}
 	}
 
@@ -338,7 +341,7 @@ func TestOAuthIntegration_TokenIntrospection(t *testing.T) {
 		t.Logf("Invalid token properly rejected: %v", err)
 	}
 
-	// Test 3: Empty token should fail
+	// Test 3: Missing (nil) token should fail
 	err = validator.Authenticate(ctx, "", nil)
 	if err == nil {
 		t.Error("Expected empty token to fail validation")
@@ -429,7 +432,7 @@ func TestOAuthIntegration_WithAPIService(t *testing.T) {
 	// request's enclaves, so it gets its own copy rather than the Token's.
 	req := api.LoginRequest{
 		Backend:  api.BackendOAuth,
-		Username: "ignored", // OAuth doesn't use username
+		Username: "ignored", // Login requires one; the OAuth backend ignores it
 		Password: sealForTest(t, openForTest(t, token.AccessToken())),
 	}
 
@@ -453,8 +456,9 @@ func TestOAuthIntegration_WithAPIService(t *testing.T) {
 	}
 }
 
-// TestOAuthIntegration_TokenCaching tests that token validation results are cached
-// and subsequent validations are faster.
+// TestOAuthIntegration_TokenCaching tests that a token validates with the cache
+// enabled, validates again, and still validates after ClearCache. It only logs
+// the timings, so it does not prove that the cache was used.
 func TestOAuthIntegration_TokenCaching(t *testing.T) {
 	clientID, clientSecret := getClientCredentials(t)
 
@@ -533,7 +537,7 @@ func TestOAuthIntegration_TokenCaching(t *testing.T) {
 		t.Fatalf("First validation failed: %v", err)
 	}
 
-	// Second validation (should be cached)
+	// Second validation (expected to come from the cache)
 	start = time.Now()
 	_, err = validator.ValidateToken(ctx, token.AccessToken())
 	cachedDuration := time.Since(start)
@@ -542,21 +546,21 @@ func TestOAuthIntegration_TokenCaching(t *testing.T) {
 	}
 
 	t.Logf("First validation: %v", firstDuration)
-	t.Logf("Cached validation: %v", cachedDuration)
+	t.Logf("Second validation: %v", cachedDuration)
 
-	// Cached validation should be significantly faster
+	// Compare the timings. This only logs: timing is no proof of a cache hit
 	if cachedDuration > firstDuration/2 {
-		t.Logf("Warning: Cached validation (%v) not significantly faster than first (%v)",
+		t.Logf("Note: Second validation (%v) not significantly faster than first (%v)",
 			cachedDuration, firstDuration)
 	} else {
-		t.Logf("Cache is working - cached validation is %v faster",
+		t.Logf("Second validation was %v faster",
 			firstDuration-cachedDuration)
 	}
 
 	// Test cache clearing
 	validator.ClearCache()
 
-	// After clearing cache, validation should take longer again
+	// The cache is empty, so this validation asks Hydra again
 	start = time.Now()
 	_, err = validator.ValidateToken(ctx, token.AccessToken())
 	afterClearDuration := time.Since(start)
@@ -567,7 +571,8 @@ func TestOAuthIntegration_TokenCaching(t *testing.T) {
 	t.Logf("After cache clear: %v", afterClearDuration)
 }
 
-// TestOAuthIntegration_MultipleScopes tests requesting and validating tokens with multiple scopes.
+// TestOAuthIntegration_MultipleScopes tests that a token is issued for several
+// scopes. The granted scopes are logged, not checked.
 func TestOAuthIntegration_MultipleScopes(t *testing.T) {
 	clientID, clientSecret := getClientCredentials(t)
 
@@ -603,7 +608,7 @@ func TestOAuthIntegration_MultipleScopes(t *testing.T) {
 	defer token.Destroy()
 
 	if len(token.Scopes) == 0 {
-		t.Log("Note: Scope not returned in token response (may be in JWT claims)")
+		t.Log("Note: No scope in the token response")
 	} else {
 		t.Logf("Token scopes: %v", token.Scopes)
 	}
