@@ -64,7 +64,7 @@ Create one authenticator and reuse it for all logins. The later snippets leave o
 | Transport | URL | Extra options |
 |---|---|---|
 | LDAPS | `ldaps://ldap.example.com` | none |
-| StartTLS | `ldap://ldap.example.com` | `WithStartTLS` and `WithTLSConfig` with a `ServerName` |
+| StartTLS | `ldap://ldap.example.com` | `WithStartTLS` |
 | Clear text | `ldap://ldap.example.com` | none; passwords cross the network readable |
 
 Use LDAPS where the directory offers it, and never use clear text in production.
@@ -82,7 +82,6 @@ if !roots.AppendCertsFromPEM(caPEM) {
 }
 tlsConfig := &tls.Config{
 	RootCAs:    roots,
-	ServerName: "ldap.example.com",
 	MinVersion: tls.VersionTLS12,
 }
 
@@ -93,18 +92,18 @@ auth, err := ldapauth.NewAuthenticator(
 )
 ```
 
+The certificate must carry the host name in the URL. If it carries another name, such as when you connect by IP address, set `ServerName` to that name.
+
 If the directory asks for a client certificate, load it with `tls.LoadX509KeyPair` and add it to `Certificates`. Never set `InsecureSkipVerify` outside a test.
 
 ### Use StartTLS
-
-Always set `ServerName`; without it the handshake fails.
 
 ```go
 auth, err := ldapauth.NewAuthenticator(
 	"ldap://ldap.example.com",
 	ldapauth.WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com"),
 	ldapauth.WithStartTLS(),
-	ldapauth.WithTLSConfig(tlsConfig), // the configuration from above
+	ldapauth.WithTLSConfig(tlsConfig), // only for a private CA, as above
 )
 ```
 
@@ -152,6 +151,10 @@ ldapauth.WithUserDNTemplate("%s@example.com")
 
 A DN template such as `cn=%s,cn=Users,dc=example,dc=com` works only if the username is the entry's common name. For the global catalog, put its port in the URL: `ldaps://dc.example.com:3269`.
 
+## Limit how long a login takes
+
+Set `WithTimeout`, or give each call a context with a deadline. Either one ends the login wherever it is, and the shorter one wins. With neither, a server that stops answering holds the login, and `Close`, for ever.
+
 ## Tell a wrong password from an outage
 
 ```go
@@ -161,6 +164,8 @@ case err == nil:
 	// logged in
 case ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials):
 	// the directory refused a bind: the user's, or the service account's
+case errors.Is(err, context.DeadlineExceeded):
+	// no answer in time: refuse the login, and alert
 default:
 	// anything else: refuse the login, and log err
 }
@@ -196,12 +201,14 @@ err = service.Login(ctx, api.LoginRequest{
 | Symptom | Likely cause |
 |---|---|
 | `ldap: user DN template must be configured` | `WithUserDNTemplate` is missing |
+| `ldap: user DN template must contain exactly one %s` | The template has no `%s`, more than one, or another `%` verb. Write a percent sign as `%%` |
+| `ldap: service account DN must be provided` | `WithServiceAccount` was given an empty name. Leave the option out if you need no service bind |
 | `ldap: dial failed` | A malformed URL or unknown scheme, a wrong host or port, a firewall, or, with `ldaps://`, a certificate that is untrusted or does not match the host |
-| `ldap: starttls failed` mentioning `ServerName` | Set `ServerName` in the TLS configuration |
-| `ldap: starttls failed`, otherwise | The server does not offer StartTLS, or its certificate is not trusted |
+| `ldap: starttls failed` | The server does not offer StartTLS, or its certificate is untrusted or does not match the host |
 | `ldap: service bind failed` | Wrong service-account DN or password, or the connection failed during the bind |
-| `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN (it must contain `%s` exactly once), the account is locked or expired, or the connection failed during the bind |
-| A login hangs | The server is not answering. `WithTimeout` covers only connecting, and the context is checked only when the login starts |
+| `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN, the account is locked or expired, or the connection failed during the bind |
+| `context deadline exceeded` | The server did not answer in time. The start of the message names the step |
+| A login hangs | The server is not answering, and neither `WithTimeout` nor a context deadline is set |
 | `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credentials.md#operational-requirements) |
 
 To check a DN and password outside your program, `-W` prompts for the password:

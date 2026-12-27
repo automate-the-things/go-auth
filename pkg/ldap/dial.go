@@ -1,0 +1,164 @@
+package ldapauth
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+
+	"github.com/go-ldap/ldap/v3"
+)
+
+// defaultLDAPISocket is where OpenLDAP listens when an ldapi URL names no path.
+const defaultLDAPISocket = "/var/run/slapd/ldapi"
+
+// target is what an LDAP URL says to connect to.
+type target struct {
+	network string
+	address string
+	host    string // the name a certificate must carry; empty for ldapi
+	tls     bool   // TLS from the first byte
+}
+
+// parseTarget accepts the URLs go-ldap's DialURL accepts.
+func parseTarget(rawURL string) (target, error) {
+	// net/url rejects the percent-encoded socket path an ldapi URL carries as
+	// its host.
+	if scheme, rest, ok := strings.Cut(rawURL, "://"); ok && strings.EqualFold(scheme, "ldapi") {
+		return parseSocketTarget(rest)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return target{}, err
+	}
+	t := target{network: "tcp", host: u.Hostname()}
+	port := ldap.DefaultLdapPort
+	switch u.Scheme {
+	case "ldap":
+	case "ldaps":
+		t.tls = true
+		port = ldap.DefaultLdapsPort
+	case "cldap":
+		t.network = "udp"
+	default:
+		return target{}, fmt.Errorf("unknown scheme %q", u.Scheme)
+	}
+	if u.Port() != "" {
+		port = u.Port()
+	}
+	t.address = net.JoinHostPort(t.host, port)
+	return t, nil
+}
+
+func parseSocketTarget(rest string) (target, error) {
+	host, path, _ := strings.Cut(rest, "/")
+	socket, err := url.PathUnescape(host)
+	if err != nil {
+		return target{}, err
+	}
+	if socket == "" && path != "" {
+		socket = "/" + path
+	}
+	if socket == "" {
+		socket = defaultLDAPISocket
+	}
+	return target{network: "unix", address: socket}, nil
+}
+
+// boundConn is a go-ldap connection that lives no longer than a context.
+type boundConn struct {
+	*ldap.Conn
+	stop func() bool
+}
+
+// bindToContext closes raw, the network connection under conn, when ctx ends.
+// It leaves conn alone: go-ldap replaces its connection during StartTLS
+// without a lock, so closing conn from another goroutine would race with
+// that. Closing raw fails the read or write in progress, and go-ldap then
+// shuts itself down.
+func bindToContext(ctx context.Context, conn *ldap.Conn, raw net.Conn) *boundConn {
+	return &boundConn{Conn: conn, stop: context.AfterFunc(ctx, func() { _ = raw.Close() })}
+}
+
+// Close closes the connection. The context still applies while it runs.
+func (c *boundConn) Close() error {
+	defer c.stop()
+	return c.Conn.Close()
+}
+
+func (a *Authenticator) dial(ctx context.Context) (ldapConn, error) {
+	if a.dialContext != nil {
+		return a.dialContext(ctx)
+	}
+	conn, err := a.connect(ctx)
+	if err != nil {
+		return nil, stepError(ctx, "dial", ldap.NewError(ldap.ErrorNetwork, err))
+	}
+	return conn, nil
+}
+
+func (a *Authenticator) connect(ctx context.Context) (*boundConn, error) {
+	t, err := parseTarget(a.url)
+	if err != nil {
+		return nil, err
+	}
+	var dialer net.Dialer
+	raw, err := dialer.DialContext(ctx, t.network, t.address)
+	if err != nil {
+		return nil, err
+	}
+	stream := raw
+	if t.tls {
+		tlsConn := tls.Client(raw, a.tlsConfig)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		stream = tlsConn
+	}
+	conn := ldap.NewConn(stream, t.tls)
+	conn.Start()
+	return bindToContext(ctx, conn, raw), nil
+}
+
+// clientTLSConfig returns the configuration for connections to rawURL: a copy
+// of cfg, or the default when cfg is nil, that verifies the URL's host unless
+// cfg names another server. A URL that does not parse is left for the dial to
+// report.
+func clientTLSConfig(cfg *tls.Config, rawURL string) *tls.Config {
+	if cfg == nil {
+		cfg = defaultTLSConfig()
+	}
+	cfg = cfg.Clone()
+	if cfg.ServerName == "" {
+		if t, err := parseTarget(rawURL); err == nil {
+			cfg.ServerName = t.host
+		}
+	}
+	return cfg
+}
+
+func defaultTLSConfig() *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12}
+}
+
+// stepError names the step that failed. When ctx has ended the error matches
+// ctx.Err() too, unless the directory had already answered: a refusal stays a
+// refusal and is not reported as a login that ran out of time.
+func stepError(ctx context.Context, step string, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil && !isDirectoryAnswer(err) && !errors.Is(err, ctxErr) {
+		return fmt.Errorf("ldap: %s failed: %w: %w", step, ctxErr, err)
+	}
+	return fmt.Errorf("ldap: %s failed: %w", step, err)
+}
+
+// isDirectoryAnswer reports whether err carries a result code the server sent,
+// as opposed to one of the codes go-ldap uses for its own failures.
+func isDirectoryAnswer(err error) bool {
+	var ldapErr *ldap.Error
+	return errors.As(err, &ldapErr) &&
+		(ldapErr.ResultCode < ldap.ErrorNetwork || ldapErr.ResultCode > ldap.ErrorEmptyPassword)
+}
