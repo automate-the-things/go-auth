@@ -1,0 +1,61 @@
+# The integration image's hardened service (handbook devcontainer.md §3).
+#
+#   build/docker/devcontainer/compose.sh run --rm integration <suite>
+#
+# <suite> is a directory of test/integration; the image's entrypoint,
+# run-suite.sh, starts the daemons the suite needs on loopback and runs it, and
+# refuses (exit 3) a suite that cannot run under the controls below.
+#
+# Read-only root filesystem, no network, every capability dropped, no new
+# privileges. The suites write only to the tmpfs mounts below. memlock is
+# raised because go-enclave mlock(2)s every credential page and fails closed
+# when RLIMIT_MEMLOCK is exhausted (docs/credentials.md, "Operational
+# requirements"); core is 0 so a crash never writes credential pages to disk.
+#
+# The module proxy and the private-module auth reach the build only as the
+# goproxy and gomodauth secrets (devcontainer.md §4). Their source is an
+# environment variable and never a file: the build context is the checkout, and
+# `COPY . /src` would put a secret file kept there into a layer. compose.sh
+# takes DEVCONTAINER_GOPROXY_FILE and MODULE_ENV_FILE, refuses a file inside the
+# checkout (both paths resolved physically), and sets the two variables from
+# the files; called directly, compose reads only what the variables hold.
+
+name: go-auth-devcontainer
+
+x-build: &build
+  context: ../../..
+  dockerfile: build/docker/devcontainer/Dockerfile
+  secrets:
+    - goproxy
+    - gomodauth
+
+services:
+  integration:
+    build:
+      <<: *build
+      target: integration
+    image: ${IT_IMAGE:-go-auth-integration:local}
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      memlock:
+        soft: 67108864
+        hard: 67108864
+      core:
+        soft: 0
+        hard: 0
+    tmpfs:
+      - /tmp:rw,exec,mode=1777
+      - /home/dev:rw,mode=0700,uid=10001,gid=10001
+    environment:
+      GOCACHE: /tmp/gocache
+
+secrets:
+  goproxy:
+    environment: DEVCONTAINER_GOPROXY
+  gomodauth:
+    environment: DEVCONTAINER_GOMODAUTH
