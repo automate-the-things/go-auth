@@ -36,6 +36,22 @@ var (
 )
 
 // EAPTLSConfig configures EAP-TLS authentication.
+//
+// TLSConfig is required and is cloned for each login. It carries the client
+// certificate. It needs ServerName, unless InsecureSkipVerify is set, because no
+// name is taken from the server address. When TLSConfig is nil, Authenticate
+// returns an error.
+//
+// Identity is sent in the EAP identity response, before any TLS. When it is
+// empty, the username given to Authenticate is used.
+//
+// OuterIdentity is sent in the User-Name attribute. When it is empty, the
+// identity of the EAP identity response is used.
+//
+// FragmentSize is the largest number of TLS bytes sent in one EAP message. Zero
+// or a negative value means 1010, and a value above 4096 means 4096. A RADIUS
+// packet is itself limited to 4096 bytes, headers included, so a fragment near
+// that size cannot be sent.
 type EAPTLSConfig struct {
 	TLSConfig     *tls.Config
 	Identity      string
@@ -295,16 +311,27 @@ func (s *eapTLSSession) handleChallenge(ctx context.Context, resp *radiuslib.Pac
 
 	s.checkHandshakeResult()
 
-	switch msg.Type {
-	case eapTypeIdentity:
+	switch {
+	case msg.Type == eapTypeIdentity:
 		return &eapMessage{
 			Code:       eapCodeResponse,
 			Identifier: msg.Identifier,
 			Type:       eapTypeIdentity,
 			Data:       []byte(s.identity),
 		}, nil
-	case eapTypeTLS:
+	case msg.Type == eapTypeTLS:
 		return s.handleTLSRequest(ctx, msg)
+	case msg.Type >= eapTypeFirstMethod && !s.handshakeOnce:
+		// The server offers another method: ask for EAP-TLS (RFC 3748
+		// §5.3.1). Once EAP-TLS has started the server may not change method
+		// (§2.1), so the same Request is then an error. A server that never
+		// offers EAP-TLS is stopped by maxEAPTLSRoundTrips.
+		return &eapMessage{
+			Code:       eapCodeResponse,
+			Identifier: msg.Identifier,
+			Type:       eapTypeNak,
+			Data:       []byte{eapTypeTLS},
+		}, nil
 	default:
 		return nil, fmt.Errorf("radius: unsupported EAP type %d", msg.Type)
 	}

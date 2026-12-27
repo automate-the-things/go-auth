@@ -41,7 +41,7 @@ func main() {
 
 	// PKCE (Proof Key for Code Exchange) is a security extension for OAuth 2.0
 	// It's required for public clients (mobile apps, SPAs) and recommended for all clients
-	// PKCE prevents authorization code interception attacks
+	// An intercepted authorization code is useless without the code verifier
 
 	// Example 1: Microsoft authorization code with PKCE
 	microsoftExample()
@@ -353,7 +353,8 @@ func randomToken() string {
 func googleExample() {
 	fmt.Println("--- Example 2: Google OAuth with PKCE ---")
 
-	// Configure OAuth for Google
+	// Configure OAuth for Google. A Google web application client also needs its
+	// ClientSecret here for the code exchange
 	config := &oauth.Config{
 		Provider:    oauth.Google(),
 		Flow:        oauth.FlowAuthorizationCode,
@@ -395,9 +396,9 @@ func googleExample() {
 	fmt.Println("  - prompt=select_account: Allow account selection")
 	fmt.Println()
 	fmt.Println("PKCE security benefits:")
-	fmt.Println("  - Prevents authorization code interception")
-	fmt.Println("  - No client secret needed (safe for public clients)")
-	fmt.Println("  - Cryptographic proof of code ownership")
+	fmt.Println("  - An intercepted authorization code is useless without the verifier")
+	fmt.Println("  - Protects public clients, which have no client secret")
+	fmt.Println("  - Proves that the client that redeems the code started the login")
 	fmt.Println("  - Required for mobile apps and SPAs")
 	fmt.Println("  - Recommended for all OAuth 2.0 clients")
 	fmt.Println()

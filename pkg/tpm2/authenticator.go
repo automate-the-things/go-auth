@@ -17,7 +17,9 @@ type Handle uint32
 // TPMSession represents an active TPM connection capable of unsealing data.
 type TPMSession interface {
 	// Unseal attempts to unseal data from the TPM using the provided handle and password.
-	// The TPM will automatically verify PCR policy during the unseal operation.
+	// The provider starts the authorization session that the object needs, such
+	// as a PCR policy session over Config.PCRSelection. Return a nil error only
+	// when the TPM released the object.
 	//
 	// The password is BORROWED: read it through WithBytes, do not retain it,
 	// do not destroy it. The unsealed data is returned in an enclave that the
@@ -31,7 +33,9 @@ type TPMSession interface {
 	// "absent" from "present" with a nil check, and a method call on a
 	// typed-nil enclave panics.
 	Unseal(ctx context.Context, handle Handle, password enclave.ByteAccess) (enclave.ByteAccess, error)
-	// Close terminates the TPM session.
+	// Close terminates the TPM session. Authenticate calls it once after each
+	// successful Open, with the login's context, which may already be done. An
+	// error fails the authentication.
 	Close(ctx context.Context) error
 }
 
@@ -42,6 +46,9 @@ type TPMProvider interface {
 }
 
 // Common errors returned by the TPM authenticator.
+//
+// ErrTPMUnavailable, ErrInvalidPassword, ErrPCRMismatch and ErrInvalidHandle are
+// for providers to report. This package never returns them itself.
 var (
 	// ErrTPMUnavailable indicates the TPM device is not accessible.
 	ErrTPMUnavailable = errors.New("tpm2: device unavailable")
@@ -69,12 +76,14 @@ type Config struct {
 	// SealedHandle is the TPM handle containing the sealed data.
 	// This is typically a persistent handle (0x81xxxxxx) or transient handle.
 	SealedHandle Handle
-	// PCRSelection specifies which PCR registers must match for unsealing.
-	// PCR values 0-23 are typically available on TPM 2.0 devices.
+	// PCRSelection lists the PCRs of the object's policy. At least one is
+	// required, each from 0 to 23. The package only passes the list to the
+	// provider: it does not check that the object was sealed to these PCRs.
 	PCRSelection []int
 	// HashAlgorithm specifies the hash algorithm for PCR banks.
-	// Supported values: "SHA1", "SHA256" (default), "SHA384", "SHA512".
-	// If empty, defaults to "SHA256".
+	// Supported values: "SHA1", "SHA256", "SHA384", "SHA512", in that case.
+	// An empty value reaches the provider as it is; the provider must read it
+	// as "SHA256".
 	HashAlgorithm string
 }
 
@@ -115,24 +124,29 @@ var systemTPMProvider TPMProvider
 // SetSystemTPMProvider installs the default TPM provider used when callers
 // pass nil to NewAuthenticator. Primarily useful for tests or wiring concrete
 // implementations from hosting applications.
+//
+// No provider is installed by default. A call affects only authenticators built
+// afterwards. It is not synchronized: call it during start-up.
 func SetSystemTPMProvider(p TPMProvider) {
 	systemTPMProvider = p
 }
 
 // Authenticator validates credentials by unsealing data from a TPM 2.0 device.
-// The unsealing operation automatically validates PCR policy, providing
-// hardware-based platform integrity verification.
+// The TPM checks the PCRs only if the object was sealed with a PCR policy that is
+// the only way to unseal it.
+//
+// Build it with NewAuthenticator. It is safe for concurrent use if its provider is.
 type Authenticator struct {
 	cfg      Config
 	provider TPMProvider
 }
 
 // NewAuthenticator constructs a TPM 2.0 authenticator using the supplied configuration.
-// If provider is nil, the package-level system provider is used.
+// If provider is nil, the provider installed with SetSystemTPMProvider is used; if there
+// is none, it returns ErrSystemProviderUnavailable.
 //
-// The authenticator validates platform state by attempting to unseal data that was
-// sealed to specific PCR values. If the current platform state (PCR values) matches
-// the sealed policy, unsealing succeeds; otherwise it fails with ErrPCRMismatch.
+// It checks only the form of the configuration, and does so before the provider. It does
+// not open the device or look at the sealed object. It copies cfg.PCRSelection.
 func NewAuthenticator(cfg Config, provider TPMProvider) (*Authenticator, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -149,11 +163,16 @@ func NewAuthenticator(cfg Config, provider TPMProvider) (*Authenticator, error) 
 }
 
 // Authenticate attempts to unseal data from the TPM using the provided password.
-// The TPM automatically validates PCR policy during unsealing, providing hardware-based
-// verification that the platform is in a trusted state.
+// It succeeds when the session unseals the object and closes without an error.
 //
-// Returns ErrPCRMismatch if the current PCR values don't match the sealed policy,
-// ErrInvalidPassword if the password is incorrect, or other errors for TPM failures.
+// Provider errors are returned unchanged. A provider reports ErrPCRMismatch if the
+// current PCR values don't match the sealed policy and ErrInvalidPassword if the password
+// is incorrect. A failed Close, or a failure to destroy the unsealed data, also fails the
+// authentication. Several failures in one call are joined, so use errors.Is.
+//
+// A nil or destroyed password returns ErrEmptyPassword, even for an object that needs no
+// password. A nil ctx counts as context.Background(). A ctx that is already done returns
+// its error before a session is opened.
 //
 // The password is BORROWED and never destroyed here. The unsealed data is only
 // the proof that unsealing succeeded; it is destroyed before Authenticate
@@ -187,9 +206,8 @@ func (a *Authenticator) Authenticate(ctx context.Context, password enclave.ByteA
 		}
 	}()
 
-	// Attempt to unseal the data. The TPM will automatically verify:
-	// 1. The password/authorization value is correct
-	// 2. The PCR values match the sealed policy
+	// Attempt to unseal the data. What the TPM verifies, the password, the PCR
+	// values or both, depends on how the object was sealed.
 	unsealed, err := session.Unseal(ctx, a.cfg.SealedHandle, password)
 	// credential.DestroyAll skips a nil enclave (a method call on one would
 	// panic), and runs on the error path too: a session that

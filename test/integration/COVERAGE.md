@@ -23,15 +23,31 @@ Run one suite with `make <backend>-integration-test`, or all with
 from `pkg/<backend>/Dockerfile` and runs the tests inside it, so it needs only
 Docker. The `otp` and `yubikey` targets run `go test` on the host.
 
+The table describes these images.
+
 | Suite | Directory | What the container provides |
 |---|---|---|
 | LDAP | `ldap` | Nothing; the test starts its own server |
 | OAuth | `oauth` | ORY Hydra v2.2.0, set up by `pkg/oauth/testdata/setup-hydra.sh`; see [its README](../../pkg/oauth/testdata/README.md) |
-| PAM | `pam` | Linux-PAM with `pam_unix`, the service `go-auth-test`, the users `pamuser` and `expireduser` |
-| PKCS#11 | `auth` | SoftHSM with the token `go-auth-token`; built with the tags `integration pkcs11` |
+| PAM | `pam` | Linux-PAM with `pam_unix`, the service `go-auth-test`, the users `pamuser`, `otheruser`, `expireduser`, `lockeduser` and `changeuser` |
+| PKCS#11 | `auth`, and `pkg/pkcs11` | SoftHSM; the tests create their own tokens; built with the tags `integration pkcs11` |
 | RADIUS | `radius` | FreeRADIUS with RadSec and EAP-TLS; certificates are made when the image is built |
 | TACACS+ | `tacacs` | Nothing; the test starts its own server |
 | TPM 2.0 | `tpm2` | swtpm, with the persistent objects that the tests open; see [the TPM README](../../pkg/tpm2/README.md) |
+
+The devcontainer's `integration` image is a second way to run one suite. `<suite>`
+is a directory of `test/integration`:
+
+```bash
+build/docker/devcontainer/compose.sh build integration
+build/docker/devcontainer/compose.sh run --rm integration <suite>
+```
+
+The image holds a copy of the source, so build it again after a change. The
+container has no network except loopback and runs as a user other than root.
+There, `auth` does not run the tests in `pkg/pkcs11`, and `tpm2` is refused with
+exit status 3, because its tests open `/dev/tpmrm0`, which that user cannot
+create. The `make` targets do not use this image.
 
 ## Summary
 
@@ -41,8 +57,8 @@ Docker. The `otp` and `yubikey` targets run `go test` on the host.
 | [LDAP](#ldap) | LDAP server inside the test | Server certificate verification, a real directory |
 | [OAuth and OIDC](#oauth-and-oidc) | Ory Hydra | User flows, ID tokens, successful UserInfo |
 | [OTP](#otp) | Nothing external | FIPS refusals |
-| [PAM](#pam) | Linux-PAM with `pam_unix` | None listed |
-| [PKCS#11](#pkcs11) | SoftHSM | Token selection by slot |
+| [PAM](#pam) | Linux-PAM with `pam_unix` | Visible and binary prompts, cancellation during a login |
+| [PKCS#11](#pkcs11) | SoftHSM | Cancellation, a hardware token |
 | [RADIUS](#radius) | FreeRADIUS | EAP-TLS rejection |
 | [TACACS+](#tacacs) | TACACS+ server inside the test | A separate TACACS+ daemon |
 | [TPM 2.0](#tpm-20) | swtpm, with a provider inside the test | PCR values that change after sealing |
@@ -149,7 +165,7 @@ go-auth does not store used codes. The application prevents replay.
 
 ## PAM
 
-File: `pam/pam_integration_test.go`.
+Files: `pam/pam_integration_test.go` and `pam/pam_accounts_integration_test.go`.
 
 | Capability | Integration test | Unit test |
 |---|---|---|
@@ -157,19 +173,31 @@ File: `pam/pam_integration_test.go`.
 | Wrong password refused | `TestAuthenticateRejectsWrongPassword` | |
 | Unknown user refused | `TestAuthenticateRejectsUnknownUser` | |
 | Expired account refused | `TestAuthenticateRejectsExpiredAccount` | |
-| Context canceled before the call | `TestAuthenticateHonorsCanceledContextBeforeCall` | |
+| Locked account refused | `TestAuthenticateRefusesAccountState` | `TestAuthenticateRefusesAccountState` |
+| Account whose password must be changed refused | `TestAuthenticateRefusesAccountState` | `TestAuthenticateRefusesAccountState` |
+| Concurrent logins, with right and wrong passwords | `TestAuthenticateConcurrentLogins` | `TestAuthenticateConcurrentLogins` |
+| Context canceled before the call | `TestAuthenticateHonorsCanceledContextBeforeCall` | `TestAuthenticateHonorsCanceledContext` |
+| Context canceled after the transaction opens | none | `TestAuthenticateHonorsContextCanceledAfterOpen` |
 | The caller keeps ownership of the password | `TestAuthenticateBorrowsThePassword` | |
 | Destroyed password refused | `TestAuthenticateRejectsDestroyedPassword` | |
+| Visible and binary prompts refused | none | `TestConversationStyles` |
+| Error when the transaction does not close | none | `TestAuthenticateClosesSessionOnCloseFailure` |
+| Error when the build has no cgo | none | `TestNoCgoBuildReportsPAMUnavailable` |
 
 ## PKCS#11
 
-File: `auth/softHSM_integration_test.go`.
+Files: `auth/softHSM_integration_test.go` (`TestPKCS11*`) and
+[`pkg/pkcs11/softhsm_integration_test.go`](../../pkg/pkcs11/softhsm_integration_test.go)
+(`TestSoftHSM*`). `make pkcs11-integration-test` runs both.
 
 | Capability | Integration test | Unit test |
 |---|---|---|
 | Correct PIN on a token selected by label | `TestPKCS11SoftHSMIntegration` | |
-| Wrong PIN refused | none; `TestPKCS11FallbackToYubiKey` sends one, but checks only that the login falls back | |
-| Token selected by slot | none | |
+| Wrong PIN refused | `TestSoftHSMSelectsTokenBySlot`, `TestSoftHSMConcurrentLogins` | |
+| Token selected by slot, also when the label names another token | `TestSoftHSMSelectsTokenBySlot` | |
+| No token with the label, or no such slot | `TestSoftHSMNoMatchingToken` | |
+| Concurrent logins, on one token and on two | `TestSoftHSMConcurrentLogins` | |
+| A new login after the last one ends | `TestSoftHSMLogoutFreesSlot` | |
 | Cancellation | none | `TestAuthenticateRespectsContextCancel` |
 | Hardware token | none | |
 
@@ -202,7 +230,8 @@ process.
 | Wrong password refused | `TestAuthenticateRejectsWrongPassword` | |
 | Unknown user refused | `TestAuthenticateRejectsUnknownUser` | |
 | Wrong shared secret | none | |
-| Deadline | none | `TestAuthenticateContextDeadline` |
+| Statuses FOLLOW, RESTART and ERROR do not log in | none | `TestWireFinalStatus` |
+| Deadline and cancellation | none | `TestAuthenticateContextDeadline`, `TestWireContextErrors` |
 | Login against a separate TACACS+ daemon | none | |
 
 ## TPM 2.0
@@ -235,6 +264,7 @@ tests of `pkg/yubikey`.
 |---|---|---|
 | Validation through YubiCloud | none | `TestValidateRoundTrip` |
 | Signature of the YubiCloud protocol | none | `TestComputeSignatureMatchesTheProtocol` |
+| Checks of the YubiCloud reply | none | `TestValidateReplyChecks` |
 | Validator supplied by the caller | none; `TestPKCS11FallbackToYubiKey` uses a stub | `TestAuthenticateSuccess` |
 | `Close` destroys the API key | none | `TestCloseDestroysAPIKeyAndRefusesFurtherUse` |
 
