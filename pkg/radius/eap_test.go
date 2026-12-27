@@ -3,6 +3,7 @@ package radius
 import (
 	"bytes"
 	"crypto/md5"
+	"errors"
 	"testing"
 
 	radiuslib "layeh.com/radius"
@@ -97,4 +98,30 @@ func TestMessageAuthenticatorSetVerify(t *testing.T) {
 	if !messageAuthenticatorAllZeros(zeroPacket) {
 		t.Fatalf("expected zeroed message authenticator")
 	}
+}
+
+// setResponseMessageAuthenticator computes the Message-Authenticator a server
+// puts on a response, over the request's Authenticator as RFC 2869 §5.14
+// requires. It is the counterpart of verifyResponseMessageAuthenticator.
+func setResponseMessageAuthenticator(resp *radiuslib.Packet, requestAuthenticator [16]byte, secret []byte) error {
+	if resp == nil {
+		return errors.New("radius: nil response packet")
+	}
+	saved := resp.Authenticator
+	resp.Authenticator = requestAuthenticator
+	defer func() { resp.Authenticator = saved }()
+	return setMessageAuthenticator(resp, secret)
+}
+
+func messageAuthenticatorAllZeros(packet *radiuslib.Packet) bool {
+	attr, ok := packet.Attributes.Lookup(radiusTypeMessageAuthenticator)
+	if !ok {
+		return false
+	}
+	for _, b := range attr {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }

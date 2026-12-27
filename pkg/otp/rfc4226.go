@@ -119,7 +119,7 @@ func codesMatch(derived string, submitted []byte) bool {
 // with T0 = 0.
 func totpCounter(t time.Time, period uint) uint64 {
 	if period == 0 {
-		period = 30
+		period = defaultPeriod
 	}
 	// T0 is the Unix epoch, so a time before it has no time step. Converting
 	// the negative second count would wrap to the top of the uint64 range and

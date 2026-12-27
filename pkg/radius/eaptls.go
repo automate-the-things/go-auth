@@ -378,19 +378,13 @@ func (s *eapTLSSession) handleTLSRequest(ctx context.Context, msg *eapMessage) (
 	// TLS state. Falling through to the acknowledgement below is what keeps
 	// the only exit a verified Access-Accept or Access-Reject.
 	if s.handshakeDoneCh != nil && !s.handshakeDone {
-		if data, err := s.awaitOutbound(ctx); err == nil {
-			s.pendingTLS = append(s.pendingTLS, data)
-			s.pendingTLS = append(s.pendingTLS, s.transport.DrainOutbound()...)
-			if frag := s.nextTLSFragment(msg.Identifier); frag != nil {
-				return frag, nil
-			}
-		} else if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && err != io.EOF {
+		records, err := s.awaitAndDrainOutbound(ctx)
+		if err != nil {
 			return nil, err
-		} else {
-			s.pendingTLS = append(s.pendingTLS, s.transport.DrainOutbound()...)
-			if frag := s.nextTLSFragment(msg.Identifier); frag != nil {
-				return frag, nil
-			}
+		}
+		s.pendingTLS = append(s.pendingTLS, records...)
+		if frag := s.nextTLSFragment(msg.Identifier); frag != nil {
+			return frag, nil
 		}
 	}
 
@@ -444,6 +438,22 @@ func (s *eapTLSSession) awaitOutbound(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
+// awaitAndDrainOutbound waits for outbound TLS data and returns every record
+// queued by then. A wait that ends by cancellation, deadline or EOF is not an
+// error: it may have ended because the handshake finished, so anything written
+// on its way out is still returned. Any other error is returned as it is,
+// without draining, for the caller to handle.
+func (s *eapTLSSession) awaitAndDrainOutbound(ctx context.Context) ([][]byte, error) {
+	var records [][]byte
+	data, err := s.awaitOutbound(ctx)
+	if err == nil {
+		records = append(records, data)
+	} else if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && err != io.EOF {
+		return nil, err
+	}
+	return append(records, s.transport.DrainOutbound()...), nil
+}
+
 func (s *eapTLSSession) collectTLSOutbound(ctx context.Context) {
 	buffers := s.transport.DrainOutbound()
 	if len(buffers) == 0 {
@@ -465,16 +475,10 @@ func (s *eapTLSSession) collectTLSOutbound(ctx context.Context) {
 			return
 		}
 
-		if data, err := s.awaitOutbound(ctx); err == nil {
-			buffers = append(buffers, data)
-			buffers = append(buffers, s.transport.DrainOutbound()...)
-		} else if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) && err != io.EOF {
+		var err error
+		if buffers, err = s.awaitAndDrainOutbound(ctx); err != nil {
 			s.handshakeErr = err
 			s.handshakeDone = true
-		} else {
-			// The wait may have ended because the handshake finished; take
-			// anything it wrote on its way out.
-			buffers = append(buffers, s.transport.DrainOutbound()...)
 		}
 	}
 	if len(buffers) == 0 {
