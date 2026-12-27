@@ -144,15 +144,19 @@ an error does not always mean that the PIN was refused.
   They cover validation, PIN borrowing, error joining and a context cancelled
   before the call, not the native provider.
 - `make pkcs11-integration-test` runs the native provider against SoftHSM in
-  Docker. These tests are in `test/integration/auth` (build tags `integration`,
-  `pkcs11` and cgo) and skip when the SoftHSM module is absent.
+  Docker, with the tests in `test/integration/auth` and in `pkg/pkcs11` (build
+  tags `integration`, `pkcs11` and cgo). The ones in `test/integration/auth`
+  skip when the SoftHSM module is absent.
   `TestPKCS11SoftHSMIntegration` covers a login, and
   `TestPKCS11FallbackToYubiKey` the use of another backend after a PKCS#11
   failure. The second test sends a wrong PIN, but does not check
   that the PIN is what failed.
 - `pkg/pkcs11/softhsm_integration_test.go` covers the choice of a token by slot,
-  no matching token, and concurrent logins, with the same build tags. The Docker
-  target does not run it. With SoftHSM installed, run:
+  no matching token, concurrent logins under one deadline, and the release of
+  the login slot after Logout, also when Logout's context has ended. It skips
+  when the module is absent at the default path, and fails when
+  `PKCS11_MODULE` names a missing file, as in the Docker image. With SoftHSM
+  installed, run:
 
   ```bash
   CGO_ENABLED=1 go test -race -tags "integration pkcs11" ./pkg/pkcs11
