@@ -172,7 +172,6 @@ suite_oauth() {
 # unseals (the steps of pkg/tpm2/Dockerfile), and exposed through a socat relay.
 suite_tpm2() {
 	need_softhsm
-	# test/integration/tpm2 resets the lockout counter through this socket path.
 	local sock=$T/swtpm-sock
 	mkdir -p "$W/tpm-state"
 	start swtpm swtpm socket --tpmstate dir="$W/tpm-state" --tpm2 \
@@ -204,6 +203,9 @@ suite_tpm2() {
 	start socat socat "UNIX-LISTEN:$W/tpm-device.sock,fork" "UNIX-CONNECT:$sock"
 	wait_until 10 socat test -S "$W/tpm-device.sock"
 	export TPM2_DEVICE_PATH="$W/tpm-device.sock"
+	# The suite resets the lockout counter through TPM2TOOLS_TCTI, set above. A
+	# reset script from the caller could reach a different TPM.
+	unset TPM_LOCKOUT_RESET_SCRIPT
 	run_go_test 1 integration -timeout 120s
 }
 

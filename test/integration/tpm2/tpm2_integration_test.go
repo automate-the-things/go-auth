@@ -30,6 +30,14 @@ const (
 	// defaultDevicePath is used when devicePathEnv is unset or empty.
 	defaultDevicePath = "/dev/tpmrm0"
 
+	// tctiEnv names the environment variable that sets the transport of
+	// tpm2-tools.
+	tctiEnv = "TPM2TOOLS_TCTI"
+
+	// resetScriptEnv names the environment variable that sets a script to run
+	// in place of tpm2-tools to reset the lockout counter.
+	resetScriptEnv = "TPM_LOCKOUT_RESET_SCRIPT"
+
 	// Test handles for sealed objects created during Docker image build
 	validHandle     = tpm2auth.Handle(0x81000001) // Sealed with correct password
 	invalidHandle   = tpm2auth.Handle(0x81000002) // Sealed with different password
@@ -407,11 +415,17 @@ func skipIfTPMUnavailable(tb testing.TB) {
 // The lockout state persists in NV storage across TPM restarts.
 func resetTPMLockout(t *testing.T) {
 	t.Helper()
+	resetLockoutAt(t, tpmDevicePath)
+}
+
+// resetLockoutAt resets the lockout counter of the TPM at devicePath.
+func resetLockoutAt(t *testing.T, devicePath string) {
+	t.Helper()
 
 	t.Log("Resetting TPM dictionary attack lockout counter...")
 
 	// Check if there's a helper script (set by Docker environment)
-	resetScript := os.Getenv("TPM_LOCKOUT_RESET_SCRIPT")
+	resetScript := os.Getenv(resetScriptEnv)
 	if resetScript != "" {
 		t.Logf("Using reset script: %s", resetScript)
 		cmd := exec.Command(resetScript)
@@ -424,51 +438,37 @@ func resetTPMLockout(t *testing.T) {
 		return
 	}
 
-	// Fallback: Try to reset directly via tpm2-tools
-	// The TCTI must match the TPM setup. In Docker with swtpm, use swtpm TCTI.
-	// For real hardware TPMs, use device TCTI.
-
-	// First, check if we're using a Unix socket (Docker/swtpm environment)
-	fileInfo, err := os.Stat(tpmDevicePath)
-	if err == nil && fileInfo.Mode()&os.ModeSocket != 0 {
-		// It's a Unix socket - likely swtpm via socat
-		// Try to determine the actual swtpm socket path
-		swtpmSock := "/tmp/swtpm-sock"
-		if _, err := os.Stat(swtpmSock); err == nil {
-			t.Logf("Detected swtpm socket at %s", swtpmSock)
-			cmd := exec.Command("tpm2_dictionarylockout", "-c")
-			cmd.Env = append(os.Environ(), "TPM2TOOLS_TCTI=swtpm:path="+swtpmSock)
-			output, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Logf("Warning: Could not reset TPM lockout counter via swtpm TCTI: %v\nOutput: %s", err, string(output))
-			} else {
-				t.Log("Successfully reset lockout via swtpm TCTI")
-			}
-			return
-		}
-
-		// Fallback: Try connecting directly to the socket as if it were a device
-		t.Logf("Attempting direct socket reset at %s", tpmDevicePath)
-		cmd := exec.Command("tpm2_dictionarylockout", "-c")
-		cmd.Env = append(os.Environ(), "TPM2TOOLS_TCTI=device:"+tpmDevicePath)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Logf("Warning: Could not reset TPM lockout counter via device TCTI: %v\nOutput: %s", err, string(output))
-		} else {
-			t.Log("Successfully reset lockout via device TCTI")
-		}
-	} else {
-		// It's a character device - use standard device TCTI
-		t.Logf("Using device TCTI for %s", tpmDevicePath)
-		cmd := exec.Command("tpm2_dictionarylockout", "-c")
-		cmd.Env = append(os.Environ(), "TPM2TOOLS_TCTI=device:"+tpmDevicePath)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Logf("Warning: Could not reset TPM lockout counter: %v\nOutput: %s", err, string(output))
-		} else {
-			t.Log("Successfully reset lockout")
-		}
+	tcti, err := lockoutResetTCTI(devicePath)
+	if err != nil {
+		t.Errorf("Could not reset TPM lockout counter: %v", err)
+		return
 	}
+	cmd := exec.Command("tpm2_dictionarylockout", "-c")
+	cmd.Env = append(os.Environ(), tctiEnv+"="+tcti)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Logf("Warning: Could not reset TPM lockout counter via %s: %v\nOutput: %s", tcti, err, string(output))
+		return
+	}
+	t.Logf("Successfully reset lockout via %s", tcti)
+}
+
+// lockoutResetTCTI returns the tpm2-tools transport that reaches the TPM at
+// devicePath. A character device is its own transport. A Unix socket is a relay
+// that does not say which simulator is behind it, so the environment must name
+// that simulator in TPM2TOOLS_TCTI.
+func lockoutResetTCTI(devicePath string) (string, error) {
+	fileInfo, err := os.Stat(devicePath)
+	if err != nil {
+		return "", err
+	}
+	if fileInfo.Mode()&os.ModeSocket == 0 {
+		return "device:" + devicePath, nil
+	}
+	if tcti := os.Getenv(tctiEnv); tcti != "" {
+		return tcti, nil
+	}
+	return "", fmt.Errorf("%s is a Unix socket: set %s to the simulator behind it", devicePath, tctiEnv)
 }
 
 func TestMain(m *testing.M) {
@@ -525,6 +525,65 @@ func TestCheckDevicePath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLockoutResetTransport verifies that the reset command receives the
+// transport of the TPM under test, with two simulators present. It needs no TPM.
+func TestLockoutResetTransport(t *testing.T) {
+	// Short, because a unix socket path is limited to about 100 bytes.
+	dir, err := os.MkdirTemp("", "lr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	simA, simB := filepath.Join(dir, "a-sock"), filepath.Join(dir, "b-sock")
+	relay := filepath.Join(dir, "relay.sock")
+	for _, p := range []string{simA, simB, relay} {
+		l, err := net.Listen("unix", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+	}
+	device := filepath.Join(dir, "device")
+	if err := os.WriteFile(device, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	received := filepath.Join(dir, "received")
+	fake := "#!/bin/sh\nprintf '%s %s' \"$TPM2TOOLS_TCTI\" \"$*\" >\"$FAKE_RECEIVED\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "tpm2_dictionarylockout"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_RECEIVED", received)
+	t.Setenv(resetScriptEnv, "")
+
+	for _, tc := range []struct {
+		name, path, tcti, want string
+	}{
+		{name: "relay of the first simulator", path: relay, tcti: "swtpm:path=" + simA, want: "swtpm:path=" + simA},
+		{name: "relay of the second simulator", path: relay, tcti: "swtpm:path=" + simB, want: "swtpm:path=" + simB},
+		{name: "device ignores a simulator transport", path: device, tcti: "swtpm:path=" + simA, want: "device:" + device},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(tctiEnv, tc.tcti)
+			_ = os.Remove(received)
+			resetLockoutAt(t, tc.path)
+			got, err := os.ReadFile(received)
+			if err != nil {
+				t.Fatalf("the reset command did not run: %v", err)
+			}
+			if want := tc.want + " -c"; string(got) != want {
+				t.Errorf("reset command got %q, want %q", got, want)
+			}
+		})
+	}
+	t.Run("relay without a transport is refused", func(t *testing.T) {
+		t.Setenv(tctiEnv, "")
+		if tcti, err := lockoutResetTCTI(relay); err == nil {
+			t.Errorf("got transport %q, want an error", tcti)
+		}
+	})
 }
 
 // TestAuthenticateSuccess verifies successful unsealing with correct password.
