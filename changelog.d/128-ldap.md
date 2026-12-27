@@ -7,12 +7,13 @@
   `ErrServiceDNRequired`. The service bind was silently skipped before. Leave
   the option out for no service bind ([#128]).
 - **Breaking:** `ldapauth.NewAuthenticator` refuses an `ldapi://` URL with a
-  query, a fragment, a host or a malformed escape (`ErrInvalidLDAPIURL`). The
-  query and fragment were taken as part of the socket path before ([#128]).
+  query, a fragment, a host, a malformed escape or a NUL byte
+  (`ErrInvalidLDAPIURL`). The query and fragment were taken as part of the
+  socket path before, and the kernel ended the path at a NUL ([#128]).
 - `ldapauth.WithTimeout` limits the whole login, not only the connect ([#128]).
 - `ldapauth.WithTLSConfig`: the configuration is copied by `NewAuthenticator`,
-  with its own `RootCAs` pool, certificates and lists, so changing them
-  afterwards has no effect ([#128]).
+  with its own `RootCAs` pool, certificates, parsed leaves, lists and
+  `NameToCertificate` map, so changing them afterwards has no effect ([#128]).
 - `pkg/ldap`: a login that starts while `Close` is waiting for others fails with
   `ErrClosed` at once instead of waiting too ([#128]).
 

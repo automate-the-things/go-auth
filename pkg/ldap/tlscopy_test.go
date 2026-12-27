@@ -98,37 +98,83 @@ func TestTrustAddedAfterConstructionIsIgnored(t *testing.T) {
 // TestTLSConfigListsAreCopied changes the caller's certificates and lists in
 // place after construction; the copy keeps the old values.
 func TestTLSConfigListsAreCopied(t *testing.T) {
-	cert, _ := selfSigned(t, "client.example.com")
-	der := cert.Certificate[0][0]
+	cert, leaf := selfSigned(t, "client.example.com")
+	named, _ := selfSigned(t, "named.example.com")
+	der, namedDER := cert.Certificate[0][0], named.Certificate[0][0]
 	cfg := &tls.Config{
-		MinVersion:       tls.VersionTLS12,
-		Certificates:     []tls.Certificate{cert},
-		NextProtos:       []string{"ldap"},
-		CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
-		CurvePreferences: []tls.CurveID{tls.CurveP256},
+		MinVersion:        tls.VersionTLS12,
+		Certificates:      []tls.Certificate{cert},
+		NameToCertificate: map[string]*tls.Certificate{"named.example.com": &named},
+		NextProtos:        []string{"ldap"},
+		CipherSuites:      []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+		CurvePreferences:  []tls.CurveID{tls.CurveP256},
+		EncryptedClientHelloKeys: []tls.EncryptedClientHelloKey{
+			{Config: []byte{1}, PrivateKey: []byte{2}},
+		},
 	}
 	auth, err := NewAuthenticator("ldaps://dc.example.com", WithUserDNTemplate("cn=%s"), WithTLSConfig(cfg))
 	if err != nil {
 		t.Fatalf("NewAuthenticator: %v", err)
 	}
 
+	leaf.Subject.CommonName = "other.example.com"
+	leaf.DNSNames[0] = "other.example.com"
 	cfg.Certificates[0].Certificate[0][0] ^= 0xff
 	cfg.Certificates[0] = tls.Certificate{}
+	named.Leaf.Subject.CommonName = "other.example.com"
+	named.Certificate[0][0] ^= 0xff
+	cfg.NameToCertificate["named.example.com"] = nil
 	cfg.NextProtos[0] = "other"
 	cfg.CipherSuites[0] = tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
 	cfg.CurvePreferences[0] = tls.X25519
+	cfg.EncryptedClientHelloKeys[0].Config[0] = 9
+	cfg.EncryptedClientHelloKeys[0].PrivateKey[0] = 9
 
 	got := auth.tlsConfig
-	switch {
-	case len(got.Certificates) != 1 || len(got.Certificates[0].Certificate) != 1:
+	if len(got.Certificates) != 1 || len(got.Certificates[0].Certificate) != 1 {
 		t.Fatal("certificate list changed with the caller's")
+	}
+	gotNamed := got.NameToCertificate["named.example.com"]
+	if gotNamed == nil || gotNamed == &named || gotNamed.Leaf == nil || gotNamed.Leaf == named.Leaf {
+		t.Fatal("NameToCertificate entry is shared with the caller's")
+	}
+	gotLeaf := got.Certificates[0].Leaf
+	switch {
 	case got.Certificates[0].Certificate[0][0] != der:
 		t.Error("certificate bytes changed with the caller's")
+	case gotLeaf == nil || gotLeaf == leaf:
+		t.Error("the certificate's leaf is shared with the caller's")
+	case gotLeaf.Subject.CommonName != "client.example.com" || gotLeaf.DNSNames[0] != "client.example.com":
+		t.Error("the certificate's leaf changed with the caller's")
+	case gotNamed.Leaf.Subject.CommonName != "named.example.com" || gotNamed.Certificate[0][0] != namedDER:
+		t.Error("NameToCertificate entry changed with the caller's")
 	case got.NextProtos[0] != "ldap":
 		t.Error("NextProtos changed with the caller's")
 	case got.CipherSuites[0] != tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:
 		t.Error("CipherSuites changed with the caller's")
 	case got.CurvePreferences[0] != tls.CurveP256:
 		t.Error("CurvePreferences changed with the caller's")
+	case got.EncryptedClientHelloKeys[0].Config[0] != 1 || got.EncryptedClientHelloKeys[0].PrivateKey[0] != 2:
+		t.Error("EncryptedClientHelloKeys changed with the caller's")
+	}
+}
+
+// TestUnparsableCertificateLeafIsDropped: a certificate whose DER does not
+// parse keeps no leaf in the copy, so crypto/tls reports the chain at the
+// handshake, and the constructor does not panic.
+func TestUnparsableCertificateLeafIsDropped(t *testing.T) {
+	_, leaf := selfSigned(t, "client.example.com")
+	for _, cert := range []tls.Certificate{
+		{Certificate: [][]byte{{0x30, 0x00}}, Leaf: leaf},
+		{Leaf: leaf},
+	} {
+		cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+		auth, err := NewAuthenticator("ldaps://dc.example.com", WithUserDNTemplate("cn=%s"), WithTLSConfig(cfg))
+		if err != nil {
+			t.Fatalf("NewAuthenticator: %v", err)
+		}
+		if got := auth.tlsConfig.Certificates[0].Leaf; got != nil {
+			t.Errorf("leaf = %v, want none for a chain that does not parse", got.Subject)
+		}
 	}
 }
