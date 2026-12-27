@@ -92,7 +92,7 @@ func (v *oidcValidator) validateIDTokenString(ctx context.Context, idToken strin
 	// Get or fetch discovery document to get JWKS URL
 	discovery, err := v.discoveryClient.getDiscovery(ctx, issuer)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrOIDCDiscoveryFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrOIDCDiscoveryFailed, err)
 	}
 
 	// Validate JWT signature and standard claims

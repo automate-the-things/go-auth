@@ -2,9 +2,13 @@ package oauth
 
 import (
 	"crypto/tls"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/jeremyhahn/go-enclave"
 )
 
 // HTTPClient defines the interface for making HTTP requests.
@@ -77,8 +81,9 @@ type retryTransport struct {
 // RoundTrip implements http.RoundTripper with retry logic. A network error, a
 // 5xx and a 429 are tried again with the whole request body, unless the request
 // has a body and no GetBody to replay it. When the attempts run out the caller
-// gets the last response or error. A context that ends during the wait ends the
-// call at once.
+// gets the last response or error. An error that follows a provider reply
+// keeps the newest reply's status and known error code. A context that ends
+// during the wait ends the call at once.
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	const maxAttempts = 3
 	const initialBackoff = 100 * time.Millisecond
@@ -86,6 +91,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	canReplay := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
 	backoff := initialBackoff
+	lastReply := ""
 
 	for attempt := 1; ; attempt++ {
 		resp, err := t.base.RoundTrip(req)
@@ -93,17 +99,17 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 		if attempt == maxAttempts || !canReplay || (err != nil && ctx.Err() != nil) {
-			return resp, err
+			return resp, afterReply(lastReply, err)
 		}
 		if resp != nil {
-			resp.Body.Close()
+			lastReply = drainReply(resp)
 		}
 
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, ctx.Err()
+			return nil, afterReply(lastReply, ctx.Err())
 		case <-timer.C:
 		}
 		backoff *= 2
@@ -113,7 +119,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if req.GetBody != nil {
 			body, err := req.GetBody()
 			if err != nil {
-				return nil, err
+				return nil, afterReply(lastReply, err)
 			}
 			req = req.Clone(ctx)
 			req.Body = body
@@ -122,6 +128,27 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // shouldRetry determines if an HTTP response indicates a transient failure.
+// drainReply reads and closes a reply that is about to be retried and returns
+// its status and known error code; the rest of the body is left out.
+func drainReply(resp *http.Response) string {
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorReply))
+	defer enclave.Wipe(body)
+	if err != nil {
+		return fmt.Sprintf("status %d", resp.StatusCode)
+	}
+	return replyStatus(resp.StatusCode, body)
+}
+
+// afterReply adds the newest provider reply, if any, to err. err stays
+// reachable with errors.Is.
+func afterReply(lastReply string, err error) error {
+	if err == nil || lastReply == "" {
+		return err
+	}
+	return fmt.Errorf("last reply: %s; then: %w", lastReply, err)
+}
+
 func shouldRetry(resp *http.Response) bool {
 	if resp == nil {
 		return true

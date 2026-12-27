@@ -352,6 +352,115 @@ func TestRoundTrip_ExhaustedRetries(t *testing.T) {
 	}
 }
 
+// closeRecorder is a reply body that records whether it was closed.
+type closeRecorder struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed = true
+	return nil
+}
+
+// TestRoundTrip_NetworkFailuresAfterAReply covers attempts that end in network
+// failures after the provider has replied: the error keeps the newest reply's
+// status and known code, never its description, beside the network error.
+func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
+	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	type step struct {
+		status int
+		body   string
+	}
+	failure := step{}
+	for _, tt := range []struct {
+		name     string
+		steps    []step
+		want     string
+		notWants []string
+	}{
+		{
+			name: "429 then network failures",
+			steps: []step{
+				{http.StatusTooManyRequests, `{"error":"temporarily_unavailable","error_description":"client-secret-7f3a9c"}`},
+				failure, failure,
+			},
+			want:     "last reply: status 429: temporarily_unavailable; then: " + netErr.Error(),
+			notWants: []string{"client-secret-7f3a9c", "error_description"},
+		},
+		{
+			name: "429, then 503, then a network failure",
+			steps: []step{
+				{http.StatusTooManyRequests, `{"error":"temporarily_unavailable"}`},
+				{http.StatusServiceUnavailable, `{"error":"server_error"}`},
+				failure,
+			},
+			want: "last reply: status 503: server_error; then: " + netErr.Error(),
+		},
+		{
+			name: "an unrecognized code",
+			steps: []step{
+				{http.StatusServiceUnavailable, `{"error":"token-c94e01"}`},
+				failure, failure,
+			},
+			want:     "last reply: status 503; then: " + netErr.Error(),
+			notWants: []string{"token-c94e01"},
+		},
+		{
+			name:  "network failures only",
+			steps: []step{failure, failure, failure},
+			want:  netErr.Error(),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var bodies []*closeRecorder
+				attempt := 0
+				transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					s := tt.steps[attempt]
+					attempt++
+					if s.status == 0 {
+						return nil, netErr
+					}
+					body := &closeRecorder{Reader: strings.NewReader(s.body)}
+					bodies = append(bodies, body)
+					return &http.Response{StatusCode: s.status, Body: body}, nil
+				})}
+
+				req, err := http.NewRequest(http.MethodGet, "http://provider.test", nil)
+				if err != nil {
+					t.Fatalf("Failed to create request: %v", err)
+				}
+
+				resp, err := transport.RoundTrip(req)
+				if err == nil {
+					resp.Body.Close()
+					t.Fatal("RoundTrip() succeeded, want the network error")
+				}
+				if !errors.Is(err, netErr) {
+					t.Errorf("RoundTrip() error = %v, want the network error reachable", err)
+				}
+				if err.Error() != tt.want {
+					t.Errorf("RoundTrip() error = %q, want %q", err, tt.want)
+				}
+				for _, notWant := range tt.notWants {
+					if strings.Contains(err.Error(), notWant) {
+						t.Errorf("RoundTrip() error = %q, carries %q", err, notWant)
+					}
+				}
+				if attempt != len(tt.steps) {
+					t.Errorf("RoundTrip() made %d attempts, want %d", attempt, len(tt.steps))
+				}
+				for i, body := range bodies {
+					if !body.closed {
+						t.Errorf("reply body %d was not closed", i+1)
+					}
+				}
+			})
+		})
+	}
+}
+
 // roundTripFunc adapts a function to http.RoundTripper.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
