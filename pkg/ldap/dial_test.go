@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -38,23 +39,17 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
-// TestLDAPIURLIsParsedAsAURL: the path of an ldapi URL is unescaped, a query
-// or fragment is not part of the socket name, and a malformed escape is an
-// error.
+// TestLDAPIURLIsParsedAsAURL: the socket path of an ldapi URL is unescaped,
+// and a URL with a query, a fragment, a host or a malformed escape is refused
+// by NewAuthenticator, with the service password destroyed.
 func TestLDAPIURLIsParsedAsAURL(t *testing.T) {
 	for rawURL, want := range map[string]string{
-		"ldapi:///run/ldap%20prod.sock":        "/run/ldap prod.sock",
-		"ldapi:///run/ldap%25.sock":            "/run/ldap%.sock",
-		"ldapi:///run/ldapi?x=1":               "/run/ldapi",
-		"ldapi:///run/ldapi#part":              "/run/ldapi",
-		"ldapi:///run/ldapi?x=1#part":          "/run/ldapi",
-		"LDAPI:///run/ldap%20prod.sock?x":      "/run/ldap prod.sock",
-		"ldapi://%2Frun%2Fldap%20prod.sock":    "/run/ldap prod.sock",
-		"ldapi://%2Frun%2Fldapi?x=1":           "/run/ldapi",
-		"ldapi://%2Frun%2Fldapi#part":          "/run/ldapi",
-		"ldapi://%2Frun%2Fldapi/dc=com?x#part": "/run/ldapi",
-		"ldapi://?x=1":                         defaultLDAPISocket,
-		"ldapi:///#part":                       defaultLDAPISocket,
+		"ldapi:///run/ldap%20prod.sock":     "/run/ldap prod.sock",
+		"ldapi:///run/ldap%25.sock":         "/run/ldap%.sock",
+		"LDAPI:///run/ldap%20prod.sock":     "/run/ldap prod.sock",
+		"ldapi://%2Frun%2Fldap%20prod.sock": "/run/ldap prod.sock",
+		"ldapi://%2Frun%2Fldapi/dc=com":     "/run/ldapi",
+		"ldapi://%2frun%2fldapi":            "/run/ldapi",
 	} {
 		got, err := parseTarget(rawURL)
 		if err != nil || got != (target{network: "unix", address: want}) {
@@ -62,20 +57,45 @@ func TestLDAPIURLIsParsedAsAURL(t *testing.T) {
 		}
 	}
 	for _, rawURL := range []string{
+		// a query or fragment
+		"ldapi:///run/ldapi?x=1",
+		"ldapi:///run/ldapi?",
+		"ldapi:///run/ldapi#part",
+		"ldapi:///run/ldapi#",
+		"ldapi:///run/ldapi?x=1#part",
+		"ldapi://%2Frun%2Fldapi?x=1",
+		"ldapi://%2Frun%2Fldapi#part",
+		"ldapi://%2Frun%2Fldapi/dc=com?x#part",
+		"ldapi://?x=1",
+		"ldapi:///#part",
+		// a host
+		"ldapi://localhost",
+		"ldapi://localhost/run/ldapi",
+		"ldapi://localhost:389/run/ldapi",
+		"ldapi://run%2Fldapi",
+		"ldapi://%20%2Frun%2Fldapi",
+		// a malformed escape
 		"ldapi:///run/%zz",
 		"ldapi:///run/ldapi%2",
-		"ldapi:///run/ldapi#%zz",
 		"ldapi://%2Frun%2Fldapi/%zz",
-		"ldapi://%zz?x=1",
+		"ldapi://%zz",
 	} {
-		if got, err := parseTarget(rawURL); err == nil {
-			t.Errorf("parseTarget(%q) = %+v, want an error", rawURL, got)
+		if got, err := parseTarget(rawURL); !errors.Is(err, ErrInvalidLDAPIURL) {
+			t.Errorf("parseTarget(%q) = %+v, %v, want ErrInvalidLDAPIURL", rawURL, got, err)
+		}
+		service := pw(t, "service-password")
+		auth, err := NewAuthenticator(rawURL, WithUserDNTemplate("cn=%s"), WithServiceAccount("cn=admin", service))
+		if auth != nil || !errors.Is(err, ErrInvalidLDAPIURL) {
+			t.Errorf("NewAuthenticator(%q) = %v, %v, want ErrInvalidLDAPIURL", rawURL, auth, err)
+		}
+		if service.IsAlive() {
+			t.Errorf("NewAuthenticator(%q) kept the service password alive after the refusal", rawURL)
 		}
 	}
 }
 
-// TestLDAPILoginReachesTheNamedSocket logs in over an escaped ldapi URL with a
-// query and fragment, while a decoy listens at the path the raw text names.
+// TestLDAPILoginReachesTheNamedSocket logs in over an escaped ldapi URL while a
+// decoy listens at the path the raw text names.
 func TestLDAPILoginReachesTheNamedSocket(t *testing.T) {
 	dir := t.TempDir()
 	var (
@@ -116,8 +136,10 @@ func TestLDAPILoginReachesTheNamedSocket(t *testing.T) {
 	named := listen(filepath.Join(dir, "ldap prod.sock"))
 	decoy := listen(filepath.Join(dir, "ldap%20prod.sock"))
 
-	for _, suffix := range []string{"", "?x=1", "#part", "?x=1#part"} {
-		rawURL := "ldapi://" + strings.ReplaceAll(dir, "%", "%25") + "/ldap%20prod.sock" + suffix
+	for _, rawURL := range []string{
+		"ldapi://" + strings.ReplaceAll(dir, "%", "%25") + "/ldap%20prod.sock",
+		"ldapi://" + url.PathEscape(dir+"/ldap prod.sock"),
+	} {
 		auth, err := NewAuthenticator(rawURL, WithUserDNTemplate("cn=%s"))
 		if err != nil {
 			t.Fatalf("NewAuthenticator(%q): %v", rawURL, err)
