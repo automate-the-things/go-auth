@@ -94,6 +94,12 @@ Do not call another method on the same enclave inside the callback.
   are done.
 - **You put it in an `api.LoginRequest`:** `Login` destroys it, whatever the
   result. Build a new request for each login.
+- **You received an `oauth.Token`:** you own it. Call its `Destroy` method when
+  you are done. The enclaves that `AccessToken`, `RefreshToken` and `IDToken`
+  return belong to the token, and end with it.
+- **You received a PKCE verifier from `BuildAuthURLPKCE`:**
+  `ExchangeAuthorizationCodePKCE` destroys it, whatever the result. Call its
+  `Destroy` method if the login never reaches the exchange.
 
 The full contract is in
 [engineering.md](engineering.md#ownership-rules).
@@ -111,10 +117,17 @@ the limit. Allow for:
 - short-lived working enclaves, such as those for YubiCloud requests and OAuth
   token requests;
 - the OAuth tokens and PKCE verifiers your program holds;
-- the OAuth caches, which use one enclave per entry. The token-claims cache and
-  the UserInfo cache are separate, and each holds 1000 entries by default. With
-  4 KiB pages a full cache locks about 4 MiB when each entry fits in one page.
-  A larger entry takes more pages.
+- the OAuth caches, which use one enclave per entry. The token-claims cache is
+  off unless you set `Cache.Enabled` in `oauth.Config`. The UserInfo cache is
+  used when `OIDC.Enabled` and `OIDC.UserInfo.Enabled` are set. They are
+  separate, and each holds up to 1000 entries by default. Change that with
+  `Cache.MaxSize` and `OIDC.UserInfo.CacheMaxSize`. With 4 KiB pages a full
+  cache locks about 4 MiB when each entry fits in one page. A larger entry takes
+  more pages.
+
+go-auth does not allocate through go-enclave's process allocator. A budget your
+program sets with `enclave.SetAllocator` does not count or limit the enclaves
+go-auth creates, so leave room for them under `RLIMIT_MEMLOCK`.
 
 These settings allow 64 MiB:
 
@@ -134,7 +147,11 @@ LimitMEMLOCK=64M
 
 Exhaustion fails the allocating call with `enclave.ErrLockedMemoryUnavailable`
 and leaves the enclaves already in use intact. An OAuth cache that holds
-entries first evicts the least recently used one and tries once more.
+entries first evicts the least recently used one and tries once more. If that
+fails too, `ValidateToken` or `GetUserInfo` returns the error, even when the
+provider accepted the token. `GetIdentityClaims` is the exception: when its
+UserInfo step fails, for this or any other reason, it returns the claims it has
+and no error.
 
 Wiping every enclave at shutdown is your program's decision, through
 go-enclave's `WipeAll`. go-auth never calls it.

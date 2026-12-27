@@ -30,7 +30,12 @@ const (
 
 const (
 	eapTypeIdentity = 1
+	eapTypeNak      = 3
 	eapTypeTLS      = 13
+
+	// eapTypeFirstMethod is the lowest type of an authentication method. The
+	// types below it are Identity, Notification and Nak (RFC 3748 §5).
+	eapTypeFirstMethod = 4
 )
 
 const (

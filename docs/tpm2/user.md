@@ -60,8 +60,8 @@ provider must satisfy that policy.
 | 16–23 | Debug, dynamic launch and application use |
 
 More PCRs detect more changes and need resealing more often. Start with 7, or
-with 0, 1 and 7. Use 0 to 7 for the whole boot chain. PCRs 8 and 9 commonly
-cover the boot loader and the kernel. Avoid PCRs that change often.
+with 0, 1 and 7. PCRs 0 to 7 do not cover the whole boot chain: 8 and 9 commonly
+cover what the boot loader loads, such as the kernel. Avoid PCRs that change often.
 
 Use the SHA-256 bank unless you have a reason not to; avoid SHA-1.
 
@@ -124,13 +124,13 @@ default:
 }
 ```
 
-`examples/tpm2` is a runnable program with a simulated TPM. It shows these
-outcomes, and needs no device.
+`examples/tpm2` is a runnable program with a simulated TPM. It shows a login, a
+wrong password and a changed platform, and needs no device.
 
 ## Use it with the login service
 
 The login service in `pkg/api` runs one or more backends. The
-[documentation index](../README.md) shows it with several backends.
+[login service guide](../service-api/user.md) shows it with several backends.
 
 ```go
 service, err := api.NewService(api.Config{
@@ -157,7 +157,8 @@ object stops unsealing. After an update you trust:
 
 1. Boot into the new state.
 2. Remove the old object: `tpm2_evictcontrol -C o -c 0x81000001`.
-3. Seal a new object as above.
+3. Seal a new object as above. The parent key is still stored, so start at
+   `tpm2_pcrread`.
 
 Keep another way to log in for the time in between.
 

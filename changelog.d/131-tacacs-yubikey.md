@@ -5,7 +5,8 @@
   `ErrResponseSignatureInvalid` ([#131]).
 - `pkg/yubikey`: `Validate` returns `ErrInvalidEndpoint`, naming the key, when
   the endpoint's query repeats a key the client does not set itself, and
-  sends nothing; it also wraps an endpoint that does not parse ([#131]).
+  sends nothing. It returns the same error when the endpoint or its query does
+  not parse ([#131]).
 
 ### Changed
 
@@ -16,8 +17,9 @@
 
 ### Fixed
 
-- `pkg/yubikey`: `NewHTTPValidator` accepts an endpoint that already has a query
-  string. Its parameters are kept and signed ([#131]).
+- `pkg/yubikey`: the endpoint given to `NewHTTPValidator` may already have a
+  query string. Its parameters are kept and signed, except `id`, `otp`, `nonce`,
+  `timestamp` and `h`, which the client replaces with its own ([#131]).
 - `pkg/yubikey`: `Authenticate` on a zero-value `Authenticator` returns
   `ErrMissingClientID` instead of panicking ([#131]).
 - The TACACS+ example no longer says that packets are encrypted. TACACS+ only

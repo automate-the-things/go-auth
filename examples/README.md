@@ -3,9 +3,9 @@
 > **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-One or more small programs for each authentication backend. They use
-placeholder servers and credentials, so edit the values before you expect a
-login to succeed. The [user guides](../docs/README.md) explain each backend.
+One or more small programs for each authentication backend. The programs that
+talk to a server or a token use placeholder values, so edit them before you
+expect a login to succeed. The [user guides](../docs/README.md) explain each backend.
 
 ## Available examples
 
@@ -15,16 +15,16 @@ login to succeed. The [user guides](../docs/README.md) explain each backend.
 | OAuth | `oauth/token_validation_example.go` | Validating a JWT with JWKS, directly and through the service API | A token from your provider; [libpam headers or no cgo](#programs-that-import-the-service-api) | [OAuth](../docs/oauth.md) |
 | | `oauth/client_credentials_example.go` | Getting a token for a service | A client ID and secret | [OAuth](../docs/oauth.md) |
 | | `oauth/pkce_example.go` | A login with PKCE: the login and callback handlers, two logins in one process, and refused callbacks. It does not contact the provider | Nothing | [OAuth](../docs/oauth.md) |
-| OTP | `otp/totp_example.go` | Time-based codes | Nothing | [OTP](../docs/otp.md) |
-| | `otp/hotp_example.go` | Counter-based codes | Nothing | [OTP](../docs/otp.md) |
-| PAM | `pam/basic_example.go` | A system login | cgo, the libpam headers, a system user | [PAM](../docs/pam.md) |
+| OTP | `otp/totp_example.go` | Time-based codes | Nothing | [OTP](../docs/otp/user.md) |
+| | `otp/hotp_example.go` | Counter-based codes | Nothing | [OTP](../docs/otp/user.md) |
+| PAM | `pam/basic_example.go` | A system login | cgo, the libpam headers, a system user | [PAM](../docs/pam/user.md) |
 | LDAP | `ldap/basic_example.go` | A bind over `ldap://`, then one with StartTLS | An LDAP server | [LDAP](../docs/ldap/user.md) |
 | RADIUS | `radius/pap_example.go` | A PAP login | A RADIUS server | [RADIUS](../docs/radius/user.md) |
 | | `radius/eap_tls_example.go` | A certificate login with EAP-TLS | A RADIUS server, a client certificate and key | [RADIUS](../docs/radius/user.md#log-in-with-a-certificate-eap-tls) |
 | TACACS+ | `tacacs/basic_example.go` | A login, then one with a privilege level | A TACACS+ server | [TACACS+](../docs/tacacs/user.md) |
 | PKCS#11 | `pkcs11/basic_example.go` | A PIN login, by token label and by slot | A PKCS#11 library, a token, cgo and the `pkcs11` build tag | [PKCS#11](../docs/pkcs11/user.md) |
-| YubiKey | `yubikey/basic_example.go` | Checking a YubiKey OTP | A YubiKey and YubiCloud API credentials | [YubiKey](../docs/yubikey.md) |
-| TPM 2.0 | `tpm2/basic_example.go` | Unsealing an object with PCR checks | A TPM, and a provider that you supply | [TPM 2.0](../docs/tpm2.md) |
+| YubiKey | `yubikey/basic_example.go` | Checking a YubiKey OTP | A YubiKey and YubiCloud API credentials | [YubiKey](../docs/yubikey/user.md) |
+| TPM 2.0 | `tpm2/basic_example.go` | A login against a simulated TPM: the right password, a wrong password, and a changed platform | Nothing | [TPM 2.0](../docs/tpm2/user.md) |
 
 ## Run an example
 
@@ -37,6 +37,8 @@ go run totp_example.go
 ```
 
 Some directories hold several programs, so `go run .` does not work everywhere.
+The TPM 2.0 example is the exception: it has two files, so run it with
+`go run .`. See [TPM 2.0](#tpm-20).
 
 The process must be allowed to lock memory. If a program fails with a
 locked-memory error, see
@@ -109,15 +111,21 @@ with your own credentials and key first.
 
 ### TPM 2.0
 
-go-auth ships no TPM provider. As written, the example stops with
-`tpm2: system provider unavailable; configure a TPM provider`. Pass your own
-`tpm2.TPMProvider` to `tpm2.NewAuthenticator` in place of `nil`. The
-[integration test](../test/integration/tpm2/tpm2_integration_test.go) has one
-built on go-tpm.
+```bash
+cd examples/tpm2
+go run .
+```
 
-The example expects an object at handle `0x81000001`, sealed to PCRs 7 and 14,
-on `/dev/tpmrm0`. Change these values to match your sealed object; see
-[TPM 2.0](../docs/tpm2.md).
+go-auth ships no TPM provider, so the example uses a stand-in,
+`demo_provider.go`. It is a simulation: it opens no device and proves nothing
+about your machine. Never use it for a real login.
+
+To use a real TPM, pass your own `tpm2.TPMProvider` to `tpm2.NewAuthenticator`
+in place of the stand-in. See the
+[provider contract](../docs/tpm2/engineering.md#provider-contract). Then change
+the device path, the handle and the PCRs in the example to match your sealed
+object. It names `/dev/tpmrm0`, handle `0x81000001` and PCR 7. See
+[TPM 2.0](../docs/tpm2/user.md).
 
 ## What the examples have in common
 

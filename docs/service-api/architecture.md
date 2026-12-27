@@ -45,8 +45,8 @@ The service persists nothing and opens no connections of its own.
 ## Trust boundaries
 
 - **An unnamed backend shares the credential.** When a request names no
-  backend, each backend in turn receives the password until one accepts it. A
-  password meant for the directory can reach a RADIUS server.
+  backend, each backend in turn can receive the password until one accepts the
+  login. A password meant for the directory can reach a RADIUS server.
 - **Any one backend is enough.** Backends are alternatives, not factors, so a
   login is as strong as the weakest backend it may reach.
 - **Some backends do not check the username.** The OAuth, OTP, PKCS #11,

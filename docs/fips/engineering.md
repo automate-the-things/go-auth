@@ -118,7 +118,7 @@ without `otp.ErrFIPSUnsupported`.
 - **An omitted `Algorithm`** is refused before defaults are applied. The
   default is SHA-1. Replacing it silently would check codes with a different
   digest from the one used at enrollment, and every login would fail with no
-  explanation at startup.
+  error that explains why.
 - **A seed under 112 bits** is refused because the runtime enforces that floor
   for HMAC keys: 13 bytes panics and 14 does not. The constructor reads the
   length with `Size()`, which does not open the key.
