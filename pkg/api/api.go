@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
@@ -71,6 +72,10 @@ type Service struct {
 var (
 	// ErrNoBackends indicates the service was initialized without any backends.
 	ErrNoBackends = errors.New("api: no authentication backends configured")
+	// ErrInvalidBackend indicates that a configured backend cannot be used: it
+	// has no handler, a nil HandlerFunc, an adapter over a nil authenticator,
+	// no name, or the name of an earlier backend.
+	ErrInvalidBackend = errors.New("api: invalid backend")
 	// ErrBackendNotFound indicates a requested backend name does not exist.
 	ErrBackendNotFound = errors.New("api: requested backend not configured")
 	// ErrMissingCredentials indicates the request does not contain mandatory
@@ -84,6 +89,11 @@ var (
 )
 
 // NewService builds a Service from the supplied configuration.
+//
+// It returns ErrNoBackends for an empty list. It returns ErrInvalidBackend,
+// with the backend's index and the reason, for a backend with no handler, a
+// nil HandlerFunc, an adapter over a nil authenticator, an empty name, or a
+// name that an earlier backend has.
 func NewService(cfg Config) (*Service, error) {
 	if len(cfg.Backends) == 0 {
 		return nil, ErrNoBackends
@@ -93,10 +103,21 @@ func NewService(cfg Config) (*Service, error) {
 	seen := map[BackendName]struct{}{}
 	for i, b := range cfg.Backends {
 		if b.Handler == nil {
-			return nil, fmt.Errorf("api: backend at index %d has no handler", i)
+			return nil, fmt.Errorf("%w at index %d: no handler", ErrInvalidBackend, i)
+		}
+		switch h := b.Handler.(type) {
+		case HandlerFunc:
+			if h == nil {
+				return nil, fmt.Errorf("%w at index %d: nil handler function", ErrInvalidBackend, i)
+			}
+		case nilAuthenticatorHandler:
+			return nil, fmt.Errorf("%w at index %d: %s", ErrInvalidBackend, i, h.reason())
+		}
+		if b.Name == "" {
+			return nil, fmt.Errorf("%w at index %d: empty name", ErrInvalidBackend, i)
 		}
 		if _, ok := seen[b.Name]; ok {
-			return nil, fmt.Errorf("api: duplicate backend name %q", b.Name)
+			return nil, fmt.Errorf("%w at index %d: duplicate name %q", ErrInvalidBackend, i, b.Name)
 		}
 		seen[b.Name] = struct{}{}
 		backends = append(backends, b)
@@ -214,8 +235,37 @@ func firstLive(primary, fallback enclave.ByteAccess) enclave.ByteAccess {
 	return fallback
 }
 
+// nilAuthenticatorHandler is what an adapter returns when its authenticator is
+// nil. NewService refuses it, and calling it directly returns
+// ErrInvalidBackend. Its value is the adapter's name.
+type nilAuthenticatorHandler string
+
+// reason says why the handler cannot be used.
+func (h nilAuthenticatorHandler) reason() string {
+	return string(h) + " adapter over a nil authenticator"
+}
+
+// Authenticate always returns ErrInvalidBackend.
+func (h nilAuthenticatorHandler) Authenticate(context.Context, string, enclave.ByteAccess, enclave.ByteAccess) error {
+	return fmt.Errorf("%w: %s", ErrInvalidBackend, h.reason())
+}
+
+// isNil reports whether auth is an untyped nil or a nil pointer. A nil
+// *Authenticator in an interface is not equal to nil, so the pointer is
+// checked by reflection.
+func isNil(auth any) bool {
+	if auth == nil {
+		return true
+	}
+	v := reflect.ValueOf(auth)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
 // PAM creates a Handler that delegates to a PAM authenticator.
 func PAM(auth passwordAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("PAM")
+	}
 	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
 		return auth.Authenticate(ctx, username, firstLive(password, otp))
 	})
@@ -223,6 +273,9 @@ func PAM(auth passwordAuthenticator) Handler {
 
 // RADIUS creates a Handler that delegates to a RADIUS authenticator.
 func RADIUS(auth passwordAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("RADIUS")
+	}
 	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
 		return auth.Authenticate(ctx, username, firstLive(password, otp))
 	})
@@ -230,6 +283,9 @@ func RADIUS(auth passwordAuthenticator) Handler {
 
 // TACACS creates a Handler that delegates to a TACACS+ authenticator.
 func TACACS(auth passwordAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("TACACS")
+	}
 	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
 		return auth.Authenticate(ctx, username, firstLive(password, otp))
 	})
@@ -237,6 +293,9 @@ func TACACS(auth passwordAuthenticator) Handler {
 
 // LDAP creates a Handler that delegates to an LDAP authenticator.
 func LDAP(auth passwordAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("LDAP")
+	}
 	return HandlerFunc(func(ctx context.Context, username string, password, _ enclave.ByteAccess) error {
 		return auth.Authenticate(ctx, username, password)
 	})
@@ -246,6 +305,9 @@ func LDAP(auth passwordAuthenticator) Handler {
 // The token should be passed as the password or OTP field.
 // Username is ignored for OAuth token validation.
 func OAuth(auth passwordAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("OAuth")
+	}
 	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		// Username is ignored for OAuth - token is validated directly
 		return auth.Authenticate(ctx, "", firstLive(password, otp))
@@ -258,6 +320,9 @@ func OAuth(auth passwordAuthenticator) Handler {
 // For TOTP, the code is validated against the current time with skew tolerance.
 // For HOTP, the code is validated against the configured counter value.
 func OTP(auth otpAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("OTP")
+	}
 	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		code := firstLive(otp, password)
 		if !credential.Alive(code) {
@@ -269,6 +334,9 @@ func OTP(auth otpAuthenticator) Handler {
 
 // PKCS11 adapts a PIN-based authenticator into a Handler.
 func PKCS11(auth pinAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("PKCS11")
+	}
 	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		pin := firstLive(password, otp)
 		if !credential.Alive(pin) {
@@ -280,6 +348,9 @@ func PKCS11(auth pinAuthenticator) Handler {
 
 // YubiKey adapts an OTP-based authenticator into a Handler.
 func YubiKey(auth otpAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("YubiKey")
+	}
 	return HandlerFunc(func(ctx context.Context, _ string, _, otp enclave.ByteAccess) error {
 		if !credential.Alive(otp) {
 			return ErrMissingOTP
@@ -291,6 +362,9 @@ func YubiKey(auth otpAuthenticator) Handler {
 // TPM2 adapts a password-based TPM 2.0 authenticator into a Handler.
 // The password is used to authorize unsealing of data from the TPM.
 func TPM2(auth pinAuthenticator) Handler {
+	if isNil(auth) {
+		return nilAuthenticatorHandler("TPM2")
+	}
 	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
 		pin := firstLive(password, otp)
 		if !credential.Alive(pin) {
