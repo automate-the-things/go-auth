@@ -1,0 +1,22 @@
+### Added
+
+- `pkg/yubikey`: `ErrResponseSignatureMissing` tells a response without a
+  signature from one with a bad signature. It also matches
+  `ErrResponseSignatureInvalid` ([#131]).
+
+### Changed
+
+- `pkg/tacacs`: a FOLLOW reply now matches `ErrAuthenticationFailed`, as RFC 8907
+  section 5.4.3 says. It was an untyped "unsupported reply status" error
+  ([#131]).
+
+### Fixed
+
+- `pkg/yubikey`: `NewHTTPValidator` accepts an endpoint that already has a query
+  string. Its parameters are kept and signed ([#131]).
+- `pkg/yubikey`: `Authenticate` on a zero-value `Authenticator` returns
+  `ErrMissingClientID` instead of panicking ([#131]).
+- The TACACS+ example no longer says that packets are encrypted. TACACS+ only
+  obfuscates the packet body ([#131]).
+
+[#131]: https://github.com/jeremyhahn/go-auth/issues/131

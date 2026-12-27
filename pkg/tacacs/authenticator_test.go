@@ -202,8 +202,8 @@ func TestAuthenticateContextDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
 	defer cancel()
 
-	if err := auth.Authenticate(ctx, "user", sealed(t, "pass")); err == nil {
-		t.Fatalf("expected timeout error")
+	if err := auth.Authenticate(ctx, "user", sealed(t, "pass")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
 }
 

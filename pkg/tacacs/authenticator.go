@@ -23,7 +23,8 @@ import (
 )
 
 var (
-	// ErrAuthenticationFailed indicates TACACS+ rejected the supplied credentials.
+	// ErrAuthenticationFailed indicates TACACS+ rejected the supplied
+	// credentials: the server replied FAIL, or FOLLOW, which counts as FAIL.
 	ErrAuthenticationFailed = errors.New("tacacs: authentication failed")
 	// ErrEmptyAddress indicates NewAuthenticator was given no server address.
 	ErrEmptyAddress = errors.New("tacacs: address must not be empty")
@@ -221,7 +222,9 @@ func (a *Authenticator) handleReply(ctx context.Context, session *tacplus.Client
 		switch reply.Status {
 		case tacplus.AuthenStatusPass:
 			return nil
-		case tacplus.AuthenStatusFail:
+		case tacplus.AuthenStatusFail, tacplus.AuthenStatusFollow:
+			// FOLLOW names another server to ask. RFC 8907 §5.4.3 deprecates
+			// it as insecure and says to treat it as FAIL.
 			return ErrAuthenticationFailed
 		case tacplus.AuthenStatusError:
 			if reply.ServerMsg != "" {

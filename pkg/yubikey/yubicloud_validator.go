@@ -48,6 +48,9 @@ var (
 	// ErrResponseSignatureInvalid indicates the response was not signed with
 	// the configured API key.
 	ErrResponseSignatureInvalid = errors.New("yubikey: response signature invalid")
+	// ErrResponseSignatureMissing indicates the response carried no signature.
+	// It also matches ErrResponseSignatureInvalid.
+	ErrResponseSignatureMissing = fmt.Errorf("%w: no signature", ErrResponseSignatureInvalid)
 )
 
 // HTTPValidator validates YubiKey OTPs against the public YubiCloud service.
@@ -100,7 +103,16 @@ func (v *HTTPValidator) Validate(ctx context.Context, clientID string, apiKey, o
 }
 
 func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey enclave.ByteAccess, otp, nonce string) error {
-	params := url.Values{}
+	// The service signs over every query parameter, so those the endpoint
+	// already carries are kept and signed with the protocol's own.
+	requestURL, err := url.Parse(v.endpoint)
+	if err != nil {
+		return fmt.Errorf("yubikey: endpoint: %w", err)
+	}
+	params, err := url.ParseQuery(requestURL.RawQuery)
+	if err != nil {
+		return fmt.Errorf("yubikey: endpoint query: %w", err)
+	}
 	params.Set("id", clientID)
 	params.Set("otp", otp)
 	params.Set("nonce", nonce)
@@ -111,9 +123,10 @@ func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey en
 		return err
 	}
 
-	requestURL := fmt.Sprintf("%s?%s&h=%s", v.endpoint, params.Encode(), url.QueryEscape(signature))
+	params.Set("h", signature)
+	requestURL.RawQuery = params.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -140,6 +153,9 @@ func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey en
 	}
 
 	responseSignature := responseValues.Get("h")
+	if responseSignature == "" {
+		return ErrResponseSignatureMissing
+	}
 	responseValues.Del("h")
 
 	expectedSig, err := computeSignature(responseValues, apiKey)
