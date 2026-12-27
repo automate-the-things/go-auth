@@ -143,7 +143,7 @@ func (v *tokenValidator) validateJWTString(ctx context.Context, tokenString stri
 
 	// Validate audience if configured
 	if v.config.Validation.Audience != "" {
-		if !containsAudience(claims.Audience, v.config.Validation.Audience) {
+		if !containsString(claims.Audience, v.config.Validation.Audience) {
 			return nil, fmt.Errorf("%w: invalid audience", ErrInvalidToken)
 		}
 	}
@@ -333,16 +333,6 @@ func (v *tokenValidator) validateRequiredClaims(claims *TokenClaims) error {
 	}
 
 	return nil
-}
-
-// containsAudience checks if the audience list contains the expected audience.
-func containsAudience(audiences []string, expected string) bool {
-	for _, aud := range audiences {
-		if aud == expected {
-			return true
-		}
-	}
-	return false
 }
 
 // Close releases resources held by the validator.

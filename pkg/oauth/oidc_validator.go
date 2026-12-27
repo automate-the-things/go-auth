@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"slices"
 	"strings"
 	"time"
 
@@ -133,7 +134,7 @@ func (v *oidcValidator) validateOIDCClaims(claims *IDTokenClaims, nonce string, 
 	}
 
 	// Validate audience contains client ID
-	if !containsAudience(claims.Audience, v.config.ClientID) {
+	if !containsString(claims.Audience, v.config.ClientID) {
 		return fmt.Errorf("%w: audience doesn't contain client_id", ErrOIDCInvalidIDToken)
 	}
 
@@ -295,10 +296,5 @@ func (v *oidcValidator) Close() {
 
 // containsString checks if a slice contains a string.
 func containsString(slice []string, str string) bool {
-	for _, s := range slice {
-		if s == str {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(slice, str)
 }
