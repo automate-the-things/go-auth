@@ -6,9 +6,10 @@
 
 ### Changed
 
-- `pkg/tacacs`: a FOLLOW reply now matches `ErrAuthenticationFailed`, as RFC 8907
-  section 5.4.3 says. It was an untyped "unsupported reply status" error
-  ([#131]).
+- `pkg/tacacs`: FOLLOW and RESTART replies now match `ErrAuthenticationFailed`,
+  as RFC 8907 section 5.4.3 says. FOLLOW was an untyped "unsupported reply
+  status" error, and RESTART an untyped "session unexpectedly nil during
+  restart" or "session closed" error ([#131]).
 
 ### Fixed
 
