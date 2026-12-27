@@ -25,7 +25,7 @@ submitted code ──▶ enclave ──Authenticate / ValidateCounter──▶ H
 ```
 
 Seed memory protection comes from the enclave; see
-[credential memory](../credentials.md).
+[credential memory](../credential-memory/architecture.md#what-a-memory-enclave-is).
 
 ## Trust boundaries
 
@@ -46,7 +46,7 @@ The package has one build shape and adapts at run time. When the Go
 Cryptographic Module enforces approved-only operation, the package refuses SHA-1 and
 short seeds with an error instead of letting `crypto/hmac` panic during a login.
 The conditions are in [engineering.md](engineering.md#fips); the
-project-wide policy is in [FIPS 140-3](../fips.md).
+project-wide policy is in [FIPS 140-3](../fips/architecture.md).
 
 ## Rejected alternatives
 

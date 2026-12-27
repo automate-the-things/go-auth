@@ -612,7 +612,7 @@ err := service.Login(ctx, api.LoginRequest{
 - Clock Skew: 60 seconds
 - Cache MaxSize: 1000
 - Cache TTL: 5 minutes
-- Validation Method: Hybrid (which requires `Validation.JWKSURL`; `IntrospectionURL` is optional)
+- Validation Method: Hybrid for `FlowTokenValidation` (which requires `Validation.JWKSURL`; `IntrospectionURL` is optional). Every other flow has no default: with `OIDC.Enabled`, `NewAuthenticator` returns `ErrInvalidConfiguration` when `Validation.Method` is empty
 
 ## Error Handling
 
