@@ -54,10 +54,13 @@ TRIVY_URL_ARM64="https://github.com/aquasecurity/trivy/releases/download/v${TRIV
 TRIVY_SHA256_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 
 HYDRA_VERSION=2.2.0
-HYDRA_URL_AMD64="https://github.com/ory/hydra/releases/download/v${HYDRA_VERSION}/hydra_${HYDRA_VERSION}-linux_64bit.tar.gz"
-HYDRA_SHA256_AMD64=e53a053a168a8329f12b1cc776477edc8956e4eebc3cf9fa4ad521e66f60892c
-HYDRA_URL_ARM64="https://github.com/ory/hydra/releases/download/v${HYDRA_VERSION}/hydra_${HYDRA_VERSION}-linux_arm64.tar.gz"
-HYDRA_SHA256_ARM64=d2499dc83504f7f8aa3d9222d7fe28875aa007802f1fce9e8def54dc0483d6ab
+# The sqlite builds: run-suite.sh starts hydra with DSN=memory, an in-memory
+# SQLite database, and the other builds exit with "SQLite support was not
+# built into the binary".
+HYDRA_URL_AMD64="https://github.com/ory/hydra/releases/download/v${HYDRA_VERSION}/hydra_${HYDRA_VERSION}-linux_sqlite_64bit.tar.gz"
+HYDRA_SHA256_AMD64=0fe0539fa452496ac5d98b558f93eb2dbb4cf43733da0b09f8f2bdb4445fc31e
+HYDRA_URL_ARM64="https://github.com/ory/hydra/releases/download/v${HYDRA_VERSION}/hydra_${HYDRA_VERSION}-linux_sqlite_arm64.tar.gz"
+HYDRA_SHA256_ARM64=c499ffdaae0f2ab85eff0567214734515b741a393bef89115c16018f4dc0560d
 
 GOSEC_VERSION=v2.31.0
 GOVULNCHECK_VERSION=v1.11.0

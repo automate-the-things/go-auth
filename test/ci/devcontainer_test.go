@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -814,5 +815,45 @@ func TestDevcontainer_ComposeWrapperRefusesSecretsInTheCheckout(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// hydraPinProblems: the OAuth suite runs hydra with DSN=memory, which only
+// the sqlite builds of hydra support, so both pinned hydra archives must be
+// a linux_sqlite build.
+func hydraPinProblems(pins string) []string {
+	vals := map[string]string{}
+	for _, m := range pinAssign.FindAllStringSubmatch(pins, -1) {
+		vals[m[1]] = m[3]
+	}
+	var problems []string
+	for _, arch := range []string{"AMD64", "ARM64"} {
+		key := "HYDRA_URL_" + arch
+		u, ok := vals[key]
+		switch {
+		case !ok:
+			problems = append(problems, key+" is not pinned")
+		case !strings.Contains(path.Base(u), "-linux_sqlite_"):
+			problems = append(problems, fmt.Sprintf("%s names %s, a build without SQLite: DSN=memory needs a linux_sqlite build", key, path.Base(u)))
+		}
+	}
+	return problems
+}
+
+func TestDevcontainer_HydraPinIsTheSQLiteBuild(t *testing.T) {
+	pins := readText(t, toolPinsFile)
+	for _, p := range hydraPinProblems(pins) {
+		t.Error(p)
+	}
+	for _, arch := range []string{"64bit", "arm64"} {
+		t.Run("mutation "+arch, func(t *testing.T) {
+			mutated := strings.Replace(pins, "-linux_sqlite_"+arch+".tar.gz", "-linux_"+arch+".tar.gz", 1)
+			if mutated == pins {
+				t.Fatalf("no linux_sqlite_%s hydra URL in the pin file", arch)
+			}
+			if len(hydraPinProblems(mutated)) == 0 {
+				t.Errorf("the build without SQLite for %s was not caught", arch)
+			}
+		})
 	}
 }
