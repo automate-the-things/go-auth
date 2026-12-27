@@ -3,6 +3,7 @@ package ldapauth
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +19,11 @@ const defaultLDAPISocket = "/var/run/slapd/ldapi"
 
 // errMissingHost refuses a network URL that names no host.
 var errMissingHost = errors.New("url names no host")
+
+// errLDAPINul refuses an ldapi URL whose decoded socket path, or the base DN
+// after it, holds a NUL byte: the kernel ends a socket path at the first NUL,
+// so the dial would reach another socket than the URL names.
+var errLDAPINul = fmt.Errorf("%w: a NUL byte is not allowed", ErrInvalidLDAPIURL)
 
 // target is what an LDAP URL says to connect to.
 type target struct {
@@ -76,6 +82,9 @@ func parseSocketTarget(rest string) (target, error) {
 	if err != nil {
 		return target{}, fmt.Errorf("%w: %w", ErrInvalidLDAPIURL, err)
 	}
+	if strings.ContainsRune(socket, 0) {
+		return target{}, errLDAPINul
+	}
 	if socket != "" && !strings.HasPrefix(socket, "/") {
 		return target{}, fmt.Errorf("%w: a host is not allowed, encode the socket path or give it as the path", ErrInvalidLDAPIURL)
 	}
@@ -86,6 +95,9 @@ func parseSocketTarget(rest string) (target, error) {
 		u, err := url.Parse("ldapi:///" + path)
 		if err != nil {
 			return target{}, fmt.Errorf("%w: %w", ErrInvalidLDAPIURL, err)
+		}
+		if strings.ContainsRune(u.Path, 0) {
+			return target{}, errLDAPINul
 		}
 		if socket == "" && u.Path != "/" {
 			socket = u.Path
@@ -167,10 +179,12 @@ func clientTLSConfig(cfg *tls.Config, host string) *tls.Config {
 	return cfg
 }
 
-// isolatedTLSConfig is cfg.Clone with its own certificate pools, certificate
-// chains and lists, so that changing the caller's values after construction
-// does not reach the copy. Callbacks, Rand, KeyLogWriter and
-// ClientSessionCache stay shared, and so do private keys and parsed leaves.
+// isolatedTLSConfig is cfg.Clone with its own certificate pools, certificates,
+// leaves, lists and maps, so that changing the caller's values after
+// construction does not reach the copy. Shared, not copied: callbacks, Rand,
+// KeyLogWriter, ClientSessionCache, private keys, the *x509.Certificate values
+// already in RootCAs and ClientCAs (x509.CertPool.Clone copies the pool, not
+// them), and the session ticket keys tls.Config.Clone keeps for a server.
 func isolatedTLSConfig(cfg *tls.Config) *tls.Config {
 	c := cfg.Clone()
 	if c.RootCAs != nil {
@@ -182,19 +196,57 @@ func isolatedTLSConfig(cfg *tls.Config) *tls.Config {
 	if c.Certificates != nil {
 		certs := make([]tls.Certificate, len(c.Certificates))
 		for i, crt := range c.Certificates {
-			crt.Certificate = cloneByteSlices(crt.Certificate)
-			crt.SignedCertificateTimestamps = cloneByteSlices(crt.SignedCertificateTimestamps)
-			crt.OCSPStaple = slices.Clone(crt.OCSPStaple)
-			crt.SupportedSignatureAlgorithms = slices.Clone(crt.SupportedSignatureAlgorithms)
-			certs[i] = crt
+			certs[i] = cloneCertificate(crt)
 		}
 		c.Certificates = certs
+	}
+	// NameToCertificate is deprecated and unused by a client, but Clone keeps
+	// the caller's map and the certificates it points to, so it is copied too.
+	if names := c.NameToCertificate; names != nil { //nolint:staticcheck // SA1019: copied, not used
+		byName := make(map[string]*tls.Certificate, len(names))
+		for name, crt := range names {
+			if crt != nil {
+				copied := cloneCertificate(*crt)
+				crt = &copied
+			}
+			byName[name] = crt
+		}
+		c.NameToCertificate = byName //nolint:staticcheck // SA1019: copied, not used
 	}
 	c.NextProtos = slices.Clone(c.NextProtos)
 	c.CipherSuites = slices.Clone(c.CipherSuites)
 	c.CurvePreferences = slices.Clone(c.CurvePreferences)
 	c.EncryptedClientHelloConfigList = slices.Clone(c.EncryptedClientHelloConfigList)
+	if c.EncryptedClientHelloKeys != nil {
+		keys := make([]tls.EncryptedClientHelloKey, len(c.EncryptedClientHelloKeys))
+		for i, key := range c.EncryptedClientHelloKeys {
+			key.Config = slices.Clone(key.Config)
+			key.PrivateKey = slices.Clone(key.PrivateKey)
+			keys[i] = key
+		}
+		c.EncryptedClientHelloKeys = keys
+	}
 	return c
+}
+
+// cloneCertificate copies crt's chain and lists. A leaf is parsed again from
+// the copied chain, so that changing the caller's parsed leaf does not reach
+// the copy; when the chain does not parse, the copy has no leaf and crypto/tls
+// reports the chain when it is used. The private key stays shared.
+func cloneCertificate(crt tls.Certificate) tls.Certificate {
+	crt.Certificate = cloneByteSlices(crt.Certificate)
+	crt.SignedCertificateTimestamps = cloneByteSlices(crt.SignedCertificateTimestamps)
+	crt.OCSPStaple = slices.Clone(crt.OCSPStaple)
+	crt.SupportedSignatureAlgorithms = slices.Clone(crt.SupportedSignatureAlgorithms)
+	if crt.Leaf != nil {
+		crt.Leaf = nil
+		if len(crt.Certificate) > 0 {
+			if leaf, err := x509.ParseCertificate(crt.Certificate[0]); err == nil {
+				crt.Leaf = leaf
+			}
+		}
+	}
+	return crt
 }
 
 func cloneByteSlices(in [][]byte) [][]byte {

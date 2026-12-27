@@ -79,6 +79,13 @@ func TestLDAPIURLIsParsedAsAURL(t *testing.T) {
 		"ldapi:///run/ldapi%2",
 		"ldapi://%2Frun%2Fldapi/%zz",
 		"ldapi://%zz",
+		// a NUL byte, at which the kernel would end the socket path
+		"ldapi:///run/ldap.sock%00other",
+		"ldapi:///%00",
+		"ldapi://%2Frun%2Fldap.sock%00other",
+		"ldapi://%00",
+		"ldapi://%2Frun%2Fldapi/dc=com%00x",
+		"ldapi://%2Frun%2Fldapi\x00",
 	} {
 		if got, err := parseTarget(rawURL); !errors.Is(err, ErrInvalidLDAPIURL) {
 			t.Errorf("parseTarget(%q) = %+v, %v, want ErrInvalidLDAPIURL", rawURL, got, err)
