@@ -1,11 +1,12 @@
 #!/bin/bash
-# Setup script to initialize the host TPM with test handles for integration testing
-# This script must be run with appropriate TPM permissions (usually requires being in 'tss' group)
+# Creates the persistent objects that the TPM integration tests use, in the host TPM.
+# Run it as a user who can open /dev/tpmrm0: root or, on many distributions, a member of the 'tss' group.
+# It passes no owner password, so it fails if the TPM has one.
 
 set -e
 
 echo "==> Host TPM Test Setup Script"
-echo "This script will create a primary key in your TPM at handle 0x81000000 and test sealed objects at handles 0x81000001-0x81000004"
+echo "This script will create a primary key in your TPM at persistent handle 0x81000000 and sealed test objects at persistent handles 0x81000001-0x81000004"
 echo ""
 
 # Check if TPM device exists
@@ -21,8 +22,8 @@ if ! command -v tpm2_createprimary &> /dev/null; then
 fi
 
 # Warning prompt
-echo "WARNING: This script will create persistent handles in your TPM."
-echo "Existing handles 0x81000000-0x81000004 will be removed if they exist."
+echo "WARNING: This script will create persistent objects in your TPM."
+echo "Any objects already at handles 0x81000000-0x81000004 will be removed, whatever created them."
 read -p "Continue? (yes/no): " -r
 echo
 if [[ ! $REPLY =~ ^[Yy][Ee][Ss]$ ]]; then
@@ -30,7 +31,7 @@ if [[ ! $REPLY =~ ^[Yy][Ee][Ss]$ ]]; then
     exit 0
 fi
 
-echo "==> Cleaning up existing test handles (if any)..."
+echo "==> Removing existing objects at handles 0x81000000-0x81000004 (if any)..."
 for handle in 0x81000000 0x81000001 0x81000002 0x81000003 0x81000004; do
     if tpm2_getcap handles-persistent | grep -q "$handle"; then
         echo "  Removing existing handle $handle"
@@ -46,7 +47,7 @@ echo "  Primary key persisted to handle 0x81000000"
 
 echo "==> Creating sealed objects for testing..."
 
-# Handle 0x81000001: Sealed with correct password
+# Handle 0x81000001: Sealed with the password that the tests treat as correct
 echo "secret-data-123" | tpm2_create -C 0x81000000 \
     -g sha256 \
     -i- \
@@ -80,7 +81,7 @@ tpm2_evictcontrol -C o -c /tmp/seal2.ctx 0x81000002
 tpm2_flushcontext -t
 echo "  Created handle 0x81000002 with password 'different-password'"
 
-# Handle 0x81000003: Sealed with PCR policy
+# Handle 0x81000003: Sealed with a password and a policy for the current value of PCR 7
 tpm2_pcrread sha256:7 -o /tmp/pcr7.dat
 tpm2_createpolicy --policy-pcr -l sha256:7 -f /tmp/pcr7.dat -L /tmp/pcr.policy
 
@@ -99,9 +100,9 @@ tpm2_load -C 0x81000000 \
 
 tpm2_evictcontrol -C o -c /tmp/seal3.ctx 0x81000003
 tpm2_flushcontext -t
-echo "  Created handle 0x81000003 with PCR[7] policy"
+echo "  Created handle 0x81000003 with password 'test-password-123' and a PCR 7 policy"
 
-# Handle 0x81000004: Sealed with SHA384
+# Handle 0x81000004: Sealed with a password; SHA-384 is the object's name algorithm
 echo "sha384-data" | tpm2_create -C 0x81000000 \
     -g sha384 \
     -i- \
@@ -116,9 +117,9 @@ tpm2_load -C 0x81000000 \
 
 tpm2_evictcontrol -C o -c /tmp/seal4.ctx 0x81000004
 tpm2_flushcontext -t
-echo "  Created handle 0x81000004 with SHA384 hash"
+echo "  Created handle 0x81000004 with password 'test-password-123' and the SHA-384 name algorithm"
 
-echo "==> Verifying persistent handles were created..."
+echo "==> Listing the persistent handles now in the TPM..."
 tpm2_getcap handles-persistent
 
 echo "==> Cleaning up temporary files..."
@@ -126,4 +127,4 @@ rm -f /tmp/primary.ctx /tmp/seal*.pub /tmp/seal*.priv /tmp/seal*.ctx /tmp/pcr7.d
 
 echo ""
 echo "==> Host TPM setup complete!"
-echo "You can now run integration tests with: go test -v -tags integration ./test/integration/tpm2"
+echo "You can now run the integration tests from the repository root: go test -v -tags integration ./test/integration/tpm2"
