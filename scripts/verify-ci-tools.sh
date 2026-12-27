@@ -1,6 +1,6 @@
 #!/bin/sh
 # verify-ci-tools.sh — fail closed when a CI analyser is not the one the gate
-# expects (go-auth#26).
+# expects.
 #
 #   verify-ci-tools.sh lint <golangci-lint version>
 #   verify-ci-tools.sh security

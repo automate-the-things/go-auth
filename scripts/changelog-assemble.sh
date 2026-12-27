@@ -1,6 +1,6 @@
 #!/bin/sh
 # changelog-assemble.sh — fold changelog.d/ fragments into CHANGELOG.md as the
-# section of the release being cut (go-auth#22; release-versioning.md §5).
+# section of the release being cut.
 #
 #   changelog-assemble.sh <X.Y.Z-alpha>     (unprefixed, as in VERSION)
 #
@@ -10,8 +10,8 @@
 #
 # What it does, when there is something to release:
 #   - inserts "## [<version>] - <UTC date>" directly under "## [Unreleased]";
-#   - moves whatever "## [Unreleased]" already held into that section (the
-#     §5 migration: pre-fragment Unreleased content releases normally);
+#   - moves whatever "## [Unreleased]" already held into that section, so
+#     entries written there without a fragment are released too;
 #   - appends each fragment, in issue-number order, merging entries under the
 #     same "### <subsection>" heading so the section has one "### Fixed", not
 #     one per fragment, and collecting link definitions ("[#22]: <url>") once
@@ -177,7 +177,7 @@ END {
 		if (b == "") continue
 		out = out (out == "" ? "" : "\n\n") order[i] "\n\n" b
 	}
-	if (out == "") { empty = 1; exit 0 }
+	if (out == "") exit 0
 	for (i = 1; i <= nr; i++) r = r refs[i] "\n"
 	if (r != "") out = out "\n\n" trim(r)
 	printf "%s\n## [%s] - %s\n\n%s\n", head, ver, date, out

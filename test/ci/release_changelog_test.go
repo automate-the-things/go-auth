@@ -1,8 +1,7 @@
 package ci_test
 
-// Regression tests for the changelog.d/ assembly step of go-auth#22
-// (release-versioning.md §5): `make release-alpha` runs `release-changelog`
-// first, which folds every fragment into the version's CHANGELOG.md section,
+// Regression tests for the changelog.d/ assembly step: `make release-alpha`
+// runs `release-changelog` first, which folds every fragment into the version's CHANGELOG.md section,
 // deletes the fragments, and commits that BEFORE the tag is cut — so the
 // tagged commit carries the assembled entries and no fragment is stranded.
 
@@ -98,7 +97,7 @@ func TestReleaseAlpha_TaggedCommitCarriesAssembledFragments(t *testing.T) {
 	}
 }
 
-// §5 migration: content already under ## [Unreleased] releases normally even
+// Content already under ## [Unreleased] releases normally even
 // when no fragment exists yet.
 func TestReleaseAlpha_UnreleasedContentWithoutFragmentsIsReleased(t *testing.T) {
 	f := newReleaseFixtureWith(t, assemblyChangelog, nil)
@@ -207,7 +206,7 @@ func TestReleaseAlpha_FailedAssemblyCommitPublishesNothing(t *testing.T) {
 	}
 }
 
-// Fenced code is content, not structure (go-auth#22 review): a "# comment"
+// Fenced code is content, not structure: a "# comment"
 // or "### Added" line inside a fence is neither a heading nor a subsection
 // boundary, a "[x]: y" line inside one is not a link definition, and the
 // block reaches the tagged CHANGELOG.md verbatim — blank lines included.

@@ -67,7 +67,7 @@ func integrationDockerfiles(t *testing.T) []string {
 }
 
 // The golang images set GOTOOLCHAIN=local, so an image older than the go
-// directive cannot build the module at all. go-auth#25: 2c0f220 moved go.mod to
+// directive cannot build the module at all: go.mod once moved to
 // 1.26.7 while all seven integration images stayed on golang:1.26.6, and every
 // Docker-backed suite failed before running a test. The images follow the
 // workflows' rule (checkPinCoversDirective) and all carry integration.yml's
@@ -137,7 +137,7 @@ func integrationGoVersion(t *testing.T) string {
 
 func TestIntegrationWorkflow_GoVersionMatchesGoMod(t *testing.T) {
 	// Same rule as ci.yml: the pin may lead the directive by patch versions on
-	// the same minor (Company Agent convention, m2289 (4)).
+	// the same minor.
 	if err := checkPinCoversDirective("integration.yml GO_VERSION", integrationGoVersion(t), goModVersion(t)); err != nil {
 		t.Fatal(err)
 	}

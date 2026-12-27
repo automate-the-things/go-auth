@@ -1,10 +1,8 @@
 // FIPS activation gate.
 //
-// Company FIPS boundary ruling 1 (2026-08-20) is one artifact for both markets:
-// every binary is built FIPS-capable and FIPS is *activated at deployment*
-// with GODEBUG=fips140=only. Product ruling 7 says what an interop surface does
-// when that happens — restrict to approved options, or be "disabled with a
-// clear typed error", naming the RADIUS-MD5 backend as the disabled case.
+// There is one build: FIPS is switched on at deployment with
+// GODEBUG=fips140=only, and a backend with no approved algorithm then refuses
+// to start with a typed error.
 //
 // This file is that gate. It exists because there is no approved RADIUS: RFC
 // 2865 §3 authenticates every packet with MD5 and RFC 2869 §5.14 signs it with
@@ -13,9 +11,8 @@
 // panics inside crypto/hmac on the first Access-Request — a runtime crash on a
 // login path instead of a refusal at startup.
 //
-// It is the only FIPS mechanism in this package. There is no FIPS-only build
-// shape: ruling 1's single artifact contains RADIUS and refuses to run it when
-// FIPS is activated.
+// It is the only FIPS mechanism in this package. There is no FIPS-only build:
+// the one build contains RADIUS and refuses to run it when FIPS is activated.
 
 package radius
 
@@ -58,8 +55,8 @@ var fips140OnlyActive = sync.OnceValue(hmacMD5Unavailable)
 //	GOFIPS140=latest   fips140=on        true        ok
 //	GOFIPS140=latest   fips140=only      true        panics
 //
-// Enabled() reports that the FIPS module is in use, which under ruling 1 is
-// true of every binary the company ships whether or not FIPS was activated.
+// Enabled() reports that the FIPS module is in use, which is true of
+// every binary built with GOFIPS140 whether or not FIPS was activated.
 // Gating on it would disable RADIUS in every deployment, including the ones
 // entitled to it. Reading GODEBUG from the environment would miss a //go:debug
 // directive compiled into the main package. Go 1.26's Enforced() does

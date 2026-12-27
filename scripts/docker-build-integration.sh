@@ -1,13 +1,13 @@
 #!/bin/sh
 # docker-build-integration.sh — build an integration-suite image, handing the
-# private-module credentials to it as a BuildKit secret (go-auth#42).
+# private-module credentials to it as a BuildKit secret.
 #
 #   docker-build-integration.sh <dockerfile> <image-tag> <context-dir>
 #
 # go.mod requires github.com/jeremyhahn/go-enclave, whose module path says
 # github.com while it is served from a private module host. `docker build`
 # inherits none of the calling shell's environment, so a bare build cannot
-# resolve it (dependency-resolution.md §6). On Gitea the runner injects
+# resolve it. On Gitea the runner injects
 # GOPRIVATE and git's GIT_CONFIG_* override set into every job; this script
 # copies exactly those variables into a staging file and passes it as the
 # secret `gomodauth`, which each Dockerfile sources for its single
