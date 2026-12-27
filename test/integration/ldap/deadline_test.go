@@ -18,13 +18,69 @@ import (
 )
 
 const (
-	loginLimit = 100 * time.Millisecond
-	// hangGuard is how long a test waits before it calls a login hung.
+	// loginLimit bounds the deadline and WithTimeout cases. It is long enough
+	// for a login on a loaded runner to reach its stage first; the cases run
+	// in parallel, so the whole test takes about this long.
+	loginLimit = time.Second
+	// hangGuard is how long a test waits before it calls a login hung or a
+	// stage never reached.
 	hangGuard = 5 * time.Second
+	// tlsHandshakeRecord is the first byte of a TLS handshake record.
+	tlsHandshakeRecord = 0x16
 )
 
-// startMuteServer accepts connections, reads what arrives and never answers.
-func startMuteServer(t *testing.T) string {
+// signal is closed once, when a stalled server has received what its stage is
+// about.
+type signal struct {
+	once sync.Once
+	c    chan struct{}
+}
+
+func newSignal() *signal { return &signal{c: make(chan struct{})} }
+
+func (s *signal) fire() { s.once.Do(func() { close(s.c) }) }
+
+// isTLSHandshake reads the first byte from r and reports whether it starts a
+// TLS handshake record.
+func isTLSHandshake(r io.Reader) bool {
+	b := make([]byte, 1)
+	_, err := io.ReadFull(r, b)
+	return err == nil && b[0] == tlsHandshakeRecord
+}
+
+// ldapRequest reads LDAP messages from r until one whose operation has tag and
+// passes match, and reports whether it arrived.
+func ldapRequest(tag ber.Tag, match func(op *ber.Packet) bool) func(io.Reader) bool {
+	return func(r io.Reader) bool {
+		for {
+			packet, err := ber.ReadPacket(r)
+			if err != nil {
+				return false
+			}
+			if len(packet.Children) < minLDAPMessageChildren {
+				continue
+			}
+			op := packet.Children[protocolOpIndex]
+			if op.ClassType == ber.ClassApplication && op.Tag == tag && match(op) {
+				return true
+			}
+		}
+	}
+}
+
+func isStartTLSRequest(op *ber.Packet) bool {
+	return len(op.Children) > 0 && op.Children[0].Data.String() == startTLSOID
+}
+
+func bindsAs(dn string) func(op *ber.Packet) bool {
+	return func(op *ber.Packet) bool {
+		return len(op.Children) > bindNameIndex && op.Children[bindNameIndex].Data.String() == dn
+	}
+}
+
+// startMuteServer accepts connections and never answers. It fires sig when
+// recognise, reading from the connection, finds what the stage is about.
+func startMuteServer(t *testing.T, recognise func(io.Reader) bool, sig *signal) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -41,6 +97,9 @@ func startMuteServer(t *testing.T) string {
 				stop := context.AfterFunc(t.Context(), func() { _ = conn.Close() })
 				defer stop()
 				defer conn.Close()
+				if recognise(conn) {
+					sig.fire()
+				}
 				_, _ = io.Copy(io.Discard, conn)
 			})
 		}
@@ -68,59 +127,82 @@ func within(t *testing.T, what string, fn func() error) error {
 
 // TestLDAPLoginEndsOnTime stalls the server at each step of a login and ends
 // the login by its context's deadline, by cancellation and by WithTimeout.
-// Close must then return as well.
+// Each case requires that the server received what its stage is about, so a
+// login that stalls earlier or never connects fails. Close must then return
+// as well.
 func TestLDAPLoginEndsOnTime(t *testing.T) {
-	stallHandshake := func(_ *stubServer, sess *session, messageID int64, _ *ber.Packet) error {
-		if err := writeResponse(sess.conn, messageID, appExtendedResponse, resultSuccess, ""); err != nil {
-			return err
+	// stallHandshake accepts StartTLS and then reads the client's handshake
+	// without ever answering it.
+	stallHandshake := func(sig *signal) opHandler {
+		return func(_ *stubServer, sess *session, messageID int64, _ *ber.Packet) error {
+			if err := writeResponse(sess.conn, messageID, appExtendedResponse, resultSuccess, ""); err != nil {
+				return err
+			}
+			if isTLSHandshake(sess.conn) {
+				sig.fire()
+			}
+			_, _ = io.Copy(io.Discard, sess.conn)
+			return errUnbind
 		}
-		_, _ = io.Copy(io.Discard, sess.conn)
-		return errUnbind
 	}
-	stallUserBind := func(s *stubServer, sess *session, messageID int64, op *ber.Packet) error {
-		if op.Children[bindNameIndex].Data.String() == userDN {
+	// stallUserBind answers every bind but the user's, which it leaves
+	// unanswered; it fires only when that bind arrives over TLS if overTLS.
+	stallUserBind := func(sig *signal, overTLS bool) opHandler {
+		return func(s *stubServer, sess *session, messageID int64, op *ber.Packet) error {
+			if !bindsAs(userDN)(op) {
+				return handleBind(s, sess, messageID, op)
+			}
+			if sess.tls || !overTLS {
+				sig.fire()
+			}
 			return nil
 		}
-		return handleBind(s, sess, messageID, op)
 	}
 	creds := map[string]string{serviceDN: "secret", userDN: "password"}
 	serverTLS, roots := tlsFixture(t, "127.0.0.1")
 	clientTLS := ldapauth.WithTLSConfig(&tls.Config{RootCAs: roots})
 
 	stages := []struct {
-		name string
-		url  func(t *testing.T) string
-		opts []ldapauth.Option
+		name  string
+		what  string
+		start func(t *testing.T, sig *signal) string
+		opts  []ldapauth.Option
 	}{
-		{"LDAPS handshake", func(t *testing.T) string { return "ldaps://" + startMuteServer(t) }, nil},
-		{"StartTLS request", func(t *testing.T) string { return "ldap://" + startMuteServer(t) },
-			[]ldapauth.Option{ldapauth.WithStartTLS()}},
-		{"StartTLS handshake", func(t *testing.T) string {
-			return "ldap://" + startStubServer(t, creds, withHandler(appExtendedRequest, stallHandshake)).Addr()
-		}, []ldapauth.Option{ldapauth.WithStartTLS()}},
-		{"service bind", func(t *testing.T) string { return "ldap://" + startMuteServer(t) }, nil},
-		{"user bind", func(t *testing.T) string {
-			return "ldap://" + startStubServer(t, creds, withHandler(appBindRequest, stallUserBind)).Addr()
+		{"LDAPS handshake", "a TLS handshake", func(t *testing.T, sig *signal) string {
+			return "ldaps://" + startMuteServer(t, isTLSHandshake, sig)
 		}, nil},
-		{"user bind over StartTLS", func(t *testing.T) string {
-			return "ldap://" + startStubServer(t, creds, withStartTLS(serverTLS), withHandler(appBindRequest, stallUserBind)).Addr()
+		{"StartTLS request", "the StartTLS request", func(t *testing.T, sig *signal) string {
+			return "ldap://" + startMuteServer(t, ldapRequest(appExtendedRequest, isStartTLSRequest), sig)
+		}, []ldapauth.Option{ldapauth.WithStartTLS()}},
+		{"StartTLS handshake", "a TLS handshake after StartTLS", func(t *testing.T, sig *signal) string {
+			return "ldap://" + startStubServer(t, creds, withHandler(appExtendedRequest, stallHandshake(sig))).Addr()
+		}, []ldapauth.Option{ldapauth.WithStartTLS()}},
+		{"service bind", "the service bind", func(t *testing.T, sig *signal) string {
+			return "ldap://" + startMuteServer(t, ldapRequest(appBindRequest, bindsAs(serviceDN)), sig)
+		}, nil},
+		{"user bind", "the user bind", func(t *testing.T, sig *signal) string {
+			return "ldap://" + startStubServer(t, creds, withHandler(appBindRequest, stallUserBind(sig, false))).Addr()
+		}, nil},
+		{"user bind over StartTLS", "the user bind over TLS", func(t *testing.T, sig *signal) string {
+			return "ldap://" + startStubServer(t, creds, withStartTLS(serverTLS),
+				withHandler(appBindRequest, stallUserBind(sig, true))).Addr()
 		}, []ldapauth.Option{ldapauth.WithStartTLS(), clientTLS}},
 	}
 	limits := []struct {
 		name string
-		ctx  func() (context.Context, context.CancelFunc)
-		opts []ldapauth.Option
-		want error
+		// cancelOnSignal cancels the context once the stage is reached.
+		cancelOnSignal bool
+		ctx            func() (context.Context, context.CancelFunc)
+		opts           []ldapauth.Option
+		want           error
 	}{
-		{"deadline", func() (context.Context, context.CancelFunc) {
+		{"deadline", false, func() (context.Context, context.CancelFunc) {
 			return context.WithTimeout(context.Background(), loginLimit)
 		}, nil, context.DeadlineExceeded},
-		{"cancel", func() (context.Context, context.CancelFunc) {
-			ctx, cancel := context.WithCancel(context.Background())
-			time.AfterFunc(loginLimit, cancel)
-			return ctx, cancel
+		{"cancel", true, func() (context.Context, context.CancelFunc) {
+			return context.WithCancel(context.Background())
 		}, nil, context.Canceled},
-		{"WithTimeout", func() (context.Context, context.CancelFunc) {
+		{"WithTimeout", false, func() (context.Context, context.CancelFunc) {
 			return context.WithCancel(context.Background())
 		}, []ldapauth.Option{ldapauth.WithTimeout(loginLimit)}, context.DeadlineExceeded},
 	}
@@ -132,20 +214,43 @@ func TestLDAPLoginEndsOnTime(t *testing.T) {
 				// Sealed before the server starts, so that cleanup closes the
 				// server first: a hung bind would hold the password open.
 				password, service := sealed(t, "password"), sealed(t, "secret")
+				sig := newSignal()
 				opts := append([]ldapauth.Option{
 					ldapauth.WithUserDNTemplate(userTemplate),
 					ldapauth.WithServiceAccount(serviceDN, service),
 				}, stage.opts...)
-				auth, err := ldapauth.NewAuthenticator(stage.url(t), append(opts, limit.opts...)...)
+				auth, err := ldapauth.NewAuthenticator(stage.start(t, sig), append(opts, limit.opts...)...)
 				if err != nil {
 					t.Fatalf("NewAuthenticator: %v", err)
 				}
 				ctx, cancel := limit.ctx()
 				defer cancel()
 
-				err = within(t, "Authenticate", func() error { return auth.Authenticate(ctx, "alice", password) })
+				result := make(chan error, 1)
+				go func() { result <- auth.Authenticate(ctx, "alice", password) }()
+				if limit.cancelOnSignal {
+					select {
+					case <-sig.c:
+						cancel()
+					case err := <-result:
+						t.Fatalf("Authenticate = %v before the server received %s", err, stage.what)
+					case <-time.After(hangGuard):
+						t.Fatalf("the server never received %s", stage.what)
+					}
+				}
+				select {
+				case err = <-result:
+				case <-time.After(hangGuard):
+					t.Fatal("Authenticate did not return")
+				}
 				if !errors.Is(err, limit.want) {
 					t.Fatalf("Authenticate = %v, want %v", err, limit.want)
+				}
+				select {
+				case <-sig.c:
+				case <-time.After(hangGuard):
+					t.Fatalf("Authenticate = %v, but the server never received %s: the login stalled at another step or never connected",
+						err, stage.what)
 				}
 				if err := within(t, "Close", auth.Close); err != nil {
 					t.Fatalf("Close: %v", err)
