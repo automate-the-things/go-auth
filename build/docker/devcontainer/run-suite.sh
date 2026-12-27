@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one test/integration suite inside the hardened integration service:
 #
-#   docker compose -f build/docker/devcontainer/compose.yaml run --rm integration <suite>
+#   build/docker/devcontainer/compose.sh run --rm integration <suite>
 #
 # The service has a read-only root, no network but loopback, no capability and
 # no-new-privileges, and runs as the non-root user dev. Every daemon a suite
@@ -13,9 +13,15 @@
 set -euo pipefail
 
 SUITES="auth ldap oauth otp pam radius tacacs tpm2"
-SRC=/src
+# RUN_SUITE_* exist only so test/ci can run this script with a fake go and
+# fake daemons; the image sets none of them. None can make a suite pass: a
+# test that cannot reach its module or device skips, and a skip fails the run.
+SRC=${RUN_SUITE_SRC:-/src}
+T=${RUN_SUITE_TMP:-/tmp}
 # The image links /run/freeradius and /var/log/freeradius into this directory.
-W=/tmp/go-auth-suite
+W=$T/go-auth-suite
+SOFTHSM_MODULE=${RUN_SUITE_SOFTHSM_MODULE:-/usr/lib/softhsm/libsofthsm2.so}
+TPM_DEVICE=${RUN_SUITE_TPM_DEVICE:-/dev/tpmrm0}
 SUITE=""
 declare -A PID_OF=()
 
@@ -69,8 +75,10 @@ wait_until() {
 	die "$name was not ready within ${secs}s"
 }
 
-# run_go_test <cgo> <tags> [go test flags...]: run the suite; a run in which
-# no test ran fails, and so does a TPM run with a skipped test.
+# run_go_test <cgo> <tags> [go test flags...]: run the suite. The run fails
+# when go test fails, when no test ran, when no top-level test passed (every
+# one skipped), and, for auth and tpm2, whose tests skip when their module or
+# device is missing, when any test or subtest skipped.
 run_go_test() {
 	local cgo=$1 tags=$2 status=0
 	shift 2
@@ -83,13 +91,25 @@ run_go_test() {
 	if grep -Eq '\[no test files\]|\[no tests to run\]' "${W:?}/go-test.log"; then
 		die "no test ran"
 	fi
-	if [ "$SUITE" = tpm2 ] && grep -q -- '--- SKIP' "${W:?}/go-test.log"; then
-		die "TPM tests were skipped, so the simulator was not reached: the run does not count"
+	if ! grep -Eq '^--- PASS: ' "${W:?}/go-test.log"; then
+		die "no top-level test ran and passed (every test was skipped): the run does not count"
 	fi
+	case $SUITE in
+	auth | tpm2)
+		if grep -Eq '^[[:space:]]*--- SKIP: ' "${W:?}/go-test.log"; then
+			die "a test was skipped, so the $SUITE module or device was not reached: the run does not count"
+		fi
+		;;
+	esac
 	printf 'run-suite: PASSED %s\n' "$SUITE"
 }
 
-suite_auth() { run_go_test 1 "integration pkcs11"; }
+# setupSoftHSMToken skips every PKCS#11 test when the module is missing.
+suite_auth() {
+	[ -f "$SOFTHSM_MODULE" ] ||
+		die "the SoftHSM module $SOFTHSM_MODULE is missing, so every PKCS#11 test would skip"
+	run_go_test 1 "integration pkcs11"
+}
 suite_ldap() { run_go_test 0 integration; }
 suite_otp() { run_go_test 0 integration; }
 suite_tacacs() { run_go_test 0 integration; }
@@ -147,7 +167,7 @@ suite_oauth() {
 # unseals (the steps of pkg/tpm2/Dockerfile), and exposed through a socat relay.
 suite_tpm2() {
 	# test/integration/tpm2 resets the lockout counter through this socket path.
-	local sock=/tmp/swtpm-sock
+	local sock=$T/swtpm-sock
 	mkdir -p "$W/tpm-state"
 	start swtpm swtpm socket --tpmstate dir="$W/tpm-state" --tpm2 \
 		--server type=unixio,path="$sock" --ctrl type=unixio,path="$sock.ctrl" \
@@ -177,8 +197,8 @@ suite_tpm2() {
 
 	start socat socat "UNIX-LISTEN:$W/tpm-device.sock,fork" "UNIX-CONNECT:$sock"
 	wait_until 10 socat test -S "$W/tpm-device.sock"
-	if ! ln -s "$W/tpm-device.sock" /dev/tpmrm0 2>/dev/null; then
-		refuse "the simulator started and was provisioned, but test/integration/tpm2 opens the fixed path /dev/tpmrm0, and /dev is a root-owned tmpfs (mode $(stat -c %a /dev)) that $(id -un) (uid $(id -u)) cannot write. The suite runs here once the test reads its device path from the environment."
+	if ! ln -s "$W/tpm-device.sock" "$TPM_DEVICE" 2>/dev/null; then
+		refuse "the simulator started and was provisioned, but test/integration/tpm2 opens the fixed path $TPM_DEVICE, and its directory (mode $(stat -c %a "$(dirname -- "$TPM_DEVICE")" 2>/dev/null || echo unknown)) is not writable by $(id -un) (uid $(id -u)); in the service /dev is a root-owned tmpfs. The suite runs here once the test reads its device path from the environment."
 	fi
 	run_go_test 1 integration -timeout 120s
 }

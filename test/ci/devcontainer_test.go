@@ -1,12 +1,17 @@
 package ci_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -282,6 +287,7 @@ type composeFileT struct {
 		Ulimits     map[string]any `yaml:"ulimits"`
 		Build       map[string]any `yaml:"build"`
 	} `yaml:"services"`
+	Secrets map[string]map[string]any `yaml:"secrets"`
 }
 
 // composeProblems checks the integration service's hardening (§3).
@@ -337,6 +343,20 @@ func composeProblems(data []byte) []string {
 	}
 	if svc.Build["target"] != "integration" {
 		problems = append(problems, fmt.Sprintf("integration: build target %v, want integration", svc.Build["target"]))
+	}
+	// The build context is the checkout: a secret read from a file could be a
+	// file inside it, which COPY puts into the image. compose.sh checks the
+	// files and hands their content over in these variables.
+	for name, env := range map[string]string{"goproxy": "DEVCONTAINER_GOPROXY", "gomodauth": "DEVCONTAINER_GOMODAUTH"} {
+		sec, ok := c.Secrets[name]
+		switch {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("secret %s is not declared", name))
+		case sec["file"] != nil:
+			problems = append(problems, fmt.Sprintf("secret %s is read from file %v, which may be inside the build context; want environment: %s", name, sec["file"], env))
+		case sec["environment"] != env:
+			problems = append(problems, fmt.Sprintf("secret %s has environment %v, want %s", name, sec["environment"], env))
+		}
 	}
 	return problems
 }
@@ -426,6 +446,12 @@ func TestDevcontainer_LauncherRunsEverySuite(t *testing.T) {
 	if !found {
 		t.Errorf("stage integration lacks %s", entry)
 	}
+	// The RUN_SUITE_* overrides exist for the tests below only.
+	for _, f := range []string{devcontainerFile, composeFile} {
+		if strings.Contains(readText(t, f), "RUN_SUITE_") {
+			t.Errorf("%s sets a RUN_SUITE_* override, which only test/ci may set", filepath.Base(f))
+		}
+	}
 }
 
 // Each mutation of the real files must be caught, so the checks above cannot
@@ -477,6 +503,8 @@ func TestDevcontainerProblems_CatchMutations(t *testing.T) {
 		{"memlock hard zero", "soft: 67108864\n        hard: 67108864", "soft: 67108864\n        hard: 0", "memlock ulimit hard is 0"},
 		{"core soft above zero", "core:\n        soft: 0", "core:\n        soft: 1", "core ulimit soft is 1"},
 		{"core hard above zero", "core:\n        soft: 0\n        hard: 0", "core:\n        soft: 0\n        hard: -1", "core ulimit hard is -1"},
+		{"goproxy from a file", "environment: DEVCONTAINER_GOPROXY\n", "file: ${DEVCONTAINER_GOPROXY_FILE:-/dev/null}\n", "secret goproxy is read from file"},
+		{"gomodauth from a file", "environment: DEVCONTAINER_GOMODAUTH\n", "file: ${MODULE_ENV_FILE:-/dev/null}\n", "secret gomodauth is read from file"},
 	} {
 		t.Run("compose "+tc.name, func(t *testing.T) {
 			mutated := strings.Replace(compose, tc.from, tc.to, 1)
@@ -488,5 +516,303 @@ func TestDevcontainerProblems_CatchMutations(t *testing.T) {
 				t.Errorf("want a problem containing %q, got %q", tc.want, got)
 			}
 		})
+	}
+}
+
+// launcherSandbox runs the real run-suite.sh outside the image: RUN_SUITE_SRC
+// and RUN_SUITE_TMP point into a temporary directory, and a bin directory
+// first in PATH holds a fake go and fake swtpm, socat and tpm2-tools. It needs
+// bash, but neither Docker, root nor the network.
+type launcherSandbox struct {
+	dir, bin, tmp string
+}
+
+type launcherResult struct {
+	status int
+	out    string
+	goArgs string // "<CGO_ENABLED> <go arguments>", empty when go was not run
+}
+
+func newLauncherSandbox(t *testing.T) *launcherSandbox {
+	t.Helper()
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Fatalf("the launcher tests need bash: %v", err)
+	}
+	// Short, because a unix socket path is limited to about 100 bytes.
+	dir, err := os.MkdirTemp("", "rs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sb := &launcherSandbox{dir: dir, bin: filepath.Join(dir, "bin"), tmp: filepath.Join(dir, "tmp")}
+	for _, d := range []string{sb.bin, filepath.Join(sb.tmp, "go-auth-suite"), filepath.Join(dir, "src")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakes := map[string]string{
+		"go":     "#!/bin/sh\nprintf '%s %s\\n' \"$CGO_ENABLED\" \"$*\" >\"$FAKE_GO_ARGS\"\ncat \"$FAKE_GO_OUTPUT\"\nexit \"$FAKE_GO_STATUS\"\n",
+		"swtpm":  "#!/bin/sh\nexec sleep 60\n",
+		"socat":  "#!/bin/sh\nexec sleep 60\n",
+		"stdin0": "#!/bin/sh\ncat >/dev/null\n",
+	}
+	for _, tool := range []string{"tpm2_createprimary", "tpm2_evictcontrol", "tpm2_flushcontext", "tpm2_create", "tpm2_load", "tpm2_pcrread", "tpm2_createpolicy", "tpm2_dictionarylockout", "tpm2_getcap"} {
+		fakes[tool] = fakes["stdin0"]
+	}
+	delete(fakes, "stdin0")
+	for name, body := range fakes {
+		if err := os.WriteFile(filepath.Join(sb.bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sb
+}
+
+// listenTPM makes the sockets the fake swtpm and socat would make.
+func (sb *launcherSandbox) listenTPM(t *testing.T) {
+	t.Helper()
+	for _, p := range []string{filepath.Join(sb.tmp, "swtpm-sock"), filepath.Join(sb.tmp, "go-auth-suite", "tpm-device.sock")} {
+		l, err := net.Listen("unix", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+	}
+}
+
+func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env []string, args ...string) launcherResult {
+	t.Helper()
+	output, goArgs := filepath.Join(sb.dir, "go-output"), filepath.Join(sb.dir, "go-args")
+	if err := os.WriteFile(output, []byte(goOutput), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(goArgs)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", append([]string{filepath.Join(devcontainerDir, "run-suite.sh")}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"PATH="+sb.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"RUN_SUITE_SRC="+filepath.Join(sb.dir, "src"),
+		"RUN_SUITE_TMP="+sb.tmp,
+		"RUN_SUITE_SOFTHSM_MODULE="+filepath.Join(sb.dir, "no-softhsm.so"),
+		"RUN_SUITE_TPM_DEVICE="+filepath.Join(sb.dir, "no-dev", "tpmrm0"),
+		"FAKE_GO_OUTPUT="+output,
+		"FAKE_GO_ARGS="+goArgs,
+		fmt.Sprintf("FAKE_GO_STATUS=%d", goStatus),
+	)
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	res := launcherResult{out: string(out)}
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exitErr):
+		res.status = exitErr.ExitCode()
+	default:
+		t.Fatalf("run-suite.sh: %v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(goArgs); err == nil {
+		res.goArgs = strings.TrimSpace(string(b))
+	}
+	return res
+}
+
+func TestDevcontainer_LauncherVerdicts(t *testing.T) {
+	const (
+		pass        = "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tpkg\t0.01s\n"
+		subtestSkip = "=== RUN   TestA\n=== RUN   TestA/b\n--- PASS: TestA (0.00s)\n    --- SKIP: TestA/b (0.00s)\nPASS\nok  \tpkg\t0.01s\n"
+	)
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		goOutput string
+		goStatus int
+		env      func(sb *launcherSandbox) []string
+		tpm      bool
+		status   int
+		want     string
+		goArgs   string // checked when set; "-" means go must not run
+	}{
+		{name: "failed run", args: []string{"otp"}, goOutput: "=== RUN   TestA\n--- FAIL: TestA (0.00s)\nFAIL\n", goStatus: 1,
+			status: 1, want: "run-suite: FAILED otp: go test exited 1"},
+		{name: "no test", args: []string{"otp"}, goOutput: "testing: warning: no tests to run\nPASS\nok  \tpkg\t0.01s [no tests to run]\n",
+			status: 1, want: "run-suite: FAILED otp: no test ran"},
+		{name: "only skipped tests", args: []string{"otp"}, goOutput: "=== RUN   TestA\n--- SKIP: TestA (0.00s)\nPASS\nok  \tpkg\t0.01s\n",
+			status: 1, want: "run-suite: FAILED otp: no top-level test ran and passed"},
+		{name: "passing run", args: []string{"otp"}, goOutput: pass,
+			status: 0, want: "run-suite: PASSED otp", goArgs: "0 test -count=1 -v -tags integration ./test/integration/otp"},
+		{name: "a skipped subtest outside auth and tpm2", args: []string{"ldap"}, goOutput: subtestSkip,
+			status: 0, want: "run-suite: PASSED ldap"},
+		{name: "unknown suite", args: []string{"nosuch"},
+			status: 2, want: "usage: run-suite.sh <suite>", goArgs: "-"},
+		{name: "auth without the SoftHSM module", args: []string{"auth"}, goOutput: pass,
+			status: 1, want: "run-suite: FAILED auth: the SoftHSM module", goArgs: "-"},
+		{name: "auth with a skipped subtest", args: []string{"auth"}, goOutput: subtestSkip,
+			env:    func(sb *launcherSandbox) []string { return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t)} },
+			status: 1, want: "run-suite: FAILED auth: a test was skipped"},
+		{name: "auth passing", args: []string{"auth"}, goOutput: pass,
+			env:    func(sb *launcherSandbox) []string { return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t)} },
+			status: 0, want: "run-suite: PASSED auth", goArgs: "1 test -count=1 -v -tags integration pkcs11 ./test/integration/auth"},
+		{name: "tpm2 refused", args: []string{"tpm2"}, goOutput: pass, tpm: true,
+			env: func(sb *launcherSandbox) []string {
+				return []string{"RUN_SUITE_TPM_DEVICE=" + sb.notADir(t) + "/tpmrm0"}
+			},
+			status: 3, want: "run-suite: REFUSED tpm2: the simulator started and was provisioned", goArgs: "-"},
+		{name: "tpm2 with a skipped subtest", args: []string{"tpm2"}, goOutput: subtestSkip, tpm: true,
+			env: func(sb *launcherSandbox) []string {
+				return []string{"RUN_SUITE_TPM_DEVICE=" + filepath.Join(sb.dir, "tpmrm0")}
+			},
+			status: 1, want: "run-suite: FAILED tpm2: a test was skipped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sb := newLauncherSandbox(t)
+			if tc.tpm {
+				sb.listenTPM(t)
+			}
+			var env []string
+			if tc.env != nil {
+				env = tc.env(sb)
+			}
+			res := sb.run(t, tc.goOutput, tc.goStatus, env, tc.args...)
+			if res.status != tc.status {
+				t.Errorf("exit status %d, want %d", res.status, tc.status)
+			}
+			if !strings.Contains(res.out, tc.want) {
+				t.Errorf("output lacks %q", tc.want)
+			}
+			switch tc.goArgs {
+			case "":
+			case "-":
+				if res.goArgs != "" {
+					t.Errorf("go was run (%s), want no run", res.goArgs)
+				}
+			default:
+				if res.goArgs != tc.goArgs {
+					t.Errorf("go ran as %q, want %q", res.goArgs, tc.goArgs)
+				}
+			}
+			if t.Failed() {
+				t.Logf("output:\n%s", res.out)
+			}
+		})
+	}
+}
+
+func (sb *launcherSandbox) softhsm(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(sb.dir, "libsofthsm2.so")
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// notADir is a regular file, so no one, root included, can make a link under it.
+func (sb *launcherSandbox) notADir(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(sb.dir, "not-a-dir")
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestDevcontainer_ComposeWrapperRefusesSecretsInTheCheckout runs the real
+// compose.sh, copied into a fake checkout, with a fake docker: a secret file
+// inside the checkout is refused for both variables, also when a symlink
+// hides it, and a file outside reaches compose as the variable's content.
+func TestDevcontainer_ComposeWrapperRefusesSecretsInTheCheckout(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Fatalf("the wrapper tests need bash: %v", err)
+	}
+	dir := t.TempDir()
+	co := filepath.Join(dir, "checkout")
+	devDir := filepath.Join(co, "build", "docker", "devcontainer")
+	outside := filepath.Join(dir, "outside")
+	for _, d := range []string{devDir, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"compose.sh", "compose.yaml"} {
+		data := readText(t, filepath.Join(devcontainerDir, name))
+		if err := os.WriteFile(filepath.Join(devDir, name), []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p, body string) {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, p string) {
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inside := filepath.Join(co, "secret")
+	write(inside, "inside-content")
+	safe := filepath.Join(outside, "secret")
+	write(safe, "outside-content")
+	link(inside, filepath.Join(outside, "link-to-inside"))
+	link(co, filepath.Join(outside, "checkout-link"))
+	link("../checkout/secret", filepath.Join(outside, "relative-link"))
+	dockerLog := filepath.Join(dir, "docker.log")
+	fakeDocker := filepath.Join(dir, "docker")
+	write(fakeDocker, "#!/bin/sh\nprintf 'args=%s\\ngoproxy=%s\\ngomodauth=%s\\n' \"$*\" \"$DEVCONTAINER_GOPROXY\" \"$DEVCONTAINER_GOMODAUTH\" >\"$FAKE_DOCKER_LOG\"\n")
+	if err := os.Chmod(fakeDocker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(devDir, "compose.sh")
+	viaLink := filepath.Join(outside, "checkout-link", "build", "docker", "devcontainer", "compose.sh")
+
+	for _, v := range []struct{ name, secret string }{
+		{"DEVCONTAINER_GOPROXY_FILE", "goproxy"},
+		{"MODULE_ENV_FILE", "gomodauth"},
+	} {
+		for _, tc := range []struct {
+			name, wrapper, file string
+			refused             bool
+		}{
+			{"file inside the checkout", wrapper, inside, true},
+			{"symlink to a file inside", wrapper, filepath.Join(outside, "link-to-inside"), true},
+			{"relative symlink to a file inside", wrapper, filepath.Join(outside, "relative-link"), true},
+			{"path through a symlinked directory", wrapper, filepath.Join(outside, "checkout-link", "secret"), true},
+			{"wrapper reached through a symlinked checkout", viaLink, inside, true},
+			{"file outside the checkout", wrapper, safe, false},
+		} {
+			t.Run(v.name+" "+tc.name, func(t *testing.T) {
+				_ = os.Remove(dockerLog)
+				cmd := exec.Command("bash", tc.wrapper, "build", "integration")
+				cmd.Env = append(os.Environ(), "DOCKER="+fakeDocker, "FAKE_DOCKER_LOG="+dockerLog,
+					"DEVCONTAINER_GOPROXY_FILE=", "MODULE_ENV_FILE=", v.name+"="+tc.file)
+				out, err := cmd.CombinedOutput()
+				logged, logErr := os.ReadFile(dockerLog)
+				if tc.refused {
+					var exitErr *exec.ExitError
+					if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+						t.Errorf("want exit status 1, got %v", err)
+					}
+					if !strings.Contains(string(out), v.name) || !strings.Contains(string(out), "is inside the build context") {
+						t.Errorf("want a refusal naming %s, got %q", v.name, out)
+					}
+					if logErr == nil {
+						t.Errorf("docker was called: %s", logged)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("compose.sh: %v\n%s", err, out)
+				}
+				if logErr != nil {
+					t.Fatalf("docker was not called: %v", logErr)
+				}
+				for _, want := range []string{"compose.yaml build integration", v.secret + "=outside-content\n"} {
+					if !strings.Contains(string(logged), want) {
+						t.Errorf("docker log lacks %q:\n%s", want, logged)
+					}
+				}
+			})
+		}
 	}
 }
