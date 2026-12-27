@@ -305,6 +305,21 @@ func TestNewTLSPacketExchangerUsesDefaultDialer(t *testing.T) {
 	}
 }
 
+func TestTLSPacketExchangerRejectsNilContext(t *testing.T) {
+	// The exchanger has no dialer: the context is refused before any dial.
+	exchanger := &tlsPacketExchanger{}
+	packet := radiuslib.New(radiuslib.CodeAccessRequest, []byte("shared"))
+
+	//nolint:staticcheck // nil context is part of the contract under test
+	resp, err := exchanger.exchange(nil, packet, "127.0.0.1:2083")
+	if err == nil || err.Error() != "radius: context must not be nil" {
+		t.Fatalf("exchange(nil context) error = %v, want radius: context must not be nil", err)
+	}
+	if resp != nil {
+		t.Fatalf("exchange(nil context) response = %v, want nil", resp)
+	}
+}
+
 func TestTLSPacketExchangerSuccess(t *testing.T) {
 	skipUnderFIPSActivation(t)
 	secret := "shared"

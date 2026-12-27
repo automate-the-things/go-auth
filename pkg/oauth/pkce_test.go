@@ -356,8 +356,13 @@ func TestValidatePKCEVerifier(t *testing.T) {
 	}
 
 	for _, v := range invalid {
-		if err := validatePKCEVerifier([]byte(v)); err == nil {
+		err := validatePKCEVerifier([]byte(v))
+		if err == nil {
 			t.Errorf("validatePKCEVerifier(%d chars, %q) = nil, want an error", len(v), v)
+			continue
+		}
+		if !strings.HasPrefix(err.Error(), "oauth: code verifier ") {
+			t.Errorf("validatePKCEVerifier(%d chars) = %q, want the oauth: prefix", len(v), err)
 		}
 	}
 }

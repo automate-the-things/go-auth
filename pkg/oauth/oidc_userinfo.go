@@ -145,7 +145,8 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 		return nil, fmt.Errorf("%w: missing sub claim", ErrOIDCInvalidUserInfo)
 	}
 
-	// Initialize Custom map if there are any extra fields
+	// Custom is filled only by a "custom" object in the response. Without one it
+	// is an empty map, so callers never get nil.
 	if userInfo.Custom == nil {
 		userInfo.Custom = make(map[string]interface{})
 	}

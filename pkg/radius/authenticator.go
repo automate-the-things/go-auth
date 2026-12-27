@@ -373,7 +373,7 @@ func newTLSPacketExchanger(cfg *authConfig) (*tlsPacketExchanger, error) {
 
 func (t *tlsPacketExchanger) exchange(ctx context.Context, packet *radiuslib.Packet, addr string) (*radiuslib.Packet, error) {
 	if ctx == nil {
-		panic("nil context")
+		return nil, errors.New("radius: context must not be nil")
 	}
 
 	wire, err := packet.Encode()
@@ -399,7 +399,7 @@ func (t *tlsPacketExchanger) exchange(ctx context.Context, packet *radiuslib.Pac
 	// The retransmit goroutine stops on stopCtx; failures are judged against
 	// the caller's ctx. context closes a parent's Done channel before it
 	// cancels the children, so a peer reacting to the caller's cancellation can
-	// fail the Read while stopCtx still reads as live (go-auth#53). The
+	// fail the Read while stopCtx still reads as live. The
 	// caller's Err is set before its Done closes, so checking it is never
 	// behind the peer.
 	stopCtx, cancel := context.WithCancel(ctx)

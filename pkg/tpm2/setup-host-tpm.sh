@@ -5,7 +5,7 @@
 set -e
 
 echo "==> Host TPM Test Setup Script"
-echo "This script will create test sealed objects in your TPM at handles 0x81000001-0x81000004"
+echo "This script will create a primary key in your TPM at handle 0x81000000 and test sealed objects at handles 0x81000001-0x81000004"
 echo ""
 
 # Check if TPM device exists

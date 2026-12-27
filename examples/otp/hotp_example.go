@@ -65,7 +65,8 @@ func main() {
 		newCounter, err := auth.ValidateCounter(ctx, submitted, currentCounter)
 		submitted.Destroy()
 		if err != nil {
-			log.Fatalf("  Authentication failed: %v", err)
+			// Print a fixed message; the error detail belongs in a protected log.
+			log.Fatal("  Authentication failed")
 		}
 		fmt.Printf("  Authentication successful! New counter: %d\n\n", newCounter)
 
@@ -82,12 +83,13 @@ func main() {
 	_, err = auth.ValidateCounter(ctx, submitted, currentCounter)
 	submitted.Destroy()
 	if err != nil {
-		fmt.Printf("  ✓ Old code correctly rejected: %v\n", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		fmt.Println("  ✓ Old code correctly rejected")
 	} else {
 		fmt.Println("  ✗ Old code should have been rejected!")
 	}
 
-	// Demonstrate future counter works
+	// Demonstrate that the code for the current counter works
 	fmt.Println("\nTesting current counter (should work):")
 	currentCode, _ := auth.Generate(currentCounter)
 	fmt.Printf("  Code for counter=%d: %s\n", currentCounter, currentCode)
@@ -96,7 +98,8 @@ func main() {
 	newCounter, err := auth.ValidateCounter(ctx, submitted, currentCounter)
 	submitted.Destroy()
 	if err != nil {
-		log.Fatalf("  Current code authentication failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Fatal("  Current code authentication failed")
 	}
 	fmt.Printf("  ✓ Current code authenticated! New counter: %d\n", newCounter)
 }
