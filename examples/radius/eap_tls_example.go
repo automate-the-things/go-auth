@@ -90,7 +90,8 @@ func main() {
 	fmt.Println()
 
 	// Perform EAP-TLS authentication
-	// The username parameter is used as the EAP identity
+	// EAPTLSConfig.Identity is the EAP identity; the username is used only when
+	// that is empty
 	// The certificate is the credential, so the password is nil
 	err = auth.Authenticate(ctx, eapTLSConfig.Identity, nil)
 	if err != nil {
@@ -112,7 +113,7 @@ func main() {
 	fmt.Println("EAP-TLS authentication completed using client certificate.")
 	fmt.Println()
 	fmt.Println("Benefits of EAP-TLS:")
-	fmt.Println("  - Mutual authentication (server and client)")
+	fmt.Println("  - Mutual authentication, when the client verifies the server (this example does not: set RootCAs)")
 	fmt.Println("  - No password transmission")
 	fmt.Println("  - Strong cryptographic security")
 	fmt.Println("  - Suitable for enterprise Wi-Fi (802.1X)")

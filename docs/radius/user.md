@@ -10,8 +10,8 @@ Check logins against a RADIUS server, by password or by client certificate.
 You need:
 
 - The server's address with its port. The usual ports are 1812 for UDP and 2083 for RadSec.
-- The shared secret the server has for this client. Use at least 32 random characters, a different secret for each client, and change it from time to time.
-- For RadSec, the CA that signed the server's certificate.
+- The shared secret the server has for this client. For UDP, use at least 32 random characters, a different secret for each client, and change it from time to time. For RadSec, RFC 6614 fixes it to `radsec`.
+- For RadSec, the CA that signed the server's certificate, and a client certificate and key if the server asks for them. RFC 6614 §2.3 requires mutual authentication, so expect it to ask.
 - For EAP-TLS, a client certificate and key, and the CA and name of the server's EAP certificate. EAP-TLS must be enabled on the server for this user. It need not be the method the server offers first: the client asks for it.
 - Permission to lock memory; see [credentials](../credential-memory/user.md#operational-requirements).
 
@@ -109,7 +109,7 @@ auth, err := radius.NewAuthenticator(
 )
 ```
 
-If the server asks for a client certificate, load it with `tls.LoadX509KeyPair` and add it to `Certificates`. The shared secret is still required and must match the server's. Leave `WithRetry` out here: TCP already resends.
+If the server asks for a client certificate, load it with `tls.LoadX509KeyPair` and add it to `Certificates`. The shared secret is still required and must match the server's: use `radsec`, the value RFC 6614 §2.3 sets, unless the server is configured with another. That value is public, so the certificate check is what proves the server's identity: never set `InsecureSkipVerify` in production. Leave `WithRetry` out here: TCP already resends.
 
 ## Log in with a certificate (EAP-TLS)
 
@@ -177,7 +177,7 @@ err = service.Login(ctx, api.LoginRequest{
 | `radius: non-authentic response` | Wrong shared secret, seen when `WithMaxPacketErrors` is set. Setting it to a small number is a quick way to tell this from a dead server |
 | `connection refused` over UDP | Nothing listens on that port. The login can fail at once, even with `WithRetry` |
 | A TLS or certificate error at once | RadSec: the server's certificate is untrusted or does not match the address |
-| `radius: eap-tls exceeded the maximum number of round trips` | The EAP-TLS conversation does not end. Check that EAP-TLS is enabled on the server, the certificates and `ServerName`, then the server's log |
+| `radius: eap-tls exceeded the maximum number of round trips` | The EAP-TLS conversation does not end. Check that EAP-TLS is enabled on the server, the certificates and `ServerName`, then the server's log. The server may also be answering without a valid Message-Authenticator, for example because it does not support EAP: such replies are discarded |
 | `radius: unexpected response code Access-Challenge` | The server wants a second step, such as a one-time code. This is not supported with a password login |
 | `radius: secret must not be empty` | No shared secret was given, or it was already used and destroyed. Each authenticator needs its own |
 | `radius.ErrFIPSUnsupported` | FIPS is active; use another backend. No RADIUS option or transport avoids this |
