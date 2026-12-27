@@ -5,7 +5,7 @@
 
 Use this backend to check logins against an existing TACACS+ server, typically
 one that already controls access to network devices.
-[RADIUS](../radius.md) is the usual alternative for Wi-Fi and VPN access.
+[RADIUS](../radius/user.md) is the usual alternative for Wi-Fi and VPN access.
 
 ## Before you start
 
@@ -17,7 +17,7 @@ You need:
 - a protected network path, such as a VPN, IPsec or an isolated management
   network. TACACS+ obfuscates traffic but does not secure it;
 - a deployment that does not enforce FIPS 140-3. TACACS+ cannot run there; see
-  [FIPS 140-3](../fips.md).
+  [FIPS 140-3](../fips/user.md).
 
 Use a random secret of 32 characters or more, a different one for each client,
 and change it from time to time. Keep it in a secret manager or a file with
@@ -83,8 +83,8 @@ func main() {
 ```
 
 Create the authenticator once and share it between requests.
-[Credentials](../credentials.md) explains how to load secrets safely, and its
-[operational requirements](../credentials.md#operational-requirements) cover
+[Credentials](../credential-memory/user.md) explains how to load secrets safely, and its
+[operational requirements](../credential-memory/user.md#operational-requirements) cover
 locked memory.
 
 ## Request a privilege level

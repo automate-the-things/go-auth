@@ -14,9 +14,9 @@ Validate the one-time password a YubiKey types when touched.
 - Outbound HTTPS to the validation service. For YubiCloud, that is
   `api.yubico.com`.
 - Permission to lock memory; see
-  [credentials](../credentials.md#operational-requirements).
+  [credentials](../credential-memory/user.md#operational-requirements).
 - If you run with `GODEBUG=fips140=only`, your own validator. See
-  [FIPS](../fips.md).
+  [FIPS](../fips/user.md#use-a-yubikey-without-yubicloud).
 
 go-auth's tests use a local server, not YubiCloud. Before you depend on
 YubiCloud, confirm a login with your own credentials and key.
@@ -79,7 +79,7 @@ func main() {
 Show and log a fixed message, not the error text. To tell a refused OTP from
 another failure, use `errors.Is(err, yubikey.ErrInvalidOTP)`; the
 [engineering page](engineering.md#errors) lists the other errors.
-[Credentials](../credentials.md) explains how to hold the API key and the OTP.
+[Credentials](../credential-memory/user.md) explains how to hold the API key and the OTP.
 
 Create the authenticator once and share it between requests. The HTTP client's
 timeout limits each exchange with the service. To limit or cancel one login,
@@ -190,8 +190,8 @@ each request.
 | `yubikey: response signature invalid` | The service answered `OK`, but the answer is not signed with your API key. Check the endpoint, and that no proxy alters responses. A wrong API key normally gives `yubikey: invalid OTP` instead. |
 | `yubikey: response nonce mismatch`, `yubikey: response otp mismatch` | The answer belongs to another request. Check for a caching proxy or a wrong endpoint. |
 | `context deadline exceeded` | Check that outbound HTTPS to the service is allowed, then raise the timeout if needed. |
-| `yubikey: YubiCloud validator unavailable under FIPS 140-only mode` | The process refuses HMAC-SHA-1, which the built-in validator needs. Supply your own validator; see [FIPS](../fips.md). |
-| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credentials.md#operational-requirements). |
+| `yubikey: YubiCloud validator unavailable under FIPS 140-only mode` | The process refuses HMAC-SHA-1, which the built-in validator needs. Supply your own validator; see [FIPS](../fips/user.md#use-a-yubikey-without-yubicloud). |
+| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements). |
 | `yubikey: authenticator is closed` | Do not call `Close` until the last login is done. |
 
 If the key types nothing, OTP may be disabled or assigned to the other slot.

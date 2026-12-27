@@ -5,7 +5,7 @@
 
 The LDAP backend answers one question: does this directory accept this password for this user? It asks by binding as the user.
 
-Related: [engineering.md](engineering.md), [user.md](user.md), [credentials](../credentials.md).
+Related: [engineering.md](engineering.md), [user.md](user.md), [credentials](../credential-memory/architecture.md).
 
 ## Shape
 

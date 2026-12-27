@@ -12,7 +12,7 @@ Accept a login only if this machine's TPM releases a sealed object.
 - Permission to open it. Many distributions grant this to the `tss` group.
 - `tpm2-tools`, to seal the object.
 - Enough lockable memory for the credentials. See
-  [operational requirements](../credentials.md#operational-requirements).
+  [operational requirements](../credential-memory/user.md#operational-requirements).
 - A TPM provider in your application. go-auth does not include one. The
   [integration test](../../test/integration/tpm2/tpm2_integration_test.go) shows
   the TPM calls, but do not copy it unchanged. It does not use the context, and it
@@ -94,7 +94,7 @@ err = auth.Authenticate(ctx, password)
 
 A password is required even when the object does not use one. It cannot be
 empty: `enclave.NewMemory` refuses empty data. Whether a deadline stops a slow
-TPM depends on your provider. [Credentials](../credentials.md) explains how to
+TPM depends on your provider. [Credentials](../credential-memory/user.md) explains how to
 hold the password.
 
 Create the authenticator once and reuse it. Each login opens its own session.
