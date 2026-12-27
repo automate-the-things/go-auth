@@ -486,6 +486,47 @@ func TestValidateJWT_WrongAudience(t *testing.T) {
 	}
 }
 
+// TestValidateJWT_EmptyAudience checks that a JWT refuses the empty audiences
+// introspection refuses when an audience is configured.
+func TestValidateJWT_EmptyAudience(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	validator, err := newTokenValidator(&Config{
+		Provider:     Google(),
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+		Validation:   TokenValidationConfig{Method: ValidationJWT, JWKSURL: jwksServer.URL, Audience: "api"},
+	}, newDefaultHTTPClient(30*time.Second, nil, false))
+	if err != nil {
+		t.Fatalf("newTokenValidator() failed: %v", err)
+	}
+	defer validator.Close()
+
+	for name, aud := range map[string]any{
+		"empty array":              []any{},
+		"empty string":             "",
+		"array of an empty string": []any{""},
+		"null":                     nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := createTestJWT(t, privateKey, jwt.MapClaims{
+				"sub": "user123",
+				"aud": aud,
+				"exp": time.Now().Add(time.Hour).Unix(),
+				"iat": time.Now().Unix(),
+			})
+			if _, err := validator.validateJWT(context.Background(), sealedForTest(t, token)); !errors.Is(err, ErrInvalidToken) {
+				t.Errorf("validateJWT() error = %v, want ErrInvalidToken", err)
+			}
+		})
+	}
+}
+
 func TestValidateJWT_MissingRequiredClaims(t *testing.T) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -637,7 +678,7 @@ func TestIntrospectToken_Replies(t *testing.T) {
 		"null audience":     {reply: `{"active":true,"aud":null}`},
 		"no audience":       {reply: `{"active":true}`},
 		"number audience":   {reply: `{"active":true,"aud":42}`, wantErr: ErrIntrospectionFailed},
-		"error, no verdict": {reply: `{"error":"invalid_client","error_description":"unknown client"}`, wantErr: ErrIntrospectionFailed, wantText: "invalid_client: unknown client"},
+		"error, no verdict": {reply: `{"error":"invalid_client","error_description":"unknown client"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: invalid_client"},
 		"error and active":  {reply: `{"active":true,"error":"server_error"}`, wantErr: ErrIntrospectionFailed, wantText: "server_error"},
 		"error, inactive":   {reply: `{"active":false,"error":"invalid_token"}`, wantErr: ErrInvalidToken},
 	} {
@@ -720,11 +761,15 @@ func TestIntrospection_Audience(t *testing.T) {
 		reply   string
 		refused bool
 	}{
-		"string, other audience":  {reply: `{"active":true,"sub":"u","aud":"other-api"}`, refused: true},
-		"array, other audiences":  {reply: `{"active":true,"sub":"u","aud":["other-api","web"]}`, refused: true},
-		"string, the audience":    {reply: `{"active":true,"sub":"u","aud":"api"}`},
-		"array with the audience": {reply: `{"active":true,"sub":"u","aud":["web","api"]}`},
-		"no audience":             {reply: `{"active":true,"sub":"u"}`},
+		"string, other audience":   {reply: `{"active":true,"sub":"u","aud":"other-api"}`, refused: true},
+		"array, other audiences":   {reply: `{"active":true,"sub":"u","aud":["other-api","web"]}`, refused: true},
+		"string, the audience":     {reply: `{"active":true,"sub":"u","aud":"api"}`},
+		"array with the audience":  {reply: `{"active":true,"sub":"u","aud":["web","api"]}`},
+		"no audience":              {reply: `{"active":true,"sub":"u"}`},
+		"empty array":              {reply: `{"active":true,"sub":"u","aud":[]}`, refused: true},
+		"empty string":             {reply: `{"active":true,"sub":"u","aud":""}`, refused: true},
+		"array of an empty string": {reply: `{"active":true,"sub":"u","aud":[""]}`, refused: true},
+		"null":                     {reply: `{"active":true,"sub":"u","aud":null}`, refused: true},
 	}
 	for _, method := range []ValidationMethod{ValidationIntrospection, ValidationHybrid} {
 		for name, tt := range cases {

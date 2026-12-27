@@ -527,8 +527,8 @@ func TestExchangeToken_RetrySendsTheFullBody(t *testing.T) {
 // when the provider never recovers.
 func TestExchangeToken_ExhaustedRetriesReportTheStatus(t *testing.T) {
 	for status, want := range map[int]string{
-		http.StatusServiceUnavailable: "status 503: try later",
-		http.StatusTooManyRequests:    "status 429: try later",
+		http.StatusServiceUnavailable: "oauth: token exchange failed: status 503",
+		http.StatusTooManyRequests:    "oauth: token exchange failed: status 429",
 	} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -544,9 +544,10 @@ func TestExchangeToken_ExhaustedRetriesReportTheStatus(t *testing.T) {
 			}
 			handler := newFlowHandler(config, newDefaultHTTPClient(30*time.Second, nil, false))
 
+			// The status stays; the reply body, which is not an error code, does not.
 			_, err := handler.authenticateClientCredentials(context.Background())
-			if !errors.Is(err, ErrTokenExchangeFailed) || !strings.Contains(err.Error(), want) {
-				t.Errorf("error = %v, want ErrTokenExchangeFailed with %q", err, want)
+			if !errors.Is(err, ErrTokenExchangeFailed) || err.Error() != want {
+				t.Errorf("error = %v, want %q", err, want)
 			}
 		})
 	}
@@ -623,17 +624,19 @@ func TestExchangeToken_ContextEndsDuringBackoff(t *testing.T) {
 // with status 200, as GitHub does.
 func TestExchangeToken_ErrorInA200Reply(t *testing.T) {
 	for name, tt := range map[string]struct{ reply, want string }{
-		"code only":        {`{"error":"bad_verification_code"}`, "bad_verification_code"},
-		"with description": {`{"error":"invalid_grant","error_description":"code expired"}`, "invalid_grant: code expired"},
-		"beside a token":   {`{"error":"server_error","access_token":"a"}`, "server_error"},
+		"code only":         {`{"error":"bad_verification_code"}`, "oauth: token exchange failed: bad_verification_code"},
+		"with description":  {`{"error":"invalid_grant","error_description":"code expired"}`, "oauth: token exchange failed: invalid_grant"},
+		"beside a token":    {`{"error":"server_error","access_token":"a"}`, "oauth: token exchange failed: server_error"},
+		"unreadable code":   {`{"error":"invalid grant"}`, "oauth: token exchange failed: the reply carries an unreadable error code"},
+		"code not a string": {`{"error":7}`, "oauth: token exchange failed: the reply carries an unreadable error code"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token, err := parseTokenResponse([]byte(tt.reply))
 			if token != nil {
 				t.Errorf("parseTokenResponse() token = %v, want nil", token)
 			}
-			if !errors.Is(err, ErrTokenExchangeFailed) || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("error = %v, want ErrTokenExchangeFailed with %q", err, tt.want)
+			if !errors.Is(err, ErrTokenExchangeFailed) || err == nil || err.Error() != tt.want {
+				t.Errorf("error = %v, want %q", err, tt.want)
 			}
 		})
 	}

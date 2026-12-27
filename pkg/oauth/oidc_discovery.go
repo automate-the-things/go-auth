@@ -2,9 +2,7 @@ package oauth
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -105,20 +103,19 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	// Execute request
 	resp, err := dc.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to fetch discovery document: %v", ErrOIDCDiscoveryFailed, err)
+		return nil, fmt.Errorf("%w: failed to fetch discovery document: %w", ErrOIDCDiscoveryFailed, err)
 	}
 	defer resp.Body.Close()
 
 	// Check status code
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("%w: unexpected status %d: %s", ErrOIDCDiscoveryFailed, resp.StatusCode, string(body))
+		return nil, readStatusError(ErrOIDCDiscoveryFailed, resp)
 	}
 
 	// Parse response
 	var doc OIDCDiscoveryConfig
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse discovery document: %v", ErrOIDCDiscoveryFailed, err)
+	if err := decodeReply(resp.Body, &doc); err != nil {
+		return nil, fmt.Errorf("%w: failed to parse discovery document: %w", ErrOIDCDiscoveryFailed, err)
 	}
 
 	// Set fetch time

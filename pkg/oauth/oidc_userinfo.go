@@ -2,10 +2,8 @@ package oauth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -124,20 +122,19 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 	// Execute request
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: request failed: %v", ErrOIDCUserInfoFailed, err)
+		return nil, fmt.Errorf("%w: request failed: %w", ErrOIDCUserInfoFailed, err)
 	}
 	defer resp.Body.Close()
 
 	// Check status code
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("%w: unexpected status %d: %s", ErrOIDCUserInfoFailed, resp.StatusCode, string(body))
+		return nil, readStatusError(ErrOIDCUserInfoFailed, resp)
 	}
 
 	// Parse response
 	var userInfo UserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse response: %v", ErrOIDCInvalidUserInfo, err)
+	if err := decodeReply(resp.Body, &userInfo); err != nil {
+		return nil, fmt.Errorf("%w: failed to parse response: %w", ErrOIDCInvalidUserInfo, err)
 	}
 
 	// Validate that sub claim is present

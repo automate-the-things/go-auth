@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -415,6 +416,42 @@ func TestRoundTrip_NoRetryWithoutGetBody(t *testing.T) {
 
 	if resp.StatusCode != http.StatusServiceUnavailable || attempts != 1 {
 		t.Errorf("RoundTrip() = status %d after %d attempts, want 503 after 1", resp.StatusCode, attempts)
+	}
+}
+
+// TestRoundTrip_NetworkErrorReplaysTheForm covers a network error after the
+// transport has read and closed the form body: the retry must send the whole
+// form again.
+func TestRoundTrip_NetworkErrorReplaysTheForm(t *testing.T) {
+	const form = "grant_type=client_credentials&client_id=test-client&client_secret=test-secret"
+	var sent []string
+	transport := &retryTransport{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil {
+			t.Errorf("attempt %d: reading the body: %v", len(sent)+1, err)
+		}
+		sent = append(sent, string(body))
+		if len(sent) == 1 {
+			return nil, &net.OpError{Op: "write", Net: "tcp", Err: errors.New("connection reset by peer")}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})}
+
+	req, reader, err := newFormRequest(context.Background(), "http://provider.test/token", []byte(form))
+	if err != nil {
+		t.Fatalf("newFormRequest() failed: %v", err)
+	}
+	defer reader.release()
+
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() failed: %v", err)
+	}
+	resp.Body.Close()
+
+	if len(sent) != 2 || sent[1] != form {
+		t.Errorf("the attempts sent %q, want the whole form twice", sent)
 	}
 }
 
