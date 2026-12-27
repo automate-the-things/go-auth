@@ -134,16 +134,14 @@ func TestBindError(t *testing.T) {
 }
 
 func TestInputValidation(t *testing.T) {
-	auth, err := NewAuthenticator("ldap://example.com:389")
+	if err := new(Authenticator).Authenticate(context.Background(), "user", pw(t, "pass")); !errors.Is(err, ErrMissingTemplate) {
+		t.Fatalf("zero Authenticator: expected ErrMissingTemplate, got %v", err)
+	}
+
+	auth, err := NewAuthenticator("ldap://example.com:389", WithUserDNTemplate("cn=%s,dc=example,dc=com"))
 	if err != nil {
 		t.Fatalf("NewAuthenticator error: %v", err)
 	}
-
-	if err := auth.Authenticate(context.Background(), "user", pw(t, "pass")); !errors.Is(err, ErrMissingTemplate) {
-		t.Fatalf("expected ErrMissingTemplate, got %v", err)
-	}
-
-	auth.userDNTemplate = "cn=%s,dc=example,dc=com"
 	if err := auth.Authenticate(context.Background(), "", pw(t, "pass")); err == nil {
 		t.Fatalf("expected error for empty username")
 	}

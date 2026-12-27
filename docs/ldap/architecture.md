@@ -22,7 +22,9 @@ caller -- username, password --> authenticator
                                 directory
 ```
 
-A failure at any step ends the attempt. In particular, a refused StartTLS never falls back to a clear-text bind, and a failed service bind means the user bind is not tried.
+A failure at any step ends the attempt. In particular, a refused StartTLS never falls back to a clear-text bind, and a failed service bind means the user bind is not tried. A referral is a failure too: it is not followed, so the password goes only to the configured server.
+
+The attempt also ends when the caller's context or the configured timeout does, at any step.
 
 The service bind is only a gate: nothing is looked up with it. It suits directories or policies that expect a known account to bind first on the connection.
 
@@ -49,6 +51,7 @@ The backend stores nothing.
 | Alternative | Why not |
 |---|---|
 | Give go-ldap an ordinary string copy of the password | A Go string cannot be wiped. go-ldap accepts only a string, so it is lent one whose bytes are zeroed when the bind returns |
+| Cancel a login by closing the go-ldap connection | go-ldap swaps its connection during StartTLS without a lock, so that would be a data race. The backend opens the network connection itself and closes that |
 | Check the URL before applying the options | A password passed in an option would be unknown to the constructor when it refuses, and would not be destroyed |
 
 ## What it does not do

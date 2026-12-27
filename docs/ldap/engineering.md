@@ -18,29 +18,27 @@ func (a *Authenticator) Close() error
 
 | Option | Default | Effect |
 |---|---|---|
-| `WithUserDNTemplate(string)` | none, required | `fmt` format for the user DN, with one `%s` for the username. See below |
-| `WithServiceAccount(dn string, password enclave.ByteAccess)` | none | Binds as `dn` before the user bind. An empty `dn` means no service bind |
+| `WithUserDNTemplate(string)` | none, required | `fmt` format for the user DN, with exactly one `%s` for the username and no other verb; `%%` is a percent sign |
+| `WithServiceAccount(dn string, password enclave.ByteAccess)` | none | Binds as `dn` before the user bind. A blank `dn` is refused |
 | `WithStartTLS()` | off | Upgrades an `ldap://` connection; ignored for `ldaps://` |
-| `WithTLSConfig(*tls.Config)` | TLS 1.2 minimum, nothing else set | TLS settings for `ldaps://` and StartTLS |
-| `WithTimeout(time.Duration)` | none; zero or less means none | Bounds the connect; for `ldaps://` also the TLS handshake |
+| `WithTLSConfig(*tls.Config)` | TLS 1.2 minimum, nothing else set | TLS settings for `ldaps://` and StartTLS. Copied; an empty `ServerName` becomes the URL's host |
+| `WithTimeout(time.Duration)` | none; zero or less means none | Bounds each `Authenticate` as a whole, from the connect to the user bind |
 | `WithDialContext(func(context.Context) (ldapConn, error))` | go-ldap dialer | Test seam. `ldapConn` is unexported, so only tests inside the package can use it |
 
 Nil options are skipped. The URL scheme selects the transport: `ldaps://` (in any case) is TLS from the first byte. go-ldap uses port 389 for `ldap://` and 636 for `ldaps://` when the URL has none.
 
 ## Configuration that is not checked for you
 
-- A missing template is reported by `Authenticate`, not `NewAuthenticator`.
 - `NewAuthenticator` refuses only a blank URL. A malformed URL or an unknown scheme is reported by `Authenticate`, as `ldap: dial failed: `.
-- The number of `%s` verbs in the template is not checked. Any number other than one yields a malformed DN, without an error of its own.
-- **StartTLS needs `ServerName`.** The default TLS configuration has none, and with StartTLS nothing fills it in, so `crypto/tls` refuses the handshake. For `ldaps://` it is taken from the URL's host.
-- A caller-supplied `tls.Config` is used as given; the TLS 1.2 minimum above is not merged into it.
+- The TLS 1.2 minimum above is not merged into a caller-supplied `tls.Config`.
 
 ## Invariants
 
 - **Ownership.** `NewAuthenticator` owns the service-account password on every return path: it destroys it on error, and `Close` destroys it otherwise. Applying `WithServiceAccount` again with another password destroys the first one. The password given to `Authenticate` is borrowed and never destroyed.
+- **TLS configuration.** The caller's `tls.Config` is never changed. `NewAuthenticator` takes a copy, so later changes to the original have no effect. In the copy an empty `ServerName` becomes the URL's host, for StartTLS as for `ldaps://`; a `ServerName` that is set is kept.
 - **Connections.** Each `Authenticate` opens one connection and closes it before returning.
-- **Concurrency.** `Authenticate` may be called concurrently. `Close` waits for calls in flight, is idempotent, and makes later calls fail with `ErrClosed`.
-- **Context.** `ctx` is checked once, on entry. Neither cancellation nor a deadline interrupts a connect, StartTLS or bind already under way, and `WithTimeout` does not bound StartTLS or a bind. A nil `ctx` means `context.Background()`.
+- **Concurrency.** `Authenticate` may be called concurrently. `Close` waits for calls in flight and is idempotent. A call made once `Close` has begun fails with `ErrClosed` at once. `Close` can wait as long as the longest call, so give every call a deadline or set `WithTimeout`.
+- **Context.** A login ends when `ctx` or the `WithTimeout` limit does, whichever is first, at any step: connect, TLS handshake, StartTLS or bind. The network connection is closed under go-ldap, never the go-ldap connection itself, which is not safe to close during StartTLS. With neither a deadline nor a timeout, a silent server holds the login for ever. A nil `ctx` means `context.Background()`.
 
 ## Errors
 
@@ -49,13 +47,17 @@ Every error is a refusal; only nil means the user bind succeeded.
 | Error | Message | Returned by | When |
 |---|---|---|---|
 | `ErrEmptyURL` | `ldap: url must not be empty` | `NewAuthenticator` | The URL is blank |
+| `ErrServiceDNRequired` | `ldap: service account DN must be provided` | `NewAuthenticator` | `WithServiceAccount` was given a blank DN |
 | `ErrServicePasswordRequired` | `ldap: service account password must be provided` | `NewAuthenticator` | A service DN was given without a live password |
-| `ErrMissingTemplate` | `ldap: user DN template must be configured` | `Authenticate` | No DN template was configured |
+| `ErrMissingTemplate` | `ldap: user DN template must be configured` | `NewAuthenticator`; `Authenticate` on a zero `Authenticator` | No DN template was configured |
+| `ErrInvalidTemplate` | `ldap: user DN template must contain exactly one %s and no other verb` | `NewAuthenticator` | The template has no `%s`, more than one, or another verb |
 | `ErrMissingCredentials` | `ldap: username and password must not be empty` | `Authenticate` | The username is blank, or the password is nil or destroyed |
 | `ErrClosed` | `ldap: authenticator is closed` | `Authenticate` | `Close` was called |
 | `ctx.Err()` | the context's own | `Authenticate` | The context was already done on entry |
 
 A destroyed password also matches `enclave.ErrEnclaveDestroyed`. If destroying the service-account password fails, `Close` returns that error, and `NewAuthenticator` joins it to its own.
+
+A login that ends early matches `context.DeadlineExceeded` or `context.Canceled`, behind the prefix of the step it was in. If the directory had already answered, its result code is returned instead: a refusal is never reported as a timeout.
 
 Network and directory failures have no sentinel. They carry one of these prefixes and wrap the go-ldap error, or `enclave.ErrEnclaveDestroyed` when a password was destroyed during the call:
 
@@ -86,7 +88,5 @@ apart.
 
 The integration tests start an LDAP stub server in the test process, so they need no directory and no environment variables.
 
-- **Unit:** step order, input validation, dial and bind errors, that the timeout option is stored, password ownership (`TestNewAuthenticatorDestroysServicePasswordOnRefusal`, `TestWithServiceAccountTwiceDestroysTheReplacedPassword`), wiping of bind strings (`TestBindStringsAreWipedAfterAuthenticate`) and closing during a call (`TestCloseWaitsForInFlightAuthenticate`).
-- **Integration:** success, a wrong password, a failed service bind, LDAPS, StartTLS, and a refused StartTLS that must not bind in clear (`TestLDAPAuthenticateStartTLSRefused`). `TestLDAPSearch` exercises go-ldap and the stub, not this package. `TestLDAPStubShutdownWithLiveClient` checks that the stub shuts down cleanly; it makes one login on the way.
-
-The TLS integration tests set `InsecureSkipVerify`, so certificate verification is not covered.
+- **Unit:** step order, input validation, dial and bind errors, template and service-account checks (`TestNewAuthenticatorChecksTheTemplate`, `TestNewAuthenticatorRequiresServiceDN`), the copied TLS configuration (`TestTLSConfigIsCopied`), a server that never answers (`TestAuthenticateEndsWithItsContext`), a refusal kept apart from a timeout (`TestRefusalIsNotATimeout`), password ownership (`TestNewAuthenticatorDestroysServicePasswordOnRefusal`, `TestWithServiceAccountTwiceDestroysTheReplacedPassword`), wiping of bind strings (`TestBindStringsAreWipedAfterAuthenticate`) and closing during a call (`TestCloseWaitsForInFlightAuthenticate`).
+- **Integration:** success, a wrong password, a failed service bind, certificate verification over LDAPS and StartTLS, with no bind after a refused certificate (`TestLDAPVerifiedTLS`), a server stalled at each step (`TestLDAPLoginEndsOnTime`), a referral that is not followed (`TestLDAPAuthenticateReferralRefused`), an empty password (`TestLDAPAuthenticateEmptyPasswordRefused`), and a refused StartTLS that must not bind in clear (`TestLDAPAuthenticateStartTLSRefused`). `TestLDAPSearch` exercises go-ldap and the stub, not this package. `TestLDAPStubShutdownWithLiveClient` checks that the stub shuts down cleanly; it makes one login on the way.
