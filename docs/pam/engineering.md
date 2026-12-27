@@ -64,19 +64,35 @@ and fails to compile without them. The unavailable error is not exported, so
 | `ErrEmptyServiceName` | `pam: service name must not be empty` | Empty service name |
 | `ErrMissingUsername` | `pam: username must not be empty` | Empty username |
 | `ErrMissingPassword` | `pam: password must not be empty` | Nil or destroyed password. A destroyed one also matches `enclave.ErrEnclaveDestroyed` |
+| `ErrRejected` | `pam: login rejected` | PAM refused the user or the password |
 
 A live password of zero length does not give `ErrMissingPassword`. The libpam
 session refuses a hidden prompt when the password is empty.
 
 Context errors match `context.Canceled` and `context.DeadlineExceeded`.
 
-There is no sentinel for a rejected login. The default opener returns libpam
-failures unwrapped, as `Error` values of `github.com/msteinert/pam/v2`. Code
-built with cgo can match them with `errors.Is`, for example `ErrAuth`,
-`ErrUserUnknown`, `ErrAcctExpired` or `ErrNewAuthtokReqd`. The errors for a
-refused prompt are not exported. The module that asked decides which PAM error
-follows, for example `ErrConv`. `pam_unix` reports a locked password as `ErrAuth`,
-the same as a wrong one. The text comes from the platform's libpam.
+The default opener wraps the libpam error with `ErrRejected` for these answers:
+
+| PAM code | `github.com/msteinert/pam/v2` value |
+|---|---|
+| `PAM_AUTH_ERR` | `ErrAuth` |
+| `PAM_USER_UNKNOWN` | `ErrUserUnknown` |
+| `PAM_MAXTRIES` | `ErrMaxtries` |
+| `PAM_ACCT_EXPIRED` | `ErrAcctExpired` |
+| `PAM_NEW_AUTHTOK_REQD` | `ErrNewAuthtokReqd` |
+| `PAM_PERM_DENIED` | `ErrPermDenied` |
+
+It returns every other libpam failure unwrapped: PAM could not decide the login.
+In both cases code built with cgo can match the libpam value with `errors.Is`.
+An injected `Session` returns `ErrRejected`, bare or wrapped, for a refused
+login, and any other error for a failure.
+
+The PAM stack chooses the code. One that ends in `pam_deny` can report a failed
+module as `PAM_AUTH_ERR`, which matches `ErrRejected`. The errors for a refused
+prompt are not exported. The module that asked decides which PAM error follows,
+for example `ErrConv`. `pam_unix` reports a locked password as `ErrAuth`, the
+same as a wrong one. The text after `pam: login rejected: ` comes from the
+platform's libpam.
 
 ## Observability
 
