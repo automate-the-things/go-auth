@@ -11,7 +11,9 @@
 #   toolchain    base + every pinned tool (scripts/tool-pins.sh) and make,
 #                bash, git, jq
 #   integration  base + what test/integration and the pkg/*/Dockerfile images
-#                run with, and the source baked in. No dev tool.
+#                run with, the test accounts and certificates, and the source
+#                baked in; its entrypoint, run-suite.sh, starts the daemons a
+#                suite needs and runs it. No dev tool.
 #
 # Build one stage from the repository root:
 #
@@ -201,14 +203,79 @@ RUN set -eu; \
 
 COPY --from=it-tools /out/hydra /usr/local/bin/hydra
 
+# PAM (pkg/pam/Dockerfile): the service go-auth-test and the accounts the
+# suite logs in with. The service runs as dev, and pam_unix run by a user other
+# than root reads /etc/shadow itself or not at all: its setgid helper gains no
+# group under no-new-privileges. dev is therefore in the shadow group; the only
+# passwords in this image are the test accounts'.
+RUN set -eu; \
+    useradd -M -s /usr/sbin/nologin pamuser; \
+    echo 'pamuser:secretpw' | chpasswd; \
+    useradd -M -s /usr/sbin/nologin expireduser; \
+    echo 'expireduser:secretpw' | chpasswd; \
+    chage -E 0 expireduser; \
+    printf 'auth    required    pam_unix.so\naccount required    pam_unix.so\n' > /etc/pam.d/go-auth-test; \
+    usermod -a -G shadow,freerad dev
+
+# FreeRADIUS (pkg/radius/Dockerfile): the test CA, server and client
+# certificates are issued here, so no key is tracked in the repository; the CA
+# key is dropped once both leaves are signed. dev reads the configuration and
+# the keys through the freerad group. The server runs as dev without switching
+# users, and its run and log directories are links into the tmpfs that
+# run-suite.sh fills.
+COPY pkg/radius/testdata/server/certs.cnf /tmp/certs.cnf
+RUN set -eu; \
+    umask 077; \
+    mkdir -p /etc/freeradius/3.0/certs; \
+    cd /etc/freeradius/3.0/certs; \
+    openssl req -x509 -config /tmp/certs.cnf -extensions ca -newkey rsa:2048 -nodes -sha256 -days 3650 \
+        -subj "/CN=Test RADIUS CA" -keyout ca.key -out ca.pem; \
+    openssl req -new -config /tmp/certs.cnf -newkey rsa:2048 -nodes -sha256 \
+        -subj "/CN=127.0.0.1" -keyout server.key -out server.csr; \
+    openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -set_serial 2 -sha256 -days 3650 \
+        -extfile /tmp/certs.cnf -extensions server -out server.pem; \
+    openssl req -new -config /tmp/certs.cnf -newkey rsa:2048 -nodes -sha256 \
+        -subj "/CN=radius-client" -keyout client.key -out client.csr; \
+    openssl x509 -req -in client.csr -CA ca.pem -CAkey ca.key -set_serial 3 -sha256 -days 3650 \
+        -extfile /tmp/certs.cnf -extensions client -out client.pem; \
+    rm ca.key server.csr client.csr /tmp/certs.cnf; \
+    openssl verify -CAfile ca.pem -purpose sslserver -verify_ip 127.0.0.1 server.pem; \
+    openssl verify -CAfile ca.pem -purpose sslclient client.pem
+COPY pkg/radius/testdata/server/dh.pem /etc/freeradius/3.0/certs/dh.pem
+COPY pkg/radius/testdata/server/radsec.conf /etc/freeradius/3.0/sites-enabled/radsec
+COPY pkg/radius/testdata/server/mods-available/eap /etc/freeradius/3.0/mods-available/eap
+COPY pkg/radius/testdata/server/mods-available/eap /etc/freeradius/3.0/mods-enabled/eap
+RUN set -eu; \
+    printf 'radiususer Cleartext-Password := "radiuspass"\n' > /etc/freeradius/3.0/users; \
+    printf '"radius-client" Auth-Type := EAP\n' >> /etc/freeradius/3.0/users; \
+    sed -i -E 's/^([[:space:]]*)(user|group) = freerad/\1#\2 = freerad/' /etc/freeradius/3.0/radiusd.conf; \
+    if grep -Eq '^[[:space:]]*(user|group) = ' /etc/freeradius/3.0/radiusd.conf; then \
+        echo "radiusd.conf still switches users" >&2; exit 1; \
+    fi; \
+    chgrp -R freerad /etc/freeradius/3.0; \
+    chmod -R g+rX /etc/freeradius/3.0; \
+    rm -rf /run/freeradius /var/log/freeradius; \
+    ln -s /tmp/go-auth-suite/freeradius/run /run/freeradius; \
+    ln -s /tmp/go-auth-suite/freeradius/log /var/log/freeradius
+
 ENV HOME=/home/dev
 
 # The tree under test is baked in, never bind-mounted (devcontainer.md §1).
 COPY --chown=root:root . /src
 
+# The RADIUS suite reads the CA and the client pair from the source tree.
+RUN set -eu; \
+    install -d -o root -g dev -m 0750 /src/pkg/radius/testdata/certs; \
+    install -o root -g dev -m 0644 /etc/freeradius/3.0/certs/ca.pem /etc/freeradius/3.0/certs/client.pem \
+        /src/pkg/radius/testdata/certs/; \
+    install -o root -g dev -m 0640 /etc/freeradius/3.0/certs/client.key /src/pkg/radius/testdata/certs/
+
 # Fail the build, not the run, when the tree cannot compile for the suites.
 RUN go vet -tags=integration ./test/integration/...
 
-USER dev:dev
+# USER without a group, so that the runtime adds dev's supplementary groups
+# (shadow, freerad); `dev:dev` would drop them.
+USER dev
 WORKDIR /src
-CMD ["go", "version"]
+ENTRYPOINT ["/src/build/docker/devcontainer/run-suite.sh"]
+CMD ["list"]
