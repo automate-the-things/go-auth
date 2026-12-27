@@ -569,7 +569,7 @@ func unavailableServer(t *testing.T) (*httptest.Server, <-chan struct{}, *atomic
 	return server, replied, &requests
 }
 
-// contextEndingInBackoff returns a context that ends with want, cancelled or
+// contextEndingInBackoff returns a context that ends with want, canceled or
 // past its deadline, while the retry transport waits after the first reply.
 // The first wait is 100ms.
 func contextEndingInBackoff(t *testing.T, want error, replied <-chan struct{}) context.Context {

@@ -18,7 +18,7 @@
 - `pkg/oauth`: when the retries run out, the error carries the provider's last
   status and reply instead of `http: Handler timeout` ([#133]).
 - `pkg/oauth`: a token exchange or introspection that fails because its context
-  was cancelled or ran out of time returns an error that matches
+  was canceled or ran out of time returns an error that matches
   `context.Canceled` or `context.DeadlineExceeded` beside
   `ErrTokenExchangeFailed` or `ErrIntrospectionFailed` ([#133]).
 - `pkg/oauth`: `Close` stops the background refresh of the signing keys, and a
