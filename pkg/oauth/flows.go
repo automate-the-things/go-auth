@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -204,7 +205,7 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: status %d: %s", ErrTokenExchangeFailed, resp.StatusCode, string(respBody))
+		return nil, statusError(ErrTokenExchangeFailed, resp.StatusCode, respBody)
 	}
 
 	return parseTokenResponse(respBody)
@@ -226,22 +227,22 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 		Scope        string          `json:"scope"`
 		IDToken      json.RawMessage `json:"id_token"`
 
-		Error            string `json:"error"`
-		ErrorDescription string `json:"error_description"`
+		Error json.RawMessage `json:"error"`
 	}
 	defer func() {
+		enclave.Wipe(tokenResp.Error)
 		enclave.Wipe(tokenResp.AccessToken)
 		enclave.Wipe(tokenResp.RefreshToken)
 		enclave.Wipe(tokenResp.IDToken)
 	}()
 
 	if err := json.Unmarshal(respBody, &tokenResp); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse response: %v", ErrTokenExchangeFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrTokenExchangeFailed, errUndecodableReply)
 	}
 
 	// Some providers report a failed exchange with status 200.
-	if tokenResp.Error != "" {
-		return nil, fmt.Errorf("%w: %s", ErrTokenExchangeFailed, providerError(tokenResp.Error, tokenResp.ErrorDescription))
+	if _, present := replyErrorCode(tokenResp.Error); present {
+		return nil, replyError(ErrTokenExchangeFailed, tokenResp.Error)
 	}
 
 	token := &Token{TokenType: tokenResp.TokenType}
@@ -284,13 +285,105 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	return token, nil
 }
 
-// providerError formats the error code of a provider's reply, with its
-// description when there is one.
-func providerError(code, description string) string {
-	if description == "" {
-		return code
+// maxErrorCode bounds the RFC 6749 error code an error of this package carries.
+const maxErrorCode = 64
+
+// maxErrorReply bounds how much of a reply with an error status is read.
+const maxErrorReply = 64 << 10
+
+// errUndecodableReply stands for any reply that cannot be decoded. The decoder's
+// own text is left out because it can quote the reply.
+var errUndecodableReply = errors.New("the reply could not be decoded")
+
+// errUnreadableErrorCode stands for an error member that is not a short RFC 6749
+// error code.
+var errUnreadableErrorCode = errors.New("the reply carries an unreadable error code")
+
+// replyErrorCode looks at the raw "error" member of a reply. present reports
+// whether the reply carries an error at all: an absent member, null and "" do
+// not. code is set only when the member is a JSON string of 1 to maxErrorCode
+// characters from the set RFC 6749 section 5.2 allows, without the space,
+// which no registered code uses, and with no escapes, so that nothing else a
+// provider sends can reach an error text.
+func replyErrorCode(raw json.RawMessage) (code string, present bool) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte(`""`)) {
+		return "", false
 	}
-	return code + ": " + description
+	if len(raw) < 3 || len(raw) > maxErrorCode+2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", true
+	}
+	inner := raw[1 : len(raw)-1]
+	for _, c := range inner {
+		if c <= 0x20 || c > 0x7e || c == '"' || c == '\\' {
+			return "", true
+		}
+	}
+	return string(inner), true
+}
+
+// replyError is the error for a reply that carries an error member: the code
+// when it is readable, otherwise errUnreadableErrorCode. error_description and
+// every other member are left out, since a provider can echo input there.
+func replyError(sentinel error, raw json.RawMessage) error {
+	if code, _ := replyErrorCode(raw); code != "" {
+		return fmt.Errorf("%w: %s", sentinel, code)
+	}
+	return fmt.Errorf("%w: %w", sentinel, errUnreadableErrorCode)
+}
+
+// statusError is the error for a reply with status other than 200. It keeps
+// the status and, from a JSON body, only a readable RFC 6749 error code.
+func statusError(sentinel error, status int, body []byte) error {
+	var reply struct {
+		Error json.RawMessage `json:"error"`
+	}
+	defer func() { enclave.Wipe(reply.Error) }()
+	if json.Unmarshal(body, &reply) == nil {
+		if code, _ := replyErrorCode(reply.Error); code != "" {
+			return fmt.Errorf("%w: status %d: %s", sentinel, status, code)
+		}
+	}
+	return fmt.Errorf("%w: status %d", sentinel, status)
+}
+
+// readStatusError reads a reply with status other than 200 and returns its
+// error. A failed read keeps its cause, so errors.Is finds a context error.
+func readStatusError(sentinel error, resp *http.Response) error {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorReply))
+	defer enclave.Wipe(body)
+	if err != nil {
+		return fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, resp.StatusCode, err)
+	}
+	return statusError(sentinel, resp.StatusCode, body)
+}
+
+// readRecorder keeps the last read error other than io.EOF, which the JSON
+// decoder does not return as it is.
+type readRecorder struct {
+	r   io.Reader
+	err error
+}
+
+func (rr *readRecorder) Read(p []byte) (int, error) {
+	n, err := rr.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		rr.err = err
+	}
+	return n, err
+}
+
+// decodeReply decodes a JSON reply into v. A failed read keeps its cause; a
+// reply that cannot be decoded gives errUndecodableReply without the decoder's
+// text.
+func decodeReply(r io.Reader, v any) error {
+	rec := &readRecorder{r: r}
+	if err := json.NewDecoder(rec).Decode(v); err != nil {
+		if rec.err != nil {
+			return fmt.Errorf("reading the reply: %w", rec.err)
+		}
+		return errUndecodableReply
+	}
+	return nil
 }
 
 // newFormRequest builds a POST carrying body as an

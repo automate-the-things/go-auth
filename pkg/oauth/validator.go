@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -210,40 +209,39 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("%w: status %d: %s", ErrIntrospectionFailed, resp.StatusCode, string(body))
+		return nil, readStatusError(ErrIntrospectionFailed, resp)
 	}
 
 	// Parse introspection response
 	var result struct {
-		Active           *bool            `json:"active"`
-		Scope            string           `json:"scope"`
-		ClientID         string           `json:"client_id"`
-		Username         string           `json:"username"`
-		TokenType        string           `json:"token_type"`
-		Exp              int64            `json:"exp"`
-		Iat              int64            `json:"iat"`
-		Nbf              int64            `json:"nbf"`
-		Sub              string           `json:"sub"`
-		Aud              jwt.ClaimStrings `json:"aud"` // a string or an array (RFC 7662 section 2.2)
-		Iss              string           `json:"iss"`
-		Jti              string           `json:"jti"`
-		Email            string           `json:"email"`
-		EmailVerified    bool             `json:"email_verified"`
-		Name             string           `json:"name"`
-		Error            string           `json:"error"`
-		ErrorDescription string           `json:"error_description"`
+		Active        *bool            `json:"active"`
+		Scope         string           `json:"scope"`
+		ClientID      string           `json:"client_id"`
+		Username      string           `json:"username"`
+		TokenType     string           `json:"token_type"`
+		Exp           int64            `json:"exp"`
+		Iat           int64            `json:"iat"`
+		Nbf           int64            `json:"nbf"`
+		Sub           string           `json:"sub"`
+		Aud           suppliedAudience `json:"aud"` // a string or an array (RFC 7662 section 2.2)
+		Iss           string           `json:"iss"`
+		Jti           string           `json:"jti"`
+		Email         string           `json:"email"`
+		EmailVerified bool             `json:"email_verified"`
+		Name          string           `json:"name"`
+		Error         json.RawMessage  `json:"error"`
 	}
+	defer func() { enclave.Wipe(result.Error) }()
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrIntrospectionFailed, err)
+	if err := decodeReply(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrIntrospectionFailed, err)
 	}
 
 	// An error is a failed introspection, not a verdict on the token, unless the
 	// reply also says that the token is inactive.
 	inactive := result.Active != nil && !*result.Active
-	if result.Error != "" && !inactive {
-		return nil, fmt.Errorf("%w: %s", ErrIntrospectionFailed, providerError(result.Error, result.ErrorDescription))
+	if _, present := replyErrorCode(result.Error); present && !inactive {
+		return nil, replyError(ErrIntrospectionFailed, result.Error)
 	}
 
 	if result.Active == nil || inactive {
@@ -254,7 +252,7 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	claims := &TokenClaims{
 		Subject:       result.Sub,
 		Issuer:        result.Iss,
-		Audience:      result.Aud,
+		Audience:      result.Aud.values,
 		Email:         result.Email,
 		EmailVerified: result.EmailVerified,
 		Name:          result.Name,
@@ -281,8 +279,9 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 		claims.Scopes = splitScopes(result.Scope)
 	}
 
-	// RFC 7662 makes aud optional, so only an audience that is present is checked.
-	if len(claims.Audience) > 0 {
+	// RFC 7662 makes aud optional, so an absent aud is accepted. A supplied one,
+	// even [], "", [""] or null, must contain the configured audience.
+	if result.Aud.supplied {
 		if err := v.checkAudience(claims.Audience); err != nil {
 			return nil, err
 		}
@@ -294,6 +293,24 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	}
 
 	return claims, nil
+}
+
+// suppliedAudience is the aud member of an introspection reply. supplied is
+// set whenever the member is present, null included, so that an empty value
+// is told apart from an absent one.
+type suppliedAudience struct {
+	values   jwt.ClaimStrings
+	supplied bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for null
+// too, since the field is not a pointer.
+func (a *suppliedAudience) UnmarshalJSON(data []byte) error {
+	a.supplied = true
+	if string(data) == "null" {
+		return nil
+	}
+	return a.values.UnmarshalJSON(data)
 }
 
 // checkAudience refuses an audience that does not contain the configured one.

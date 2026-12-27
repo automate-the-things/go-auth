@@ -7,8 +7,15 @@
   `Close` when `OIDC.ValidateNonce` is on, instead of panicking ([#133]).
 - `pkg/oauth`: token introspection, alone or as the fallback of hybrid
   validation, now applies the configured `Validation.Audience`: a reply whose
-  `aud` does not contain it returns `ErrInvalidToken`. A reply without `aud`
-  is still accepted; add `aud` to `RequiredClaims` to refuse it ([#133]).
+  `aud` does not contain it returns `ErrInvalidToken`, and so does a supplied
+  empty `aud` (`[]`, `""`, `[""]` or `null`). A reply without `aud` is still
+  accepted; add `aud` to `RequiredClaims` to refuse it ([#133]).
+- `pkg/oauth`: an error built from a provider's reply (token exchange,
+  introspection, userinfo, discovery) keeps the status and, from a JSON reply,
+  only an RFC 6749 `error` code of at most 64 characters from the allowed set
+  without the space. `error_description`, any other reply text and the JSON
+  decoder's text are left out, since a provider or gateway can repeat the
+  submitted secret, password or token there ([#133]).
 
 ### Fixed
 
@@ -16,15 +23,17 @@
   is sent with its full body, and a context that ends during the wait ends the
   call at once ([#133]).
 - `pkg/oauth`: when the retries run out, the error carries the provider's last
-  status and reply instead of `http: Handler timeout` ([#133]).
-- `pkg/oauth`: a token exchange or introspection that fails because its context
-  was canceled or ran out of time returns an error that matches
-  `context.Canceled` or `context.DeadlineExceeded` beside
-  `ErrTokenExchangeFailed` or `ErrIntrospectionFailed` ([#133]).
+  status instead of `http: Handler timeout` ([#133]).
+- `pkg/oauth`: a token exchange, introspection, userinfo or discovery request
+  that fails because its context was canceled or ran out of time, also while
+  the reply is read, returns an error that matches `context.Canceled` or
+  `context.DeadlineExceeded` beside its `ErrTokenExchangeFailed`,
+  `ErrIntrospectionFailed`, `ErrOIDCUserInfoFailed`, `ErrOIDCInvalidUserInfo`
+  or `ErrOIDCDiscoveryFailed` ([#133]).
 - `pkg/oauth`: `Close` stops the background refresh of the signing keys, and a
   second `Close` no longer panics with `OIDC.ValidateNonce` on ([#133]).
 - `pkg/oauth`: an `error` in a token reply with status 200 fails the exchange,
-  and the returned error carries its code and description ([#133]).
+  and the returned error carries its code ([#133]).
 - `pkg/oauth`: token introspection accepts a string `aud`, and a 200 reply that
   carries an `error` and does not say `"active": false` returns
   `ErrIntrospectionFailed` with the code ([#133]).
