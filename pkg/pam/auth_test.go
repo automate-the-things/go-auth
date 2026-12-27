@@ -183,6 +183,43 @@ func TestAuthenticateJoinsErrorsWhenCloseFailsAfterAuthError(t *testing.T) {
 	}
 }
 
+// TestAuthenticate_PassesErrRejectedThrough: a Session reports a refusal with
+// ErrRejected, and the caller can match it, also when closing the session fails.
+// A close error alone is not a refusal.
+func TestAuthenticate_PassesErrRejectedThrough(t *testing.T) {
+	closeErr := errors.New("close failure")
+	refused := fmt.Errorf("%w: wrong password", ErrRejected)
+
+	for _, tc := range []struct {
+		name              string
+		authErr, closeErr error
+		rejected          bool
+	}{
+		{name: "bare", authErr: ErrRejected, rejected: true},
+		{name: "wrapped", authErr: refused, rejected: true},
+		{name: "joined with a close error", authErr: refused, closeErr: closeErr, rejected: true},
+		{name: "other error", authErr: errors.New("directory down")},
+		{name: "close error alone", closeErr: closeErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := &fakeSession{authenticateErr: tc.authErr, closeErr: tc.closeErr}
+			auth, err := NewAuthenticator("login", &fakeSessionOpener{session: sess})
+			if err != nil {
+				t.Fatalf("NewAuthenticator: %v", err)
+			}
+			err = auth.Authenticate(context.Background(), "jane", sealed(t, "s3cret"))
+			if got := errors.Is(err, ErrRejected); got != tc.rejected {
+				t.Errorf("errors.Is(%v, ErrRejected) = %v, want %v", err, got, tc.rejected)
+			}
+			for _, want := range []error{tc.authErr, tc.closeErr} {
+				if want != nil && !errors.Is(err, want) {
+					t.Errorf("err = %v, want it to match %v", err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestAuthenticateClosesSessionOnCloseFailure(t *testing.T) {
 	fakeSess := &fakeSession{closeErr: errors.New("close failure")}
 	opener := &fakeSessionOpener{session: fakeSess}

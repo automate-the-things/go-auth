@@ -91,7 +91,8 @@ is the user PIN and not the SO PIN.
 - `Authenticator` has no mutable state and no `Close`. Concurrent calls are as
   safe as the provider.
 - The native provider loads and initializes the module on every login, and
-  finalizes and unloads it afterwards. PKCS#11 initialization and a token's
+  finalizes and unloads it afterwards. On Windows the binding does not unload
+  it. PKCS#11 initialization and a token's
   login state are per process, so the provider runs one login at a time in the
   process, whatever the module or `Authenticator`. A login that waits returns
   the context's error when its context ends. Other code in the process must not
@@ -120,10 +121,15 @@ The configuration is checked before the provider.
 Provider errors pass through unchanged. When login and logout both fail, the
 two are joined, so use `errors.Is`. The native provider returns:
 
-- `pkcs11: failed to load module` when the library cannot be loaded;
-- `pkcs11: token not found` when no token has the label;
+- `pkcs11: failed to load module` when the library cannot be loaded or is not a
+  PKCS#11 library;
+- `pkcs11: token not found` when no token has the label. A wrong `Slot` gives the
+  module's own code instead, such as `CKR_SLOT_ID_INVALID`;
 - the context's error when the context ends while the login waits for its turn,
   or is done before the login or the logout;
+- `enclave.ErrEnclaveDestroyed`, without `ErrMissingPIN`, when the PIN is
+  destroyed after `Authenticate` has checked it, for example while the login
+  waits;
 - the module's own code, as `Error` from `github.com/miekg/pkcs11`, for
   everything else. A rejected PIN is `CKR_PIN_INCORRECT` and a locked one
   `CKR_PIN_LOCKED`.
@@ -151,6 +157,15 @@ an error does not always mean that the PIN was refused.
   `TestPKCS11FallbackToYubiKey` the use of another backend after a PKCS#11
   failure. The second test sends a wrong PIN, but does not check
   that the PIN is what failed.
+- `pkg/pkcs11/system_provider_pkcs11_test.go` covers how the native provider
+  waits for its turn, a context that has ended, and a module that cannot be
+  loaded. It needs cgo but no token. `make pkcs11-integration-test` includes it.
+  To run it with the unit tests, without Docker:
+
+  ```bash
+  CGO_ENABLED=1 go test -tags pkcs11 ./pkg/pkcs11
+  ```
+
 - `pkg/pkcs11/softhsm_integration_test.go` covers the choice of a token by slot,
   no matching token, concurrent logins under one deadline, and the release of
   the login slot after Logout, also when Logout's context has ended. It skips

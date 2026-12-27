@@ -187,6 +187,114 @@ func TestAuthenticateEAPTLSDiscardsForgedChallenge(t *testing.T) {
 	}
 }
 
+// TestAuthenticateEAPTLSNaksOtherMethod has the server offer another
+// authentication method first. RFC 3748 §5.3.1 has the client answer with a Nak
+// naming the method it wants, after which the server starts EAP-TLS.
+func TestAuthenticateEAPTLSNaksOtherMethod(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	tests := []struct {
+		name   string
+		method uint8
+	}{
+		{name: "MD5-Challenge", method: eapTypeMD5Challenge},
+		{name: "Expanded Type", method: eapTypeExpanded},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secret := []byte("sharedsecret")
+			serverCfg, clientCfg := mustLoadTLSConfigs(t)
+
+			srv := newFakeEAPTLSServer(t, secret, serverCfg, decisionAccept)
+			srv.otherMethod = tt.method
+			t.Cleanup(srv.Close)
+
+			auth := mustEAPTLSAuthenticator(t, secret, srv, clientCfg)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := auth.Authenticate(ctx, "user@example", sealed(t, "")); err != nil {
+				t.Fatalf("unexpected authenticate error: %v", err)
+			}
+
+			// The fake has already checked the Nak's Identifier against the
+			// Request it answers.
+			if want := []byte{13}; !equalBytes(srv.nak, want) {
+				t.Errorf("Nak type-data = %v, want %v", srv.nak, want)
+			}
+			srv.assertHandshakeComplete()
+		})
+	}
+}
+
+// TestAuthenticateEAPTLSNakIsBounded has a server that ignores every Nak and
+// offers the other method again. The round-trip bound must end the login.
+func TestAuthenticateEAPTLSNakIsBounded(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	secret := []byte("sharedsecret")
+	serverCfg, clientCfg := mustLoadTLSConfigs(t)
+
+	srv := newFakeEAPTLSServer(t, secret, serverCfg, decisionAccept)
+	srv.otherMethod = eapTypeMD5Challenge
+	srv.otherMethodForever = true
+	t.Cleanup(srv.Close)
+
+	auth := mustEAPTLSAuthenticator(t, secret, srv, clientCfg)
+
+	err := auth.Authenticate(context.Background(), "user@example", sealed(t, ""))
+	if !errors.Is(err, errEAPTLSTooManyRoundTrips) {
+		t.Fatalf("expected the Naks to run out of round trips, got %v", err)
+	}
+}
+
+// TestAuthenticateEAPTLSNotificationStillAnError covers a Request that is not
+// an authentication method: RFC 3748 §5.3.1 does not allow a Nak in answer to
+// a Notification.
+func TestAuthenticateEAPTLSNotificationStillAnError(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	secret := []byte("sharedsecret")
+	serverCfg, clientCfg := mustLoadTLSConfigs(t)
+
+	srv := newFakeEAPTLSServer(t, secret, serverCfg, decisionAccept)
+	srv.otherMethod = eapTypeNotification
+	t.Cleanup(srv.Close)
+
+	auth := mustEAPTLSAuthenticator(t, secret, srv, clientCfg)
+
+	err := auth.Authenticate(context.Background(), "user@example", sealed(t, ""))
+	if err == nil || err.Error() != "radius: unsupported EAP type 2" {
+		t.Fatalf("expected the Notification to be refused, got %v", err)
+	}
+	if srv.nak != nil {
+		t.Errorf("the client answered a Notification with a Nak: %v", srv.nak)
+	}
+}
+
+// TestAuthenticateEAPTLSRefusesMethodChangeAfterStart has the server switch to
+// another method once EAP-TLS has started, which RFC 3748 §2.1 forbids.
+func TestAuthenticateEAPTLSRefusesMethodChangeAfterStart(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	secret := []byte("sharedsecret")
+	serverCfg, clientCfg := mustLoadTLSConfigs(t)
+
+	srv := newFakeEAPTLSServer(t, secret, serverCfg, decisionAccept)
+	srv.otherMethod = eapTypeMD5Challenge
+	srv.otherMethodAfterStart = true
+	t.Cleanup(srv.Close)
+
+	auth := mustEAPTLSAuthenticator(t, secret, srv, clientCfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := auth.Authenticate(ctx, "user@example", sealed(t, ""))
+	if err == nil || err.Error() != "radius: unsupported EAP type 4" {
+		t.Fatalf("expected the method change to be refused, got %v", err)
+	}
+	if srv.nak != nil {
+		t.Errorf("the client answered a method change with a Nak: %v", srv.nak)
+	}
+}
+
 func mustEAPTLSAuthenticator(t *testing.T, secret []byte, srv *fakeEAPTLSServer, clientCfg *tls.Config) *Authenticator {
 	t.Helper()
 	auth, err := NewAuthenticator(
@@ -246,6 +354,13 @@ func mustLoadTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
 	return serverCfg, clientCfg
 }
 
+// EAP types only the fake server offers.
+const (
+	eapTypeNotification = 2
+	eapTypeMD5Challenge = 4
+	eapTypeExpanded     = 254
+)
+
 type fakeEAPTLSServer struct {
 	t      *testing.T
 	secret []byte
@@ -287,6 +402,19 @@ type fakeEAPTLSServer struct {
 	// standing in for an off-path peer injecting challenges into the
 	// conversation.
 	forgeChallenges bool
+
+	// otherMethod is an EAP type the server offers before EAP-TLS, in answer to
+	// the Identity response. Zero starts EAP-TLS at once. otherMethodForever
+	// offers it again after every Nak; otherMethodAfterStart offers it in
+	// answer to the first EAP-TLS response instead.
+	otherMethod           uint8
+	otherMethodForever    bool
+	otherMethodAfterStart bool
+
+	// otherMethodOffered is set while the last Request sent is of type
+	// otherMethod, and nak is the type-data of the last Nak received.
+	otherMethodOffered bool
+	nak                []byte
 
 	// fragmentSize caps the TLS data in one Access-Challenge. Zero means
 	// defaultEAPTLSFragmentSize.
@@ -491,8 +619,23 @@ func (s *fakeEAPTLSServer) exchange(ctx context.Context, packet *radiuslib.Packe
 func (s *fakeEAPTLSServer) respond(msg *eapMessage) (*radiuslib.Packet, error) {
 	s.verifyIdentifier(msg.Identifier)
 
+	if s.otherMethodOffered {
+		if msg.Type != eapTypeNak {
+			s.t.Fatalf("expected a Nak of EAP type %d, got type %d", s.otherMethod, msg.Type)
+		}
+		s.nak = append([]byte{}, msg.Data...)
+		if s.otherMethodForever {
+			return s.challengeOtherMethod(), nil
+		}
+		s.otherMethodOffered = false
+		return s.challengeStart(), nil
+	}
+
 	if s.expectedResponse == 0 {
 		if msg.Type == eapTypeIdentity {
+			if s.otherMethod != 0 && !s.otherMethodAfterStart {
+				return s.challengeOtherMethod(), nil
+			}
 			return s.challengeStart(), nil
 		}
 		if msg.Type != eapTypeTLS {
@@ -502,6 +645,9 @@ func (s *fakeEAPTLSServer) respond(msg *eapMessage) (*radiuslib.Packet, error) {
 
 	if msg.Type != eapTypeTLS {
 		s.t.Fatalf("expected EAP-TLS response, got type %d", msg.Type)
+	}
+	if s.otherMethodAfterStart {
+		return s.challengeOtherMethod(), nil
 	}
 
 	// A pure ACK has no payload and no flags: the client is waiting on the
@@ -570,6 +716,24 @@ func (s *fakeEAPTLSServer) challengeStart() *radiuslib.Packet {
 	msg := &eapMessage{Code: eapCodeRequest, Identifier: identifier, Type: eapTypeTLS, Flags: eapTLSFlagStart}
 	if err := setEAPMessageAttr(pkt, msg); err != nil {
 		s.t.Fatalf("set challenge attr: %v", err)
+	}
+	s.signResponse(pkt, s.challengeSecret())
+	return pkt
+}
+
+// challengeOtherMethod offers otherMethod instead of EAP-TLS.
+func (s *fakeEAPTLSServer) challengeOtherMethod() *radiuslib.Packet {
+	pkt := radiuslib.New(radiuslib.CodeAccessChallenge, s.secret)
+	if err := rfc2865.State_Set(pkt, s.state); err != nil {
+		s.t.Fatalf("set state: %v", err)
+	}
+	identifier := s.nextIdentifier
+	s.expectedResponse = identifier
+	s.nextIdentifier++
+	s.otherMethodOffered = true
+	msg := &eapMessage{Code: eapCodeRequest, Identifier: identifier, Type: s.otherMethod, Data: []byte("other-method")}
+	if err := setEAPMessageAttr(pkt, msg); err != nil {
+		s.t.Fatalf("set other method attr: %v", err)
 	}
 	s.signResponse(pkt, s.challengeSecret())
 	return pkt

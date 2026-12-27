@@ -34,7 +34,7 @@ it is not compared with anything, and it is destroyed.
 | Password | The TPM, if the object's authorization requires it and the provider presents it |
 | PCR state | The TPM, if the object was sealed with a PCR policy that is its only way in |
 | Which policy to run, and over which PCRs | The provider, from the configuration |
-| Configuration shape, credential lifetime | The authenticator |
+| Configuration shape, a live password, destruction of the unsealed data | The authenticator |
 
 The authenticator does not inspect the sealed object. An object sealed without
 a PCR policy unseals in any platform state, whatever `PCRSelection` says.

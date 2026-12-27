@@ -42,6 +42,9 @@ func TestAuthenticateRejectsWrongPassword(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected authentication failure for wrong password")
 	}
+	if !errors.Is(err, pamlib.ErrRejected) {
+		t.Errorf("err = %v, want it to match ErrRejected", err)
+	}
 	if !strings.Contains(err.Error(), "Authentication") {
 		t.Fatalf("expected PAM authentication error, got: %v", err)
 	}
@@ -57,6 +60,9 @@ func TestAuthenticateRejectsUnknownUser(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected failure for unknown user")
 	}
+	if !errors.Is(err, pamlib.ErrRejected) {
+		t.Errorf("err = %v, want it to match ErrRejected", err)
+	}
 	if !strings.Contains(err.Error(), "User unknown") && !strings.Contains(err.Error(), "User not known") {
 		t.Fatalf("expected PAM unknown user error, got: %v", err)
 	}
@@ -71,6 +77,9 @@ func TestAuthenticateRejectsExpiredAccount(t *testing.T) {
 	err := auth.Authenticate(ctx, "expireduser", sealed(t, "secretpw"))
 	if err == nil {
 		t.Fatal("expected failure for expired account")
+	}
+	if !errors.Is(err, pamlib.ErrRejected) {
+		t.Errorf("err = %v, want it to match ErrRejected", err)
 	}
 	if !strings.Contains(strings.ToLower(err.Error()), "account") {
 		t.Fatalf("expected account error, got: %v", err)

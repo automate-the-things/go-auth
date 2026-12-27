@@ -24,6 +24,24 @@ func TestEAPIdentityMarshalRoundTrip(t *testing.T) {
 	}
 }
 
+func TestEAPNakMarshalRoundTrip(t *testing.T) {
+	msg := &eapMessage{Code: eapCodeResponse, Identifier: 7, Type: eapTypeNak, Data: []byte{eapTypeTLS}}
+	raw, err := msg.marshal()
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+	if want := []byte{2, 7, 0, 6, 3, 13}; !bytes.Equal(raw, want) {
+		t.Fatalf("marshaled Nak = %v, want %v", raw, want)
+	}
+	parsed, err := parseEAPMessage(raw)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	if parsed.Code != msg.Code || parsed.Identifier != msg.Identifier || parsed.Type != msg.Type || !bytes.Equal(parsed.Data, msg.Data) {
+		t.Fatalf("unexpected parsed message: %+v", parsed)
+	}
+}
+
 func TestEAPTLSMarshalRoundTrip(t *testing.T) {
 	payload := []byte{0x01, 0x02, 0x03, 0x04}
 	msg := &eapMessage{
