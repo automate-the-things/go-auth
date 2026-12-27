@@ -48,7 +48,20 @@ var (
 	// ErrResponseSignatureInvalid indicates the response was not signed with
 	// the configured API key.
 	ErrResponseSignatureInvalid = errors.New("yubikey: response signature invalid")
+	// ErrResponseSignatureMissing indicates the response carried no signature.
+	// It also matches ErrResponseSignatureInvalid.
+	ErrResponseSignatureMissing = fmt.Errorf("%w: no signature", ErrResponseSignatureInvalid)
+	// ErrInvalidEndpoint indicates the validator's endpoint cannot be used:
+	// it does not parse, or its query repeats a key other than those the
+	// client sets itself (id, otp, nonce, timestamp, h), which may repeat
+	// because they are replaced. Validate reports it before the OTP is used
+	// and before any request is sent.
+	ErrInvalidEndpoint = errors.New("yubikey: invalid endpoint")
 )
+
+// protocolParams are the query keys the client sets on every request. They
+// replace whatever the endpoint carries under the same key.
+var protocolParams = map[string]bool{"id": true, "otp": true, "nonce": true, "timestamp": true, "h": true}
 
 // HTTPValidator validates YubiKey OTPs against the public YubiCloud service.
 type HTTPValidator struct {
@@ -87,6 +100,10 @@ func (v *HTTPValidator) Validate(ctx context.Context, clientID string, apiKey, o
 	if fips140OnlyActive() {
 		return ErrFIPSUnsupported
 	}
+	requestURL, params, err := endpointQuery(v.endpoint)
+	if err != nil {
+		return err
+	}
 	nonce, err := randomNonce()
 	if err != nil {
 		return err
@@ -95,12 +112,39 @@ func (v *HTTPValidator) Validate(ctx context.Context, clientID string, apiKey, o
 	// Residue R5: the OTP is a query parameter, which net/url and net/http
 	// only carry as strings.
 	return credential.WithTransientString(otp, func(otp string) error {
-		return v.exchange(ctx, clientID, apiKey, otp, nonce)
+		return v.exchange(ctx, requestURL, params, clientID, apiKey, otp, nonce)
 	})
 }
 
-func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey enclave.ByteAccess, otp, nonce string) error {
-	params := url.Values{}
+// endpointQuery parses the endpoint and the query it carries. The service
+// signs over every query parameter, so those the endpoint carries are kept and
+// signed with the protocol's own. The signature joins the values of a key
+// without a separator, so a key given twice would be signed as one value the
+// service never received; such an endpoint is refused, unless the key is one
+// the client sets itself and so replaces.
+func endpointQuery(endpoint string) (*url.URL, url.Values, error) {
+	requestURL, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrInvalidEndpoint, err)
+	}
+	params, err := url.ParseQuery(requestURL.RawQuery)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: query: %w", ErrInvalidEndpoint, err)
+	}
+	keys := make([]string, 0, len(params))
+	for key := range params {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if len(params[key]) > 1 && !protocolParams[key] {
+			return nil, nil, fmt.Errorf("%w: query repeats key %q", ErrInvalidEndpoint, key)
+		}
+	}
+	return requestURL, params, nil
+}
+
+func (v *HTTPValidator) exchange(ctx context.Context, requestURL *url.URL, params url.Values, clientID string, apiKey enclave.ByteAccess, otp, nonce string) error {
 	params.Set("id", clientID)
 	params.Set("otp", otp)
 	params.Set("nonce", nonce)
@@ -111,9 +155,10 @@ func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey en
 		return err
 	}
 
-	requestURL := fmt.Sprintf("%s?%s&h=%s", v.endpoint, params.Encode(), url.QueryEscape(signature))
+	params.Set("h", signature)
+	requestURL.RawQuery = params.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -140,6 +185,9 @@ func (v *HTTPValidator) exchange(ctx context.Context, clientID string, apiKey en
 	}
 
 	responseSignature := responseValues.Get("h")
+	if responseSignature == "" {
+		return ErrResponseSignatureMissing
+	}
 	responseValues.Del("h")
 
 	expectedSig, err := computeSignature(responseValues, apiKey)

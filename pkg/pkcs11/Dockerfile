@@ -28,4 +28,4 @@ RUN mkdir -p /tmp/tokens && \
 ENV CGO_ENABLED=1
 ENV PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so
 
-CMD ["go", "test", "-tags", "integration pkcs11", "./test/integration/auth"]
+CMD ["go", "test", "-tags", "integration pkcs11", "./pkg/pkcs11", "./test/integration/auth"]

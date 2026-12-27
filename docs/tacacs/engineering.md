@@ -36,8 +36,9 @@ or the OTP when there is no live password.
 Nil options are ignored.
 
 `WithTimeout` does **not** bound the connection attempt or the wait for a
-reply; only the context does. The read timeout starts when the first bytes of a
-packet arrive. Always pass a context with a deadline. Cancelling the context
+reply. The context bounds both, and a dialer from `WithDialContext` can add its
+own limit to the connection attempt. The read timeout starts when the first
+bytes of a packet arrive. Always pass a context with a deadline. Cancelling the context
 also ends the call. `Close` waits for calls in progress.
 
 ## Invariants
@@ -63,7 +64,7 @@ from destroying the secret:
 
 | Error | Text | Cause |
 |---|---|---|
-| `ErrAuthenticationFailed` | `tacacs: authentication failed` | The server replied FAIL |
+| `ErrAuthenticationFailed` | `tacacs: authentication failed` | The server replied FAIL, or FOLLOW or RESTART, which [RFC 8907 section 5.4.3](https://www.rfc-editor.org/rfc/rfc8907#section-5.4.3) says to treat as FAIL |
 | `ErrFIPSUnsupported` | starts with `tacacs: unavailable under FIPS 140-only mode` | MD5 is unavailable because FIPS is enforced |
 | `ErrEmptyAddress` | `tacacs: address must not be empty` | Empty `addr` |
 | `ErrMissingSharedSecret` | `tacacs: secret must not be empty` | Nil or destroyed shared secret |
@@ -80,8 +81,10 @@ unwrapped. The TACACS+ replies among them are:
 | Reply | Result |
 |---|---|
 | ERROR | `tacacs: <server message>`, or `tacacs: authentication error` when the message is empty |
-| RESTART | Always an error: `tacacs: session unexpectedly nil during restart` as the first reply, normally `session closed` after a prompt. `tacplus` ends the session on this status, so there is nothing to continue |
 | Any other status | `tacacs: unsupported reply status` |
+
+A username longer than 255 bytes fails with `User field too large`. The
+connection is opened first, but nothing is sent on it.
 
 A wrong shared secret garbles packets instead of producing a FAIL. It normally
 surfaces as `bad secret or packet`, an unsupported status or a closed session,
@@ -89,8 +92,9 @@ not as `ErrAuthenticationFailed`.
 
 ## Observability
 
-The package emits no logs or metrics. `tacplus` writes an error from closing the
-connection to the standard library's default `log` logger.
+The package emits no logs or metrics. `tacplus` writes two kinds of error to the
+standard library's default `log` logger: an error from closing the connection,
+and an error for a packet that belongs to no session.
 
 ## Tests
 
@@ -102,8 +106,9 @@ connection to the standard library's default `log` logger.
 Neither command needs environment variables.
 
 Password and data prompts, deadlines, server errors, enclave ownership and `Close`
-ordering are covered by the unit tests. The GETUSER, RESTART and FOLLOW
-statuses are not tested over the wire. `TestFIPSActivationRefusesTACACS`
+ordering are covered by the unit tests. So are the START fields, the default
+privilege level, cancellation, and the GETUSER, RESTART and FOLLOW statuses,
+all over the wire. `TestFIPSActivationRefusesTACACS`
 re-runs the test binary under `GODEBUG=fips140=only`. No test uses a
 third-party TACACS+ server.
 
