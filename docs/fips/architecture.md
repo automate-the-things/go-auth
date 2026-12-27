@@ -112,7 +112,7 @@ specification that requires it and the exact scope of each refusal.
 ## Credentials in locked memory
 
 go-auth holds credentials as `enclave.ByteAccess` values from go-enclave; see
-[credentials](../credentials.md). A private key inside a `tls.Config` that the
+[credentials](../credential-memory/architecture.md). A private key inside a `tls.Config` that the
 application supplies is not held this way. A memory enclave relies on locked
 pages, guard pages, a random canary and a wipe. It uses no cipher, no hash and
 no key, so this layer has nothing for FIPS activation to refuse.

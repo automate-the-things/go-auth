@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -115,6 +116,33 @@ func TestConfig_Validate(t *testing.T) {
 				t.Errorf("Config.Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// Only token validation has a default method. OIDC needs one in every other
+// flow; without OIDC those flows validate nothing and need none.
+func TestConfigValidateOIDCValidationMethod(t *testing.T) {
+	newConfig := func(flow FlowType, oidc bool) *Config {
+		return &Config{
+			Provider:    newTestProvider("https://idp.example/auth", "https://idp.example/token"),
+			ClientID:    "client",
+			Flow:        flow,
+			RedirectURL: "http://localhost/callback",
+			Validation:  TokenValidationConfig{Issuer: "https://idp.example", JWKSURL: "https://idp.example/jwks"},
+			OIDC:        &OIDCConfig{Enabled: oidc},
+		}
+	}
+
+	if err := newConfig(FlowAuthorizationCode, true).Validate(); !errors.Is(err, ErrInvalidConfiguration) {
+		t.Errorf("Validate() with OIDC and no method = %v, want ErrInvalidConfiguration", err)
+	}
+	if err := newConfig(FlowAuthorizationCode, false).Validate(); err != nil {
+		t.Errorf("Validate() without OIDC and no method = %v, want nil", err)
+	}
+
+	config := newConfig(FlowTokenValidation, true)
+	if err := config.Validate(); err != nil || config.Validation.Method != ValidationHybrid {
+		t.Errorf("Validate() for token validation = %v with method %q, want the hybrid default", err, config.Validation.Method)
 	}
 }
 

@@ -7,7 +7,7 @@ Use the service API to offer one or more authentication backends through a
 single `Login` call. The [documentation index](../README.md) covers installation.
 [multi_backend_example.go](../../examples/api/multi_backend_example.go) has
 longer examples. Credentials need locked memory; see the
-[operational requirements](../credentials.md#operational-requirements).
+[operational requirements](../credential-memory/user.md#operational-requirements).
 
 ## Register backends
 
@@ -95,7 +95,7 @@ OAuth, OTP, PKCS #11, TPM 2.0 and YubiKey do not check `Username`. Confirm
 yourself that the token or device belongs to the user.
 
 The other backends receive `Username` exactly as you set it. For LDAP, validate
-and escape it first; see the [LDAP guide](../ldap.md).
+and escape it first; see the [LDAP guide](../ldap/user.md#handle-usernames-safely).
 
 ## Fall back through several backends
 
