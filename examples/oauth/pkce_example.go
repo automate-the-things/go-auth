@@ -80,18 +80,23 @@ func microsoftExample() {
 	mux.HandleFunc("GET /login", loginHandler(auth, logins))
 	mux.HandleFunc("GET /callback", callbackHandler(auth, logins))
 
-	// Start a login the way a browser does. This runs in process: nothing here
-	// contacts the provider.
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/login", nil))
-	login := rec.Result()
-	if login.StatusCode != http.StatusFound || len(login.Cookies()) != 1 {
-		log.Fatalf("Failed to start login: HTTP %d", login.StatusCode)
+	// Start two logins the way two browsers do. This runs in process: nothing
+	// here contacts the provider.
+	startLogin := func() (*http.Cookie, *url.URL) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/login", nil))
+		login := rec.Result()
+		if login.StatusCode != http.StatusFound || len(login.Cookies()) != 1 {
+			log.Fatalf("Failed to start login: HTTP %d", login.StatusCode)
+		}
+		authURL, err := login.Location()
+		if err != nil {
+			log.Fatalf("Failed to read auth URL: %v", err)
+		}
+		return login.Cookies()[0], authURL
 	}
-	authURL, err := login.Location()
-	if err != nil {
-		log.Fatalf("Failed to read auth URL: %v", err)
-	}
+	cookie, authURL := startLogin()
+	otherCookie, _ := startLogin()
 
 	fmt.Println("Login redirects to the authorization URL with PKCE:")
 	fmt.Printf("%s\n", authURL)
@@ -105,11 +110,9 @@ func microsoftExample() {
 	fmt.Println("  6. Exchange code for tokens using ExchangeAuthorizationCodePKCE()")
 	fmt.Println()
 
-	// Without a real login the callbacks to show are the refused ones. The first
-	// three do not use up the login that the legitimate browser still has to
-	// finish.
-	cookie, state := login.Cookies()[0], authURL.Query().Get("state")
-	session := cookie.Value
+	// Without a real login the callbacks to show are the refused ones. All but
+	// the last leave both logins for their own browsers to finish.
+	state := authURL.Query().Get("state")
 	callback := func(cookie *http.Cookie, query url.Values) int {
 		req := httptest.NewRequest(http.MethodGet, "/callback?"+query.Encode(), nil)
 		if cookie != nil {
@@ -119,14 +122,15 @@ func microsoftExample() {
 		mux.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	refuse := func(name string, cookie *http.Cookie, query url.Values) {
-		status := callback(cookie, query)
-		if status != http.StatusBadRequest || !logins.has(session) {
-			log.Fatalf("Callback %s: HTTP %d, want a refusal that keeps the login", name, status)
+	refuse := func(name string, sent *http.Cookie, query url.Values) {
+		status := callback(sent, query)
+		if status != http.StatusBadRequest || !logins.has(cookie.Value) || !logins.has(otherCookie.Value) {
+			log.Fatalf("Callback %s: HTTP %d, want a refusal that keeps both logins", name, status)
 		}
-		fmt.Printf("Callback %s: HTTP %d, login still pending\n", name, status)
+		fmt.Printf("Callback %s: HTTP %d, both logins still pending\n", name, status)
 	}
 	refuse("without the session cookie", nil, url.Values{"code": {"stolen"}, "state": {state}})
+	refuse("with another login's cookie", otherCookie, url.Values{"code": {"stolen"}, "state": {state}})
 	refuse("with a wrong state", cookie, url.Values{"code": {"stolen"}, "state": {"forged"}})
 	refuse("without a code", cookie, url.Values{"state": {state}})
 
@@ -135,7 +139,7 @@ func microsoftExample() {
 	logins.now = func() time.Time { return time.Now().Add(loginTTL) }
 	status := callback(cookie, url.Values{"code": {"late"}, "state": {state}})
 	logins.now = time.Now
-	if status != http.StatusBadRequest || logins.has(session) {
+	if status != http.StatusBadRequest || logins.has(cookie.Value) {
 		log.Fatalf("Callback for an expired login: HTTP %d, want a refusal that removes the login", status)
 	}
 	fmt.Printf("Callback for an expired login: HTTP %d, login removed\n", status)
