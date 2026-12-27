@@ -84,7 +84,7 @@ is the user PIN and not the SO PIN.
 ## Invariants
 
 - `Authenticate` borrows the PIN and never destroys it. `Session.Login` borrows
-  it too. See [Credentials](../credentials.md).
+  it too. See [Credentials](../credential-memory/engineering.md#ownership-rules).
 - Once `Open` succeeds, `Logout` always runs, including after a failed login.
 - A `Logout` error fails the authentication, even when the login succeeded. The
   native provider does not count `CKR_USER_NOT_LOGGED_IN` as a logout error.

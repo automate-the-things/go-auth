@@ -13,9 +13,9 @@ You need:
 - The shared secret the server has for this client. Use at least 32 random characters, a different secret for each client, and change it from time to time.
 - For RadSec, the CA that signed the server's certificate.
 - For EAP-TLS, a client certificate and key, and the CA and name of the server's EAP certificate. The server must offer EAP-TLS as its first EAP method (FreeRADIUS: `default_eap_type = tls`).
-- Permission to lock memory; see [credentials](../credentials.md#operational-requirements).
+- Permission to lock memory; see [credentials](../credential-memory/user.md#operational-requirements).
 
-This backend is not available when FIPS is active (`GODEBUG=fips140=only`); see [FIPS](../fips.md).
+This backend is not available when FIPS is active (`GODEBUG=fips140=only`); see [FIPS](../fips/user.md).
 
 ## First login with a password
 
@@ -181,7 +181,7 @@ err = service.Login(ctx, api.LoginRequest{
 | `radius: unexpected response code Access-Challenge` | The server wants a second step, such as a one-time code. This is not supported with a password login |
 | `radius: secret must not be empty` | No shared secret was given, or it was already used and destroyed. Each authenticator needs its own |
 | `radius.ErrFIPSUnsupported` | FIPS is active; use another backend. No RADIUS option or transport avoids this |
-| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credentials.md#operational-requirements) |
+| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements) |
 
 To test the server and secret outside your program, FreeRADIUS ships a client. Its arguments show in the process list, so use a test account:
 

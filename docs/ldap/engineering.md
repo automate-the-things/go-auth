@@ -23,9 +23,9 @@ func (a *Authenticator) Close() error
 | `WithStartTLS()` | off | Upgrades an `ldap://` connection; ignored for `ldaps://` |
 | `WithTLSConfig(*tls.Config)` | TLS 1.2 minimum, nothing else set | TLS settings for `ldaps://` and StartTLS. Copied; an empty `ServerName` becomes the URL's host |
 | `WithTimeout(time.Duration)` | none; zero or less means none | Bounds each `Authenticate` as a whole, from the connect to the user bind |
-| `WithDialContext(func(context.Context) (ldapConn, error))` | go-ldap dialer | Test seam. `ldapConn` is unexported, so only tests inside the package can use it |
+| `WithDialContext(func(context.Context) (ldapConn, error))` | the package's own dialer | Test seam. `ldapConn` is unexported, so only tests inside the package can use it |
 
-Nil options are skipped. The URL scheme selects the transport: `ldaps://` (in any case) is TLS from the first byte. go-ldap uses port 389 for `ldap://` and 636 for `ldaps://` when the URL has none.
+Nil options are skipped. The URL scheme selects the transport: `ldaps://` (in any case) is TLS from the first byte. Port 389 is used for `ldap://` and 636 for `ldaps://` when the URL has none.
 
 ## Configuration that is not checked for you
 
@@ -57,7 +57,7 @@ Every error is a refusal; only nil means the user bind succeeded.
 
 A destroyed password also matches `enclave.ErrEnclaveDestroyed`. If destroying the service-account password fails, `Close` returns that error, and `NewAuthenticator` joins it to its own.
 
-A login that ends early matches `context.DeadlineExceeded` or `context.Canceled`, behind the prefix of the step it was in. If the directory had already answered, its result code is returned instead: a refusal is never reported as a timeout.
+A login that ends early matches `context.DeadlineExceeded` or `context.Canceled`, behind the prefix of the step it was in. If the directory had already answered, its result code is returned instead: a refusal is never reported as a timeout. A user bind that succeeds after the context ended is not a login: it returns the context's error behind `ldap: user bind failed: `.
 
 Network and directory failures have no sentinel. They carry one of these prefixes and wrap the go-ldap error, or `enclave.ErrEnclaveDestroyed` when a password was destroyed during the call:
 
@@ -88,5 +88,5 @@ apart.
 
 The integration tests start an LDAP stub server in the test process, so they need no directory and no environment variables.
 
-- **Unit:** step order, input validation, dial and bind errors, template and service-account checks (`TestNewAuthenticatorChecksTheTemplate`, `TestNewAuthenticatorRequiresServiceDN`), the copied TLS configuration (`TestTLSConfigIsCopied`, `TestTrustAddedAfterConstructionIsIgnored`, `TestTLSConfigListsAreCopied`), no success after the context ended (`TestRefusalIsNotATimeout`), a server that never answers (`TestAuthenticateEndsWithItsContext`), a refusal kept apart from a timeout (`TestRefusalIsNotATimeout`), password ownership (`TestNewAuthenticatorDestroysServicePasswordOnRefusal`, `TestWithServiceAccountTwiceDestroysTheReplacedPassword`), wiping of bind strings (`TestBindStringsAreWipedAfterAuthenticate`) and closing during a call (`TestCloseWaitsForInFlightAuthenticate`).
+- **Unit:** step order, input validation, dial and bind errors, template and service-account checks (`TestNewAuthenticatorChecksTheTemplate`, `TestNewAuthenticatorRequiresServiceDN`), the copied TLS configuration (`TestTLSConfigIsCopied`, `TestTrustAddedAfterConstructionIsIgnored`, `TestTLSConfigListsAreCopied`), a server that never answers (`TestAuthenticateEndsWithItsContext`), a refusal kept apart from a timeout and no success after the context ended (`TestRefusalIsNotATimeout`), password ownership (`TestNewAuthenticatorDestroysServicePasswordOnRefusal`, `TestWithServiceAccountTwiceDestroysTheReplacedPassword`), wiping of bind strings (`TestBindStringsAreWipedAfterAuthenticate`) and closing during a call (`TestCloseWaitsForInFlightAuthenticate`).
 - **Integration:** success, a wrong password, a failed service bind, certificate verification over LDAPS and StartTLS, with no bind after a refused certificate (`TestLDAPVerifiedTLS`), a server stalled at each step (`TestLDAPLoginEndsOnTime`), a referral that is not followed (`TestLDAPAuthenticateReferralRefused`), an empty password (`TestLDAPAuthenticateEmptyPasswordRefused`), and a refused StartTLS that must not bind in clear (`TestLDAPAuthenticateStartTLSRefused`). `TestLDAPSearch` exercises go-ldap and the stub, not this package. `TestLDAPStubShutdownWithLiveClient` checks that the stub shuts down cleanly; it makes one login on the way.

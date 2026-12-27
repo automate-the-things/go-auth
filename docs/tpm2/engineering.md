@@ -87,7 +87,7 @@ enforce both has to satisfy a policy that includes the authorization value.
 - `Authenticator` has no mutable state and no `Close`. It is safe for concurrent
   use if its provider is.
 
-See [Credentials](../credentials.md) for the ownership rules.
+See [Credentials](../credential-memory/engineering.md#ownership-rules) for the ownership rules.
 
 ## Errors
 
