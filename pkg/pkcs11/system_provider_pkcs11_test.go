@@ -52,10 +52,16 @@ func TestNativeOpenCancelledDoesNotLoadModule(t *testing.T) {
 			t.Fatalf("call %d: session = %v, err = %v, want context.Canceled", i, session, err)
 		}
 	}
+	requireLoginSlotFree(t)
+}
+
+// requireLoginSlotFree fails the test when a login still holds loginSlot.
+func requireLoginSlotFree(t *testing.T) {
+	t.Helper()
 	select {
 	case loginSlot <- struct{}{}:
 		<-loginSlot
 	default:
-		t.Fatal("loginSlot still held after cancelled Opens")
+		t.Fatal("loginSlot is still held")
 	}
 }

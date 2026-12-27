@@ -5,16 +5,21 @@ package pkcs11
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	pkcs "github.com/miekg/pkcs11"
 )
+
+// softHSMDeadline bounds the concurrent logins. It is generous: it only has
+// to turn a leaked loginSlot into a failure instead of a hang.
+const softHSMDeadline = 60 * time.Second
 
 const (
 	softHSMFirstLabel  = "go-auth-first"
@@ -24,15 +29,20 @@ const (
 )
 
 // setupSoftHSM creates two tokens with different PINs and returns the path of
-// the module. PKCS11_MODULE overrides the default path.
+// the module. PKCS11_MODULE overrides the default path. A module named there
+// must exist, so that an image that sets it cannot skip these tests.
 func setupSoftHSM(t *testing.T) string {
 	t.Helper()
 	modulePath := os.Getenv("PKCS11_MODULE")
-	if modulePath == "" {
+	if modulePath != "" {
+		if _, err := os.Stat(modulePath); err != nil {
+			t.Fatalf("PKCS11_MODULE: %v", err)
+		}
+	} else {
 		modulePath = "/usr/lib/softhsm/libsofthsm2.so"
-	}
-	if _, err := os.Stat(modulePath); err != nil {
-		t.Skipf("SoftHSM module not present at %s", modulePath)
+		if _, err := os.Stat(modulePath); err != nil {
+			t.Skipf("SoftHSM module not present at %s", modulePath)
+		}
 	}
 
 	dir := t.TempDir()
@@ -162,21 +172,79 @@ func TestSoftHSMConcurrentLogins(t *testing.T) {
 		{"wrong PIN", first, softHSMSecondPIN, pkcs.Error(pkcs.CKR_PIN_INCORRECT)},
 	}
 
-	var wg sync.WaitGroup
+	// One deadline for every login: a login that never frees loginSlot makes
+	// the others fail with DeadlineExceeded instead of hanging the test.
+	ctx, cancel := context.WithTimeout(context.Background(), softHSMDeadline)
+	defer cancel()
+
+	const rounds = 8
+	failures := make(chan string, rounds*len(attempts))
 	start := make(chan struct{})
-	for range 8 {
+	for range rounds {
 		for _, a := range attempts {
 			pin := sealed(t, a.pin)
-			wg.Add(1)
 			go func() {
-				defer wg.Done()
 				<-start
-				if err := a.auth.Authenticate(context.Background(), pin); !errors.Is(err, a.want) {
-					t.Errorf("%s: err = %v, want %v", a.name, err, a.want)
+				err := a.auth.Authenticate(ctx, pin)
+				if errors.Is(err, a.want) {
+					failures <- ""
+					return
 				}
+				failures <- fmt.Sprintf("%s: err = %v, want %v", a.name, err, a.want)
 			}()
 		}
 	}
 	close(start)
-	wg.Wait()
+
+	limit := time.NewTimer(softHSMDeadline + 10*time.Second)
+	defer limit.Stop()
+	for range rounds * len(attempts) {
+		select {
+		case msg := <-failures:
+			if msg != "" {
+				t.Error(msg)
+			}
+		case <-limit.C:
+			t.Fatal("logins still running after their deadline")
+		}
+	}
+	requireLoginSlotFree(t)
+}
+
+// TestSoftHSMLogoutFreesSlot: a login frees loginSlot when it ends, also when
+// Logout gets a context that has already ended.
+func TestSoftHSMLogoutFreesSlot(t *testing.T) {
+	modulePath := setupSoftHSM(t)
+	cfg := Config{ModulePath: modulePath, TokenLabel: softHSMFirstLabel}
+
+	t.Run("two logins in a row", func(t *testing.T) {
+		auth := softHSMAuthenticator(t, cfg)
+		if err := auth.Authenticate(context.Background(), sealed(t, softHSMFirstPIN)); err != nil {
+			t.Fatalf("first login: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := auth.Authenticate(ctx, sealed(t, softHSMFirstPIN)); err != nil {
+			t.Fatalf("second login: %v", err)
+		}
+		requireLoginSlotFree(t)
+	})
+
+	t.Run("logout with an ended context", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		session, err := nativeProvider{}.Open(ctx, cfg)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if err := session.Login(ctx, sealed(t, softHSMFirstPIN)); err != nil {
+			t.Fatalf("Login: %v", err)
+		}
+		ended, end := context.WithCancel(context.Background())
+		end()
+		if err := session.Logout(ended); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Logout: err = %v, want context.Canceled", err)
+		}
+		requireLoginSlotFree(t)
+	})
 }
