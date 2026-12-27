@@ -4,7 +4,7 @@
 // Yubico Validation Protocol 2.0 signs every request and response with
 // HMAC-SHA-1 over the sorted parameter list (computeSignature below), and the
 // service rejects any other digest. Go's fips140=only mode admits HMAC over
-// SHA-2 and SHA-3 only, so under that activation every entry point here
+// SHA-2 and SHA-3 only, so under that activation HTTPValidator.Validate
 // returns ErrFIPSUnsupported (fips.go) instead of reaching the HMAC, and
 // NewAuthenticator refuses to construct around this validator. init() still
 // installs it as the package default in every build. The rest of pkg/yubikey
@@ -63,7 +63,9 @@ var (
 // replace whatever the endpoint carries under the same key.
 var protocolParams = map[string]bool{"id": true, "otp": true, "nonce": true, "timestamp": true, "h": true}
 
-// HTTPValidator validates YubiKey OTPs against the public YubiCloud service.
+// HTTPValidator validates YubiKey OTPs against the public YubiCloud service, or
+// against the endpoint given to NewHTTPValidator. It is safe for concurrent use.
+// The zero value has no HTTP client and is not usable: use NewHTTPValidator.
 type HTTPValidator struct {
 	client   *http.Client
 	endpoint string
