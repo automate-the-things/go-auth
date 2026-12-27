@@ -2,6 +2,8 @@ package oauth
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/jeremyhahn/go-enclave"
 )
 
@@ -462,5 +465,94 @@ func TestAuthenticateRefusesMissingToken(t *testing.T) {
 		if err := auth.Authenticate(context.Background(), "ignored", token); !errors.Is(err, ErrMissingToken) {
 			t.Errorf("Authenticate(%s) = %v, want ErrMissingToken", name, err)
 		}
+	}
+}
+
+// newDiscoveryServer returns an issuer that serves its own discovery document.
+func newDiscoveryServer(t *testing.T) *httptest.Server {
+	t.Helper()
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                                server.URL,
+			"authorization_endpoint":                server.URL + "/auth",
+			"token_endpoint":                        server.URL + "/token",
+			"jwks_uri":                              server.URL + "/jwks",
+			"response_types_supported":              []string{"code"},
+			"subject_types_supported":               []string{"public"},
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+		}); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// Without a validation method there is no validator to check an ID token with,
+// so every flow that has no default method must refuse the configuration.
+func TestNewAuthenticatorRequiresAValidationMethodForOIDC(t *testing.T) {
+	server := newDiscoveryServer(t)
+
+	for _, flow := range []FlowType{FlowAuthorizationCode, FlowClientCredentials, FlowPassword} {
+		t.Run(string(flow), func(t *testing.T) {
+			clientSecret := sealedForTest(t, "client-secret")
+			auth, err := NewAuthenticator(&Config{
+				Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+				ClientID:     "client",
+				ClientSecret: clientSecret,
+				Flow:         flow,
+				RedirectURL:  "http://localhost/callback",
+				Validation:   TokenValidationConfig{Issuer: server.URL},
+				OIDC:         &OIDCConfig{Enabled: true},
+			})
+			if !errors.Is(err, ErrInvalidConfiguration) || auth != nil {
+				t.Errorf("NewAuthenticator() = %v, %v; want nil, ErrInvalidConfiguration", auth, err)
+			}
+			if clientSecret.IsAlive() {
+				t.Error("NewAuthenticator left the client secret alive")
+			}
+		})
+	}
+}
+
+// A missing validator cannot decide the login: the error is a configuration
+// error, not a refusal of the token.
+func TestValidateIDTokenWithoutAValidator(t *testing.T) {
+	server := newDiscoveryServer(t)
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("GenerateKey() failed: %v", err)
+	}
+	idToken, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": server.URL,
+		"sub": "user",
+		"aud": "client",
+		"iat": time.Now().Unix(),
+		"exp": time.Now().Add(time.Minute).Unix(),
+	}).SignedString(key)
+	if err != nil {
+		t.Fatalf("SignedString() failed: %v", err)
+	}
+
+	cfg := &Config{
+		Provider: newTestProvider(server.URL+"/auth", server.URL+"/token"),
+		ClientID: "client",
+		Flow:     FlowAuthorizationCode,
+		OIDC:     &OIDCConfig{Enabled: true},
+	}
+	discovery := newDiscoveryClient(server.Client(), cfg.OIDC)
+	auth := &Authenticator{
+		config:          cfg,
+		discoveryClient: discovery,
+		oidcValidator:   newOIDCValidator(cfg, nil, discovery),
+	}
+
+	claims, err := auth.ValidateIDToken(context.Background(), sealedForTest(t, idToken), "", nil)
+	if !errors.Is(err, ErrInvalidConfiguration) || errors.Is(err, ErrOIDCInvalidIDToken) || claims != nil {
+		t.Errorf("ValidateIDToken() = %v, %v; want nil and only ErrInvalidConfiguration", claims, err)
 	}
 }
