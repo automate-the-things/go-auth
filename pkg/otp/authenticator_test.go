@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -527,6 +528,101 @@ func TestProvisioningURI(t *testing.T) {
 	var nilAuth *Authenticator
 	if _, err := nilAuth.ProvisioningURI(); !errors.Is(err, ErrNilAuthenticator) {
 		t.Fatalf("nil ProvisioningURI = %v, want ErrNilAuthenticator", err)
+	}
+}
+
+// TestProvisioningURIEncodesIssuer reads the raw URI, because url.Parse turns
+// both "+" and "%20" into a space and authenticator apps do not: many show the
+// "+" to the user.
+func TestProvisioningURIEncodesIssuer(t *testing.T) {
+	for _, tt := range []struct {
+		name, issuer, want string
+	}{
+		{"space", "My App", "issuer=My%20App"},
+		{"plus", "A+B App", "issuer=A%2BB%20App"},
+		{"separators", "A&B=C", "issuer=A%26B%3DC"},
+		{"percent", "100%20", "issuer=100%2520"},
+	} {
+		for _, otpType := range []Type{TypeTOTP, TypeHOTP} {
+			t.Run(tt.name+"/"+string(otpType), func(t *testing.T) {
+				auth, err := NewAuthenticator(Config{
+					Type: otpType, Seed: testSeed(t), Algorithm: testAlgorithm(),
+					Issuer: tt.issuer, AccountName: "Jane Doe",
+				})
+				if err != nil {
+					t.Fatalf("NewAuthenticator: %v", err)
+				}
+				t.Cleanup(func() { _ = auth.Close() })
+
+				uri, err := auth.ProvisioningURI()
+				if err != nil {
+					t.Fatalf("ProvisioningURI: %v", err)
+				}
+				_, query, _ := strings.Cut(uri, "?")
+				if !slices.Contains(strings.Split(query, "&"), tt.want) {
+					t.Errorf("query %q does not carry %q", query, tt.want)
+				}
+				if strings.Contains(uri, "+") && tt.name != "plus" {
+					t.Errorf("URI %q encodes a space as +", uri)
+				}
+
+				parsed, err := url.Parse(uri)
+				if err != nil {
+					t.Fatalf("parse %q: %v", uri, err)
+				}
+				if want := "/" + tt.issuer + ":Jane Doe"; parsed.Path != want {
+					t.Errorf("label = %q, want %q", parsed.Path, want)
+				}
+				q := parsed.Query()
+				if q.Get("issuer") != tt.issuer || q.Get("secret") != testSeedBase32 {
+					t.Errorf("issuer, secret = %q, %q; want %q, %q", q.Get("issuer"), q.Get("secret"), tt.issuer, testSeedBase32)
+				}
+			})
+		}
+	}
+}
+
+// TestProvisioningURIRefusesColon: the label is ISSUER:ACCOUNT, so a colon in
+// either name makes it ambiguous. Only enrollment is refused: an authenticator
+// that checks codes for such an account still works.
+func TestProvisioningURIRefusesColon(t *testing.T) {
+	for _, tt := range []struct {
+		name, issuer, account string
+	}{
+		{"issuer", "My:App", "user@example.com"},
+		{"account name", "MyApp", "CORP:user"},
+		{"both", "My:App", "CORP:user"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			auth, err := NewAuthenticator(Config{
+				Type: TypeHOTP, Seed: testSeed(t), Algorithm: testAlgorithm(),
+				Issuer: tt.issuer, AccountName: tt.account,
+			})
+			if err != nil {
+				t.Fatalf("NewAuthenticator: %v", err)
+			}
+			t.Cleanup(func() { _ = auth.Close() })
+
+			if uri, err := auth.ProvisioningURI(); !errors.Is(err, ErrInvalidConfig) || uri != "" {
+				t.Errorf("ProvisioningURI = %q, %v; want empty and ErrInvalidConfig", uri, err)
+			}
+
+			code, err := auth.Generate(0)
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			if err := auth.Authenticate(context.Background(), codeOf(t, code)); err != nil {
+				t.Errorf("Authenticate: %v", err)
+			}
+
+			if err := auth.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			uri, err := auth.ProvisioningURI()
+			if uri != "" || !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, enclave.ErrEnclaveDestroyed) {
+				t.Errorf("ProvisioningURI after Close = %q, %v; want empty, ErrInvalidConfig and ErrEnclaveDestroyed", uri, err)
+			}
+		})
 	}
 }
 

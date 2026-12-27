@@ -1,6 +1,6 @@
 # go-auth roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23
+> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-27
 > Changes are proposed by docs-only PR. Features and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Mission
@@ -48,6 +48,6 @@ None.
 
 ## Dependencies
 
-- Up: go-enclave — pinned v0.13.25-alpha
+- Up: go-enclave — pinned v0.13.37-alpha
 - Down: go-quicbaas (`pkg/otp`); go-trusted-platform indirectly
 - Standards watch: none pinned

@@ -137,7 +137,7 @@ err = service.Login(ctx, api.LoginRequest{
 | The build cannot find `security/pam_appl.h` | Install the PAM development headers |
 | Every login fails | That the service file exists and is readable, and that the service works outside your program: `pamtester myapp alice authenticate acct_mgmt` |
 | Logins work as root but not as the service user | The privileges the modules need. Prefer group membership or a module that needs no root over running as root |
-| The password is right but the login fails | The account may be expired or its password due for a change. Change it outside the application |
+| The password is right but the login fails | The account may be locked or expired, or its password due for a change. Change it outside the application |
 | A conversation error | A module asked for visible input or used a binary prompt. Neither is supported |
 | `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements) |
 

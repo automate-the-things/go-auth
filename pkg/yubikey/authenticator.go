@@ -130,6 +130,9 @@ func (a *Authenticator) Close() error {
 // A YubiKey OTP is a credential for as long as the validation service would
 // accept it, so it travels in an enclave like every other credential. It is
 // BORROWED: the caller still owns it and destroys it.
+//
+// An Authenticator that did not come from NewAuthenticator has no
+// configuration, and fails with ErrMissingClientID.
 func (a *Authenticator) Authenticate(ctx context.Context, otp enclave.ByteAccess) error {
 	if a == nil {
 		return ErrNilAuthenticator
@@ -138,6 +141,11 @@ func (a *Authenticator) Authenticate(ctx context.Context, otp enclave.ByteAccess
 	defer a.lifecycle.RUnlock()
 	if a.closed {
 		return ErrClosed
+	}
+	// NewAuthenticator has checked the configuration; a zero value has none,
+	// and no validator to call.
+	if err := a.cfg.validate(); err != nil {
+		return err
 	}
 	if err := credential.Require(otp, ErrMissingOTP); err != nil {
 		return err
