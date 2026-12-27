@@ -15,13 +15,13 @@ set -euo pipefail
 SUITES="auth ldap oauth otp pam radius tacacs tpm2"
 # RUN_SUITE_* exist only so test/ci can run this script with a fake go and
 # fake daemons; the image sets none of them. None can make a suite pass: a
-# test that cannot reach its module or device skips, and a skip fails the run.
+# test that cannot reach its module or device skips or fails, and a skip fails
+# the run.
 SRC=${RUN_SUITE_SRC:-/src}
 T=${RUN_SUITE_TMP:-/tmp}
 # The image links /run/freeradius and /var/log/freeradius into this directory.
 W=$T/go-auth-suite
 SOFTHSM_MODULE=${RUN_SUITE_SOFTHSM_MODULE:-/usr/lib/softhsm/libsofthsm2.so}
-TPM_DEVICE=${RUN_SUITE_TPM_DEVICE:-/dev/tpmrm0}
 SUITE=""
 declare -A PID_OF=()
 
@@ -203,9 +203,7 @@ suite_tpm2() {
 
 	start socat socat "UNIX-LISTEN:$W/tpm-device.sock,fork" "UNIX-CONNECT:$sock"
 	wait_until 10 socat test -S "$W/tpm-device.sock"
-	if ! ln -s "$W/tpm-device.sock" "$TPM_DEVICE" 2>/dev/null; then
-		refuse "the simulator started and was provisioned, but test/integration/tpm2 opens the fixed path $TPM_DEVICE, and its directory (mode $(stat -c %a "$(dirname -- "$TPM_DEVICE")" 2>/dev/null || echo unknown)) is not writable by $(id -un) (uid $(id -u)); in the service /dev is a root-owned tmpfs. The suite runs here once the test reads its device path from the environment."
-	fi
+	export TPM2_DEVICE_PATH="$W/tpm-device.sock"
 	run_go_test 1 integration -timeout 120s
 }
 
