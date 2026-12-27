@@ -25,7 +25,7 @@ You need:
 
 - a PAM service file, normally in `/etc/pam.d/`;
 - permission to lock memory; see
-  [credentials](../credentials.md#operational-requirements);
+  [credentials](../credential-memory/user.md#operational-requirements);
 - a process with the privileges the service's modules need. Some modules need
   root or group membership to check other users' passwords.
 
@@ -51,7 +51,7 @@ effect. When choosing modules:
   `account required pam_succeed_if.so quiet uid >= 1000`;
 - do not add a module that asks for a separate one-time code. Every hidden
   prompt is answered with the password. For a second factor, use
-  [OTP](../otp.md) alongside PAM.
+  [OTP](../otp/user.md) alongside PAM.
 
 Modules decide where accounts live: `pam_unix.so` checks local users,
 `pam_sss.so` uses SSSD, `pam_ldap.so` uses LDAP and `pam_krb5.so` uses Kerberos.
@@ -102,7 +102,7 @@ The context is checked before and after the PAM transaction opens, not once
 authentication starts. A deadline cannot interrupt a PAM module, so set timeouts
 for slow directories in the module's own configuration.
 
-[Credentials](../credentials.md) explains how to load passwords safely. A
+[Credentials](../credential-memory/user.md) explains how to load passwords safely. A
 runnable program is in `examples/pam/basic_example.go`.
 
 ## Use it as a service backend
@@ -139,7 +139,7 @@ err = service.Login(ctx, api.LoginRequest{
 | Logins work as root but not as the service user | The privileges the modules need. Prefer group membership or a module that needs no root over running as root |
 | The password is right but the login fails | The account may be expired or its password due for a change. Change it outside the application |
 | A conversation error | A module asked for visible input or used a binary prompt. Neither is supported |
-| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credentials.md#operational-requirements) |
+| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements) |
 
 The host's system log, for example `journalctl`, usually names the module that
 refused the login.

@@ -79,11 +79,11 @@ func main() {
 ```
 
 `Authenticate` borrows the PIN and never destroys it, so destroy it yourself.
-[Credentials](../credentials.md) explains how to hold the PIN.
+[Credentials](../credential-memory/user.md) explains how to hold the PIN.
 
 `NewMemory` fails with `enclave.ErrLockedMemoryUnavailable` when the system
 refuses to lock memory. See the
-[operational requirements](../credentials.md#operational-requirements).
+[operational requirements](../credential-memory/user.md#operational-requirements).
 
 ## Choose the token
 

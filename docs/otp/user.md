@@ -10,7 +10,7 @@ application.
 
 - `go get github.com/jeremyhahn/go-auth/pkg/otp`
 - The process must be able to lock memory. See
-  [credential memory](../credentials.md#operational-requirements).
+  [credential memory](../credential-memory/user.md#operational-requirements).
 - A place to store each user's seed, encrypted at rest.
 
 ## Enroll a user
@@ -174,7 +174,7 @@ under 14 bytes, must enroll again before you switch to `fips140=only`. With
 `fips140=on` their codes still work. Store the algorithm with the seed and always
 set it.
 
-The rules for all packages are in [FIPS 140-3](../fips.md).
+The rules for all packages are in [FIPS 140-3](../fips/user.md#check-your-backends).
 
 ## Use it with the login service
 
@@ -203,7 +203,7 @@ configured counter is tried, so call `ValidateCounter` yourself instead.
 | Every code is refused | Server or device clock is wrong, or the settings differ from enrollment |
 | HOTP worked, then stopped | The counter was not stored, or the device is ahead |
 | `ErrFIPSUnsupported` | FIPS is enforced and the enrollment uses SHA-1, names no algorithm, or has a seed under 14 bytes |
-| `ErrLockedMemoryUnavailable` | The locked-memory limit is too low; see [credential memory](../credentials.md#operational-requirements) |
+| `ErrLockedMemoryUnavailable` | The locked-memory limit is too low; see [credential memory](../credential-memory/user.md#operational-requirements) |
 | `ErrEnclaveDestroyed` | The authenticator was closed, or a seed or code was used after it was destroyed. If `ErrMissingCode` is also present, it is the code |
 | `ErrInvalidConfig` from `DecodeSeed` | The stored seed is empty, cut short or not clean base32; remove spaces inside it |
 

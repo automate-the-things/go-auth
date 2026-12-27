@@ -108,7 +108,7 @@ While enforced:
 immediately before the HMAC is keyed. Outside enforcement none of these limits
 apply. Seeds from `GenerateProtectedSecret` are always long enough.
 
-The rules for all packages are in [FIPS 140-3](../fips.md).
+The rules for all packages are in [FIPS 140-3](../fips/engineering.md).
 
 ## Observability
 

@@ -52,7 +52,7 @@ hold:
 
 The protocol mandates HMAC-SHA-1. When the process runs in FIPS 140-only mode
 (`GODEBUG=fips140=only`), the package refuses to use `HTTPValidator` instead of failing in the middle of a
-login. Other validators keep working. See [FIPS](../fips.md).
+login. Other validators keep working. See [FIPS](../fips/engineering.md#yubicloud).
 
 ## Rejected alternatives
 
@@ -67,4 +67,4 @@ login. Other validators keep working. See [FIPS](../fips.md).
   the key's public ID to the account.
 - It does not retry, fail over between servers or limit attempts.
 - It does not implement FIDO2, PIV or OATH. For PIV PINs, see
-  [PKCS#11](../pkcs11.md).
+  [PKCS#11](../pkcs11/user.md).
