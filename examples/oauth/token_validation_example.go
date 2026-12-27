@@ -48,10 +48,11 @@ func googleExample() {
 		Flow:     oauth.FlowTokenValidation,
 		ClientID: "your-google-client-id.apps.googleusercontent.com",
 		Validation: oauth.TokenValidationConfig{
-			Method:   oauth.ValidationJWT,
-			JWKSURL:  "https://www.googleapis.com/oauth2/v3/certs",
-			Issuer:   "https://accounts.google.com",
-			Audience: "your-google-client-id.apps.googleusercontent.com",
+			Method:         oauth.ValidationJWT,
+			JWKSURL:        "https://www.googleapis.com/oauth2/v3/certs",
+			Issuer:         "https://accounts.google.com",
+			Audience:       "your-google-client-id.apps.googleusercontent.com", // The ClientID above
+			RequiredClaims: []string{"exp"},                                    // Reject a token with no expiry
 		},
 		// Enable caching to avoid repeated JWKS fetches
 		Cache: oauth.CacheConfig{
@@ -93,7 +94,8 @@ func googleExample() {
 	//   4. Extract claims
 	claims, err := auth.ValidateToken(ctx, token)
 	if err != nil {
-		log.Printf("Token validation failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("Token validation failed")
 		fmt.Println()
 		fmt.Println("Note: This example requires:")
 		fmt.Println("  1. A valid Google OAuth Client ID")
@@ -128,8 +130,11 @@ func apiIntegrationExample() {
 		Flow:     oauth.FlowTokenValidation,
 		ClientID: "your-client-id",
 		Validation: oauth.TokenValidationConfig{
-			Method:  oauth.ValidationJWT,
-			JWKSURL: "https://www.googleapis.com/oauth2/v3/certs",
+			Method:         oauth.ValidationJWT,
+			JWKSURL:        "https://www.googleapis.com/oauth2/v3/certs",
+			Issuer:         "https://accounts.google.com",
+			Audience:       "your-client-id", // The ClientID above
+			RequiredClaims: []string{"exp"},  // Reject a token with no expiry
 		},
 		Cache: oauth.CacheConfig{
 			Enabled: true,
@@ -169,7 +174,8 @@ func apiIntegrationExample() {
 	})
 
 	if err != nil {
-		log.Printf("Authentication failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("Authentication failed")
 		return
 	}
 
