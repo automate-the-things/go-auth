@@ -2,7 +2,8 @@
 # (gate: test/ci/string_credentials_test.go).
 #
 # One line per string: "path:function value". The value is the parameter's or
-# result's name, or param<n> / result<n> when it has none.
+# result's name, or param<n> / result<n> when it has none. A string a callback
+# parameter takes or returns is "callback.value".
 #
 # Adding a line is a security review. A password, PIN, code, seed, token or
 # secret does not belong here: it goes in an enclave.ByteAccess, or, when it has
@@ -42,7 +43,8 @@ pkg/pam/auth.go:SessionOpener.Open service
 pkg/radius/authenticator.go:NewAuthenticator address
 pkg/radius/authenticator.go:WithNetwork network
 pkg/tacacs/authenticator.go:NewAuthenticator addr
-pkg/tacacs/authenticator.go:WithDialContext dial
+pkg/tacacs/authenticator.go:WithDialContext dial.addr
+pkg/tacacs/authenticator.go:WithDialContext dial.network
 pkg/yubikey/yubicloud_validator.go:NewHTTPValidator endpoint
 
 # The authorization URL and what it carries through the user's browser: state,

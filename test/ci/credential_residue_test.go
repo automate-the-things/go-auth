@@ -108,9 +108,6 @@ func TestCredentialResidueRegisterRowDeletion(t *testing.T) {
 
 	deleted := 0
 	for _, row := range parseRegister(register) {
-		if row.closed {
-			continue
-		}
 		deleted++
 		if problems := checkRegister(strings.Replace(register, row.text+"\n", "", 1), want); len(problems) == 0 {
 			t.Errorf("deleting this row of %s goes unnoticed:\n%s", residueRegister, row.text)
@@ -128,13 +125,18 @@ func TestCredentialResidueRegisterCheck(t *testing.T) {
 		rowA = "| R1 | `pkg/a/a.go:A.Do` (bind) | cause | bound | fix |\n"
 		rowB = "| R1 | `pkg/b/b.go:B` | cause | bound | fix |\n"
 	)
-	want := map[string]bool{"R1 pkg/a/a.go:A.Do": true, "R1 pkg/b/b.go:B": true}
+	const closedRow = "| R4 | `pkg/c` (closed) | cause | - | gone |\n"
+	want := map[string]bool{"R1 pkg/a/a.go:A.Do": true, "R1 pkg/b/b.go:B": true, "R4 pkg/c": true}
 
 	for _, tc := range []struct {
 		name, register, problem string
 	}{
-		{"complete", rowA + rowB, ""},
-		{"closed row needs no site", rowA + rowB + "| R4 | `pkg/c` (closed) | cause | - | gone |\n", ""},
+		{"complete", rowA + rowB + closedRow, ""},
+		{"reviewed closed row", rowA + rowB + closedRow, ""},
+		{"reviewed closed row deleted", rowA + rowB, "no R4 row names `pkg/c`"},
+		{"invented closed row", rowA + rowB + closedRow + "| R9 | `pkg/d` (closed) | cause | - | gone |\n", "not a reviewed closed row"},
+		{"closed row twice", rowA + rowB + closedRow + closedRow, "more than one"},
+		{"closed row naming nothing", rowA + rowB + closedRow + "| R9 | gone (closed) | cause | - | gone |\n", "not a reviewed closed row"},
 		{"row missing while its ID remains", rowA, "no R1 row"},
 		{"row under another ID", rowA + strings.Replace(rowB, "R1", "R2", 1), "no R1 row"},
 		{"site named outside its column", rowA + "| R1 | elsewhere | `pkg/b/b.go:B` | bound | fix |\n", "no R1 row"},
@@ -431,11 +433,13 @@ type registerRow struct {
 	text   string   // the whole line
 	sites  []string // the path:function names in its file:function column
 	closed bool     // the residue was removed and has no site
+	name   string   // the first name in its file:function column
 }
 
 var (
 	registerRowPattern  = regexp.MustCompile(`(?m)^\| (R[0-9]+) \|([^|]*)\|.*$`)
 	registerSitePattern = regexp.MustCompile("`(pkg/[^`: ]+\\.go:[A-Za-z0-9_.]+)`")
+	registerNamePattern = regexp.MustCompile("`([^`]+)`")
 )
 
 // parseRegister returns the rows of the register's table.
@@ -443,6 +447,9 @@ func parseRegister(register string) []registerRow {
 	var rows []registerRow
 	for _, m := range registerRowPattern.FindAllStringSubmatch(register, -1) {
 		row := registerRow{id: m[1], text: m[0], closed: strings.Contains(m[2], "(closed)")}
+		if name := registerNamePattern.FindStringSubmatch(m[2]); name != nil {
+			row.name = name[1]
+		}
 		for _, site := range registerSitePattern.FindAllStringSubmatch(m[2], -1) {
 			row.sites = append(row.sites, site[1])
 		}
@@ -451,8 +458,17 @@ func parseRegister(register string) []registerRow {
 	return rows
 }
 
-// registeredSites returns the "ID path:function" pairs the register must name:
-// the residues of the call-site allowlist and the string credentials.
+// registeredSites returns the "ID name" pairs the register must name: the
+// residues of the call-site allowlist, the string credentials and the reviewed
+// closed rows.
+// closedResidueRows are the reviewed rows of residues that were removed, as
+// "ID name", where name is the first name in the row's file:function column.
+// They name no site, so only this list keeps one from being added, doubled or
+// deleted unnoticed.
+var closedResidueRows = []string{
+	"R4 pkg/otp", // pquerna/otp, removed by #46
+}
+
 func registeredSites(residues map[string]bool) map[string]bool {
 	want := map[string]bool{}
 	for residue := range residues {
@@ -460,6 +476,9 @@ func registeredSites(residues map[string]bool) map[string]bool {
 	}
 	for _, c := range stringCredentials {
 		want[c.residue+" "+c.function] = true
+	}
+	for _, closed := range closedResidueRows {
+		want[closed] = true
 	}
 	return want
 }
@@ -471,7 +490,17 @@ func checkRegister(register string, want map[string]bool) []string {
 	var problems []string
 	named := map[string]int{}
 	for _, row := range parseRegister(register) {
-		if len(row.sites) == 0 && !row.closed {
+		if row.closed {
+			// A closed row names a site that is gone; it must be a reviewed one.
+			key := row.id + " " + row.name
+			if !want[key] || strings.Contains(row.name, ".go:") {
+				problems = append(problems, fmt.Sprintf("%s: this (closed) row is not a reviewed closed row:\n%s", residueRegister, row.text))
+				continue
+			}
+			named[key]++
+			continue
+		}
+		if len(row.sites) == 0 {
 			problems = append(problems, fmt.Sprintf("%s: this row names no `pkg/...go:function` and is not (closed):\n%s", residueRegister, row.text))
 		}
 		for _, site := range row.sites {

@@ -111,6 +111,8 @@ func Unnamed(int, string)                                    {}
 func (t *T) Method(s Secrets)                                {}
 func Other(p b.PIN)                                          {}
 func Nested(m map[string]int, cb func(string), v ...string)  {}
+func Dial(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {}
+func Register(cb Callback)                                   {}
 func Clean(n int, t T, b []byte) error                       { return nil }
 func private(s string)                                       {}
 func (h hidden) Method(s string)                             {}
@@ -122,8 +124,13 @@ type unexported interface{ Do(s string) }
 var Hook = func(pin string) {}
 var Typed func(pin string)
 var hook = func(s string) {}
+var Named2 Callback
+var Remote b.Handler
+var Inferred = Login
+var Converted = Callback(nil)
+var Imported = b.Fn
 `,
-		"b/b.go":               "package b\n\ntype PIN string\n",
+		"b/b.go":               "package b\n\ntype PIN string\ntype Handler func(user string, secret []byte)\n\nfunc Fn(pin string) {}\n",
 		"internal/c/c.go":      "package c\n\nfunc F(s string) {}\n",
 		"a/a_test.go":          "package a\n\nfunc G(s string) {}\n",
 		"a/testdata/x/skip.go": "package x\n\nfunc H(s string) {}\n",
@@ -144,11 +151,14 @@ var hook = func(s string) {}
 	want := map[string]int{}
 	for _, key := range []string{
 		"Login user", "Login password", "Reveal result1", "Named code", "Unnamed param2",
-		"T.Method s", "Other p", "Nested m", "Nested cb", "Nested v",
+		"T.Method s", "Other p", "Nested m", "Nested cb.param1", "Nested v", "Dial dial.network", "Dial dial.addr", "Register cb.otp",
 		"Iface.Do token", "Callback otp", "Hook pin", "Typed pin",
+		"Named2 otp", "Remote user", "Inferred user", "Inferred password", "Converted otp", "Imported pin",
 	} {
 		want["pkg/a/a.go:"+key] = 1
 	}
+	want["pkg/b/b.go:Handler user"] = 1
+	want["pkg/b/b.go:Fn pin"] = 1
 	if diff := diffSiteCounts(want, got); diff != "" {
 		t.Fatalf("scanner found the wrong strings:\n%s", diff)
 	}
@@ -158,15 +168,22 @@ var hook = func(s string) {}
 // the exported API under root takes or returns.
 func collectStringSignatures(root string) (map[string]int, error) {
 	files := map[string]*ast.File{}
-	types := map[string]ast.Expr{} // "package.Type" -> its definition
+	types := map[string]ast.Expr{}      // "package.Type" -> its definition
+	funcs := map[string]*ast.FuncType{} // "package.Func" -> its signature
 	err := walkGoFiles(root, func(rel string, file *ast.File) {
 		if strings.Contains("/"+rel, "/internal/") {
 			return
 		}
 		files[rel] = file
+		pkg := path.Base(path.Dir(rel))
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+				funcs[pkg+"."+fn.Name.Name] = fn.Type
+			}
+		}
 		forEachSpec(file, func(spec ast.Spec) {
 			if ts, ok := spec.(*ast.TypeSpec); ok {
-				types[path.Base(path.Dir(rel))+"."+ts.Name.Name] = ts.Type
+				types[pkg+"."+ts.Name.Name] = ts.Type
 			}
 		})
 	})
@@ -176,10 +193,11 @@ func collectStringSignatures(root string) (map[string]int, error) {
 
 	found := map[string]int{}
 	for rel, file := range files {
-		scan := signatureScan{pkg: path.Base(path.Dir(rel)), types: types, found: found}
+		pkg := path.Base(path.Dir(rel))
+		scan := signatureScan{types: types, funcs: funcs, found: found}
 		for _, decl := range file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok {
-				scan.add(rel, funcName(fn), fn.Type)
+				scan.add(rel, funcName(fn), pkg, fn.Type)
 			}
 		}
 		forEachSpec(file, func(spec ast.Spec) {
@@ -187,22 +205,26 @@ func collectStringSignatures(root string) (map[string]int, error) {
 			case *ast.TypeSpec:
 				switch typ := spec.Type.(type) {
 				case *ast.FuncType:
-					scan.add(rel, spec.Name.Name, typ)
+					scan.add(rel, spec.Name.Name, pkg, typ)
 				case *ast.InterfaceType:
 					for _, m := range typ.Methods.List {
 						if fn, ok := m.Type.(*ast.FuncType); ok {
-							scan.add(rel, spec.Name.Name+"."+m.Names[0].Name, fn)
+							scan.add(rel, spec.Name.Name+"."+m.Names[0].Name, pkg, fn)
 						}
 					}
 				}
 			case *ast.ValueSpec:
 				for i, name := range spec.Names {
-					if fn, ok := spec.Type.(*ast.FuncType); ok {
-						scan.add(rel, name.Name, fn)
-					} else if i < len(spec.Values) {
-						if lit, ok := spec.Values[i].(*ast.FuncLit); ok {
-							scan.add(rel, name.Name, lit.Type)
-						}
+					var fn *ast.FuncType
+					fnPkg := pkg
+					switch {
+					case spec.Type != nil:
+						fn, fnPkg = scan.funcType(pkg, spec.Type)
+					case i < len(spec.Values):
+						fn, fnPkg = scan.valueFuncType(pkg, spec.Values[i])
+					}
+					if fn != nil {
+						scan.add(rel, name.Name, fnPkg, fn)
 					}
 				}
 			}
@@ -222,28 +244,36 @@ func forEachSpec(file *ast.File, visit func(ast.Spec)) {
 	}
 }
 
-// signatureScan records the strings in the signatures of one package.
+// signatureScan records the strings in the signatures of the module.
 type signatureScan struct {
-	pkg   string
 	types map[string]ast.Expr
+	funcs map[string]*ast.FuncType
 	found map[string]int
 }
 
-// add records the strings fn takes or returns, if every part of name is
-// exported.
-func (s signatureScan) add(rel, name string, fn *ast.FuncType) {
+// add records the strings fn, written in package pkg, takes or returns, if
+// every part of name is exported.
+func (s signatureScan) add(rel, name, pkg string, fn *ast.FuncType) {
 	for _, part := range strings.Split(name, ".") {
 		if !ast.IsExported(part) {
 			return
 		}
 	}
-	s.addFields(rel+":"+name, "param", fn.Params)
-	s.addFields(rel+":"+name, "result", fn.Results)
+	s.addFunc(rel+":"+name, "", pkg, fn, map[string]bool{})
+}
+
+// addFunc records the strings in fn's parameters and results, each under
+// prefix and its name.
+func (s signatureScan) addFunc(function, prefix, pkg string, fn *ast.FuncType, seen map[string]bool) {
+	s.addFields(function, prefix, "param", pkg, fn.Params, seen)
+	s.addFields(function, prefix, "result", pkg, fn.Results, seen)
 }
 
 // addFields records each string in fields under its name, or under its kind and
-// position when it has none.
-func (s signatureScan) addFields(function, kind string, fields *ast.FieldList) {
+// position when it has none. A callback is not recorded as a whole: each string
+// it takes or returns is, as "callback.name", so that a string added to a
+// reviewed callback is new.
+func (s signatureScan) addFields(function, prefix, kind, pkg string, fields *ast.FieldList, seen map[string]bool) {
 	if fields == nil {
 		return
 	}
@@ -255,16 +285,90 @@ func (s signatureScan) addFields(function, kind string, fields *ast.FieldList) {
 		}
 		for _, name := range names {
 			position++
-			if !s.hasString(s.pkg, field.Type, map[string]bool{}) {
-				continue
-			}
 			value := name.Name
 			if value == "_" {
 				value = fmt.Sprintf("%s%d", kind, position)
 			}
-			s.found[function+" "+value]++
+			if fn, fnPkg := s.funcType(pkg, field.Type); fn != nil {
+				key := fnPkg + "." + fmt.Sprint(fn.Pos())
+				if !seen[key] { // a recursive function type
+					seen[key] = true
+					s.addFunc(function, prefix+value+".", fnPkg, fn, seen)
+					delete(seen, key)
+				}
+				continue
+			}
+			if s.hasString(pkg, field.Type, map[string]bool{}) {
+				s.found[function+" "+prefix+value]++
+			}
 		}
 	}
+}
+
+// funcType returns the signature expr denotes when it is a function type, a
+// literal or one of the module's named types, and the package its names are
+// written in.
+func (s signatureScan) funcType(pkg string, expr ast.Expr) (*ast.FuncType, string) {
+	for range 16 { // a chain of named types; a cycle is not a function type
+		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			expr = e.X
+			continue
+		case *ast.FuncType:
+			return e, pkg
+		case *ast.Ident:
+			def, ok := s.types[pkg+"."+e.Name]
+			if !ok {
+				return nil, ""
+			}
+			expr = def
+			continue
+		case *ast.SelectorExpr:
+			q, ok := e.X.(*ast.Ident)
+			if !ok {
+				return nil, ""
+			}
+			def, ok := s.types[q.Name+"."+e.Sel.Name]
+			if !ok {
+				return nil, ""
+			}
+			pkg, expr = q.Name, def
+			continue
+		}
+		return nil, ""
+	}
+	return nil, ""
+}
+
+// valueFuncType returns the signature of a variable's initializer when it is a
+// function value: a literal, one of the module's functions, a conversion to a
+// function type, or a call of a function whose one result is a function.
+func (s signatureScan) valueFuncType(pkg string, value ast.Expr) (*ast.FuncType, string) {
+	switch v := value.(type) {
+	case *ast.ParenExpr:
+		return s.valueFuncType(pkg, v.X)
+	case *ast.FuncLit:
+		return v.Type, pkg
+	case *ast.Ident:
+		if fn, ok := s.funcs[pkg+"."+v.Name]; ok {
+			return fn, pkg
+		}
+	case *ast.SelectorExpr:
+		if q, ok := v.X.(*ast.Ident); ok {
+			if fn, ok := s.funcs[q.Name+"."+v.Sel.Name]; ok {
+				return fn, q.Name
+			}
+		}
+	case *ast.CallExpr:
+		if fn, fnPkg := s.funcType(pkg, v.Fun); fn != nil {
+			return fn, fnPkg // a conversion
+		}
+		if called, calledPkg := s.valueFuncType(pkg, v.Fun); called != nil &&
+			called.Results != nil && len(called.Results.List) == 1 && len(called.Results.List[0].Names) <= 1 {
+			return s.funcType(calledPkg, called.Results.List[0].Type)
+		}
+	}
+	return nil, ""
 }
 
 // hasString reports whether expr, written in package pkg, is or is built from
