@@ -16,6 +16,9 @@ requirements is a question for your own compliance assessment.
 - Decide which mode you need. `fips140=on` still permits MD5 and SHA-1, and
   go-auth refuses nothing. `fips140=only` blocks them. Go intends `only` for
   testing and assessment, not for production.
+- Check the servers you reach over TLS, such as an LDAP directory or an OAuth
+  provider. In both modes, Go negotiates only approved TLS versions, cipher
+  suites, signature algorithms and key exchanges.
 - List the go-auth backends you use and check them against the next section.
 
 ## Check your backends
@@ -57,7 +60,8 @@ GOFIPS140=latest GODEBUG=fips140=only go test -count=1 ./...
 ## Handle a refusal at startup
 
 A blocked backend returns `ErrFIPSUnsupported` from its constructor. Create
-your backends at startup so that you see the error then:
+your backends at startup so that you see the error then. An OTP authenticator
+holds one user's seed, so you see its error when you create it for that user.
 
 ```go
 auth, err := radius.NewAuthenticator(addr, sharedSecret) // sharedSecret: enclave.ByteAccess
@@ -120,7 +124,8 @@ type OTPValidator interface {
 }
 ```
 
-Pass it as the second argument to `yubikey.NewAuthenticator`. If you pass `nil`,
+Pass it as the second argument to `yubikey.NewAuthenticator`. The `ClientID` and
+`APIKey` in the configuration are still required. If you pass `nil`,
 the package default is used, which is YubiCloud unless you replaced it. See the
 [YubiKey guide](../yubikey/user.md) for the rest of the setup.
 
@@ -133,5 +138,6 @@ the package default is used, which is YubiCloud unless you replaced it. See the
 | An error matching `otp.ErrFIPSUnsupported` | Read the message: the algorithm is SHA-1 or not set, or the seed is too short |
 | Refusals, but `GODEBUG` is not set in the environment | The main package may contain a `//go:debug fips140=only` directive, or the main module's `go.mod` a `godebug fips140=only` line |
 | No refusal although the binary was built with `GOFIPS140=latest` | That build setting alone gives `fips140=on`, which still permits MD5 and SHA-1 |
+| A TLS handshake fails under `fips140=on` or `fips140=only`, but works without them | The server offers no approved TLS version, cipher suite, signature algorithm or key exchange. Change the server's TLS settings |
 | One-time codes are rejected after changing the algorithm | The user enrolled with the old one. Enroll the user again |
 | An error matching `enclave.ErrLockedMemoryUnavailable` | Not a FIPS problem: the system refused to lock memory. See [operational requirements](../credential-memory/user.md#operational-requirements) |

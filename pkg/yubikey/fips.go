@@ -27,9 +27,9 @@ import (
 // Yubico Validation Protocol 2.0 signs every request and response with
 // HMAC-SHA-1 and the service accepts no other digest. NewAuthenticator returns
 // it when the YubiCloud validator — explicitly or as the package default —
-// would be used, and HTTPValidator returns it from every entry point. A caller
-// that must validate OTPs under FIPS 140-3 injects an OTPValidator for an
-// approved service; see docs/fips.md.
+// would be used, and HTTPValidator.Validate returns it. A caller that must
+// validate OTPs under FIPS 140-3 injects an OTPValidator for an approved
+// service; see docs/fips.md.
 var ErrFIPSUnsupported = errors.New("yubikey: YubiCloud validator unavailable under FIPS 140-only mode: " +
 	"Yubico Validation Protocol 2.0 signs with HMAC-SHA-1, which is not an approved primitive")
 

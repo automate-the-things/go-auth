@@ -1,6 +1,7 @@
 # pkg/tpm2
 
-TPM 2.0 authentication: the password unseals an object at a persistent handle.
+TPM 2.0 authentication: a login succeeds when the TPM unseals the configured
+object. The application supplies the provider that talks to the TPM.
 The [TPM 2.0 guide](../../docs/tpm2.md) explains how to use it.
 [COVERAGE.md](../../test/integration/COVERAGE.md#tpm-20) lists what the
 integration tests prove.
@@ -27,7 +28,8 @@ The tests open `/dev/tpmrm0` and expect these persistent objects:
 | `0x81000004` | Sealed object, SHA-384 | `test-password-123` |
 
 `setup-host-tpm.sh` creates them. It needs `/dev/tpmrm0` and tpm2-tools, and
-asks you to type `yes`. It first removes any object already at these handles.
+asks you to type `yes`. It then removes any object already at these handles
+before it creates the new ones.
 
 ```bash
 cd pkg/tpm2
@@ -36,11 +38,15 @@ cd ../..
 go test -tags integration ./test/integration/tpm2
 ```
 
-The objects stay in the TPM until you remove them:
+The objects stay in the TPM until you remove them. `cleanup-host-tpm.sh` removes
+whatever is at the five handles, and does not ask first:
 
 ```bash
 sudo pkg/tpm2/cleanup-host-tpm.sh
 ```
+
+Neither script passes an owner password, so they do not work on a TPM that has
+one.
 
 Do not run these scripts on a TPM whose handles `0x81000000` to `0x81000004`
 hold objects that you need.

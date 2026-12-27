@@ -6,8 +6,9 @@
 // Every credential in go-auth is an enclave.ByteAccess. Backends borrow
 // the plaintext through WithBytes, which scopes it to a callback over the
 // locked pages. A few third-party APIs take a string and nothing else —
-// go-ldap's Bind, tacplus's Continue, msteinert/pam's conversation reply and
-// miekg/pkcs11's Login. WithTransientString is the shape those sites use, and
+// go-ldap's Bind, tacplus's Continue, msteinert/pam's conversation reply,
+// miekg/pkcs11's Login and the net/url query of a YubiCloud request.
+// WithTransientString is the shape those sites use, and
 // docs/security/credential-residues.md registers each of them.
 package credential
 
@@ -69,7 +70,8 @@ func WithBytes(e enclave.ByteAccess, fn func([]byte) error) error {
 // instead of corrupting the material. Every enclave from enclave.NewMemorySized
 // is writable until it is frozen, so each one is frozen as soon as it is
 // filled. An enclave without the Freezer capability (every memory enclave has
-// it) fails with an *enclave.CapabilityError.
+// it) fails with an *enclave.CapabilityError, and a nil one with
+// enclave.ErrEnclaveDestroyed.
 func Freeze(e enclave.ByteAccess) error {
 	if e == nil {
 		return enclave.ErrEnclaveDestroyed
@@ -120,7 +122,8 @@ func DestroyAll(err error, es ...enclave.ByteAccess) error {
 // call would break — none of the registered ones does.
 //
 // fn runs while e's read lock is held: it must not call methods on e, and a
-// Destroy of e waits for fn to return. e is borrowed and is not destroyed.
+// Destroy of e waits for fn to return. e is borrowed and is not destroyed. A nil
+// or destroyed e fails with enclave.ErrEnclaveDestroyed, and fn is not called.
 func WithTransientString(e enclave.ByteAccess, fn func(string) error) error {
 	if e == nil {
 		return enclave.ErrEnclaveDestroyed

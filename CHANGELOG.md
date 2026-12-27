@@ -10,13 +10,13 @@ the release versioning of the company conventions (`release-versioning.md`).
 
 - Docs: no doc comment or guide now says a nil `enclave.ByteAccess` is safe
   to call ([#101]). `(*Token).AccessToken`, `RefreshToken` and `IDToken` warn
-  that a nil result must be nil-checked before a method call; the
-  `docs/yubikey.md` `HasYubiKey` snippet checks an absent OTP for nil;
-  `tpm2.TPMSession.Unseal` (and the `docs/tpm2.md` example) require an untyped
-  nil, never a typed-nil pointer; `GetIdentityClaims` and `MergeIdentityClaims`
-  document that without an ID token the subject comes from UserInfo and
-  `Issuer`, `IssuedAt` and `ExpiresAt` stay zero. Tests pin the
-  `internal/credential` helpers on a nil enclave and `Freeze`'s
+  that a nil result must be nil-checked before a method call;
+  `docs/yubikey/user.md` says that the OTP passed to its `publicID` example must
+  not be nil; `tpm2.TPMSession.Unseal` and `docs/tpm2/engineering.md` require an
+  untyped nil, never a typed-nil pointer; `GetIdentityClaims` and
+  `MergeIdentityClaims` document that without an ID token the subject comes from
+  UserInfo and `Issuer`, `IssuedAt` and `ExpiresAt` stay zero. Tests pin the
+  `pkg/internal/credential` helpers on a nil enclave and `Freeze`'s
   `*CapabilityError` branch. No behaviour or signature changes.
 
 [#101]: https://github.com/jeremyhahn/go-auth/issues/101
@@ -546,7 +546,7 @@ Migration:
   [memguard](https://github.com/awnumar/memguard) enclave: the value is
   encrypted at rest under a session key in locked, non-swappable memory, and is
   decrypted only for the duration of one `Open` call, into a locked buffer that
-  is wiped and unmapped before that call returns. See [docs/secret.md](docs/secret.md).
+  is wiped and unmapped before that call returns. See `docs/secret.md`.
 - `pkg/otp`: `Config.SecretKey`, `NewProtectedSecret`, `GenerateProtectedSecret`,
   `EncodeSecret` and `ProvisioningURI`. With `SecretKey` set, codes are derived in this package
   from the opened enclave (RFC 4226 §5.3, RFC 6238 §4.2) instead of by

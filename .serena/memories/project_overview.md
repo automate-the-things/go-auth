@@ -1,30 +1,22 @@
 # go-auth
 
-Client authentication libraries for Go providing a unified facade over multiple auth backends.
+A Go library that checks credentials against external authentication systems and
+hardware tokens. Each backend is its own package, and `pkg/api` puts any number
+of them behind one `Login` call. There is no server and no command-line tool.
 
-## Purpose
-Provides pluggable authentication client libraries with a factory-pattern facade (`pkg/api`) for uniform access.
-
-## Supported Backends
-- LDAP
-- OAuth/OIDC 2.0
-- Linux PAM
-- PKCS #11
-- RADIUS
-- TACACS+
-- TPM 2.0
-- YubiKey
-- OTP
+## Backends
+LDAP, OAuth 2.0 / OIDC, OTP (TOTP, HOTP), PAM, PKCS #11, RADIUS, TACACS+,
+TPM 2.0, YubiKey OTP. `docs/SPEC.md` has the status and requirements of each,
+and the boundaries of the project.
 
 ## Tech Stack
-- Language: Go 1.25.5
-- Module: `github.com/jeremyhahn/go-auth`
-- Build: Makefile
-- No external framework; pure library
+- Go 1.27.5 (`go.mod`), module `github.com/jeremyhahn/go-auth`
+- Credentials are passed as `enclave.ByteAccess` from `github.com/jeremyhahn/go-enclave`.
+  The host must let the process lock memory: `docs/credential-memory/user.md`
+- PAM needs cgo and the libpam headers. PKCS #11 needs cgo and the `pkcs11` build tag.
+  Without them both packages compile, but the caller must supply the session.
+- `pkg/tpm2` ships no TPM provider; the caller supplies one.
+- FIPS 140-3 has no build tag: `docs/fips/user.md`
 
-## Architecture
-- `pkg/api/` - Facade with factory pattern (`NewService`, `Login`, backend constructors)
-- `pkg/{pam,radius,tacacs,ldap,pkcs11,yubikey,oauth,otp,tpm2}/` - Per-backend implementations
-- Each backend module has its own Makefile for testing
-- `examples/` - Usage examples
-- `test/` - Test utilities/fixtures
+## Start here
+`README.md`, then `docs/README.md` (index of all pages).
