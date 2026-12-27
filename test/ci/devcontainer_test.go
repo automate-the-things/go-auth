@@ -758,6 +758,11 @@ func TestDevcontainer_ComposeWrapperRefusesSecretsInTheCheckout(t *testing.T) {
 	link(inside, filepath.Join(outside, "link-to-inside"))
 	link(co, filepath.Join(outside, "checkout-link"))
 	link("../checkout/secret", filepath.Join(outside, "relative-link"))
+	hardLinked := filepath.Join(outside, "hard-linked")
+	write(hardLinked, "hard-linked-content")
+	if err := os.Link(hardLinked, filepath.Join(co, "second-name")); err != nil {
+		t.Fatal(err)
+	}
 	dockerLog := filepath.Join(dir, "docker.log")
 	fakeDocker := filepath.Join(dir, "docker")
 	write(fakeDocker, "#!/bin/sh\nprintf 'args=%s\\ngoproxy=%s\\ngomodauth=%s\\n' \"$*\" \"$DEVCONTAINER_GOPROXY\" \"$DEVCONTAINER_GOMODAUTH\" >\"$FAKE_DOCKER_LOG\"\n")
@@ -771,16 +776,18 @@ func TestDevcontainer_ComposeWrapperRefusesSecretsInTheCheckout(t *testing.T) {
 		{"DEVCONTAINER_GOPROXY_FILE", "goproxy"},
 		{"MODULE_ENV_FILE", "gomodauth"},
 	} {
+		const nested, hard = "is inside the build context", "hard links; another name for it may be inside the build context"
 		for _, tc := range []struct {
 			name, wrapper, file string
-			refused             bool
+			refusal            string // empty: the file must reach compose
 		}{
-			{"file inside the checkout", wrapper, inside, true},
-			{"symlink to a file inside", wrapper, filepath.Join(outside, "link-to-inside"), true},
-			{"relative symlink to a file inside", wrapper, filepath.Join(outside, "relative-link"), true},
-			{"path through a symlinked directory", wrapper, filepath.Join(outside, "checkout-link", "secret"), true},
-			{"wrapper reached through a symlinked checkout", viaLink, inside, true},
-			{"file outside the checkout", wrapper, safe, false},
+			{"file inside the checkout", wrapper, inside, nested},
+			{"symlink to a file inside", wrapper, filepath.Join(outside, "link-to-inside"), nested},
+			{"relative symlink to a file inside", wrapper, filepath.Join(outside, "relative-link"), nested},
+			{"path through a symlinked directory", wrapper, filepath.Join(outside, "checkout-link", "secret"), nested},
+			{"wrapper reached through a symlinked checkout", viaLink, inside, nested},
+			{"file outside with a hard link inside the checkout", wrapper, hardLinked, hard},
+			{"file outside the checkout", wrapper, safe, ""},
 		} {
 			t.Run(v.name+" "+tc.name, func(t *testing.T) {
 				_ = os.Remove(dockerLog)
@@ -789,13 +796,13 @@ func TestDevcontainer_ComposeWrapperRefusesSecretsInTheCheckout(t *testing.T) {
 					"DEVCONTAINER_GOPROXY_FILE=", "MODULE_ENV_FILE=", v.name+"="+tc.file)
 				out, err := cmd.CombinedOutput()
 				logged, logErr := os.ReadFile(dockerLog)
-				if tc.refused {
+				if tc.refusal != "" {
 					var exitErr *exec.ExitError
 					if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 						t.Errorf("want exit status 1, got %v", err)
 					}
-					if !strings.Contains(string(out), v.name) || !strings.Contains(string(out), "is inside the build context") {
-						t.Errorf("want a refusal naming %s, got %q", v.name, out)
+					if !strings.Contains(string(out), v.name) || !strings.Contains(string(out), tc.refusal) {
+						t.Errorf("want a refusal naming %s with %q, got %q", v.name, tc.refusal, out)
 					}
 					if logErr == nil {
 						t.Errorf("docker was called: %s", logged)
