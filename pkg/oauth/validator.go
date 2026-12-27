@@ -229,19 +229,29 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 		Email         string           `json:"email"`
 		EmailVerified bool             `json:"email_verified"`
 		Name          string           `json:"name"`
-		Error         json.RawMessage  `json:"error"`
 	}
-	defer func() { enclave.Wipe(result.Error) }()
 
-	if err := decodeReply(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrIntrospectionFailed, err)
+	reply, err := readReply(ErrIntrospectionFailed, resp.StatusCode, resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	defer enclave.Wipe(reply)
+
+	// The error member is read on its own, so that a malformed field cannot
+	// hide it.
+	replyErr := errorInReply(ErrIntrospectionFailed, http.StatusOK, reply)
+	if err := json.Unmarshal(reply, &result); err != nil {
+		if replyErr != nil {
+			return nil, replyErr
+		}
+		return nil, undecodableError(ErrIntrospectionFailed, http.StatusOK)
 	}
 
 	// An error is a failed introspection, not a verdict on the token, unless the
 	// reply also says that the token is inactive.
 	inactive := result.Active != nil && !*result.Active
-	if _, present := replyErrorCode(result.Error); present && !inactive {
-		return nil, replyError(ErrIntrospectionFailed, http.StatusOK, result.Error)
+	if replyErr != nil && !inactive {
+		return nil, replyErr
 	}
 
 	if result.Active == nil || inactive {

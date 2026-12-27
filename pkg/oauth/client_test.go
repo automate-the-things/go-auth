@@ -403,7 +403,7 @@ func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 				{http.StatusServiceUnavailable, `{"error":"token-c94e01"}`},
 				failure, failure,
 			},
-			want:     "last reply: status 503; then: " + netErr.Error(),
+			want:     "last reply: status 503: the reply carries an unrecognized error code; then: " + netErr.Error(),
 			notWants: []string{"token-c94e01"},
 		},
 		{

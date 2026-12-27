@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -112,10 +113,21 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 		return nil, readStatusError(ErrOIDCDiscoveryFailed, resp)
 	}
 
+	body, err := readReply(ErrOIDCDiscoveryFailed, resp.StatusCode, resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	// An error member fails the fetch before the document is looked at. It is
+	// read on its own, so that a malformed field cannot hide it.
+	if err := errorInReply(ErrOIDCDiscoveryFailed, http.StatusOK, body); err != nil {
+		return nil, err
+	}
+
 	// Parse response
 	var doc OIDCDiscoveryConfig
-	if err := decodeReply(resp.Body, &doc); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse discovery document: %w", ErrOIDCDiscoveryFailed, err)
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, undecodableError(ErrOIDCDiscoveryFailed, http.StatusOK)
 	}
 
 	// Set fetch time
