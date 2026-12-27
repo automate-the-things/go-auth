@@ -242,7 +242,7 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 
 	// Some providers report a failed exchange with status 200.
 	if _, present := replyErrorCode(tokenResp.Error); present {
-		return nil, replyError(ErrTokenExchangeFailed, tokenResp.Error)
+		return nil, replyError(ErrTokenExchangeFailed, http.StatusOK, tokenResp.Error)
 	}
 
 	token := &Token{TokenType: tokenResp.TokenType}
@@ -285,9 +285,6 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	return token, nil
 }
 
-// maxErrorCode bounds the RFC 6749 error code an error of this package carries.
-const maxErrorCode = 64
-
 // maxErrorReply bounds how much of a reply with an error status is read.
 const maxErrorReply = 64 << 10
 
@@ -295,44 +292,82 @@ const maxErrorReply = 64 << 10
 // own text is left out because it can quote the reply.
 var errUndecodableReply = errors.New("the reply could not be decoded")
 
-// errUnreadableErrorCode stands for an error member that is not a short RFC 6749
-// error code.
-var errUnreadableErrorCode = errors.New("the reply carries an unreadable error code")
+// errUnrecognizedErrorCode stands for an error member that is not one of the
+// knownErrorCodes.
+var errUnrecognizedErrorCode = errors.New("the reply carries an unrecognized error code")
+
+// knownErrorCodes are the error codes an error text of this package may carry:
+// the registered OAuth and OpenID Connect codes and those of the providers this
+// package has presets for. Any other value, however well formed, can be a
+// credential that the provider repeats, so it never reaches an error text.
+var knownErrorCodes = func() map[string]string {
+	codes := map[string]string{}
+	for _, code := range []string{
+		// RFC 6749 sections 4.1.2.1 and 5.2.
+		"invalid_request", "unauthorized_client", "access_denied",
+		"unsupported_response_type", "invalid_scope", "server_error",
+		"temporarily_unavailable", "invalid_client", "invalid_grant",
+		"unsupported_grant_type",
+		// RFC 6750 section 3.1.
+		"invalid_token", "insufficient_scope",
+		// RFC 7009 section 2.2.1.
+		"unsupported_token_type",
+		// RFC 8628 section 3.5.
+		"authorization_pending", "slow_down", "expired_token",
+		// RFC 8707 section 2.
+		"invalid_target",
+		// RFC 9449 sections 5 and 8.
+		"invalid_dpop_proof", "use_dpop_nonce",
+		// OpenID Connect Core 1.0 section 3.1.2.6.
+		"interaction_required", "login_required", "account_selection_required",
+		"consent_required", "invalid_request_uri", "invalid_request_object",
+		"request_not_supported", "request_uri_not_supported",
+		"registration_not_supported",
+		// GitHub.
+		"bad_verification_code", "incorrect_client_credentials",
+		"redirect_uri_mismatch", "unverified_user_email",
+		"incorrect_device_code", "device_flow_disabled",
+		// Microsoft.
+		"invalid_resource",
+		// Google.
+		"admin_policy_enforced", "org_internal", "deleted_client",
+		// Auth0.
+		"mfa_required", "too_many_attempts",
+	} {
+		codes[code] = code
+	}
+	return codes
+}()
 
 // replyErrorCode looks at the raw "error" member of a reply. present reports
 // whether the reply carries an error at all: an absent member, null and "" do
-// not. code is set only when the member is a JSON string of 1 to maxErrorCode
-// characters from the set RFC 6749 section 5.2 allows, without the space,
-// which no registered code uses, and with no escapes, so that nothing else a
-// provider sends can reach an error text.
+// not. code is set only when the member is a JSON string that is exactly one
+// of the knownErrorCodes, without escapes, and is then the list's own string,
+// so that nothing a provider sends can reach an error text.
 func replyErrorCode(raw json.RawMessage) (code string, present bool) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte(`""`)) {
 		return "", false
 	}
-	if len(raw) < 3 || len(raw) > maxErrorCode+2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+	if len(raw) < 3 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return "", true
 	}
-	inner := raw[1 : len(raw)-1]
-	for _, c := range inner {
-		if c <= 0x20 || c > 0x7e || c == '"' || c == '\\' {
-			return "", true
-		}
-	}
-	return string(inner), true
+	// The lookup does not copy the bytes; the code returned is the list's own.
+	return knownErrorCodes[string(raw[1:len(raw)-1])], true
 }
 
-// replyError is the error for a reply that carries an error member: the code
-// when it is readable, otherwise errUnreadableErrorCode. error_description and
-// every other member are left out, since a provider can echo input there.
-func replyError(sentinel error, raw json.RawMessage) error {
+// replyError is the error for a reply that carries an error member: the status
+// and the code when it is known, otherwise errUnrecognizedErrorCode.
+// error_description and every other member are left out, since a provider can
+// echo input there.
+func replyError(sentinel error, status int, raw json.RawMessage) error {
 	if code, _ := replyErrorCode(raw); code != "" {
-		return fmt.Errorf("%w: %s", sentinel, code)
+		return fmt.Errorf("%w: status %d: %s", sentinel, status, code)
 	}
-	return fmt.Errorf("%w: %w", sentinel, errUnreadableErrorCode)
+	return fmt.Errorf("%w: status %d: %w", sentinel, status, errUnrecognizedErrorCode)
 }
 
 // statusError is the error for a reply with status other than 200. It keeps
-// the status and, from a JSON body, only a readable RFC 6749 error code.
+// the status and, from a JSON body, only a known error code.
 func statusError(sentinel error, status int, body []byte) error {
 	var reply struct {
 		Error json.RawMessage `json:"error"`

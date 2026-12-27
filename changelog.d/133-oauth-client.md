@@ -8,14 +8,16 @@
 - `pkg/oauth`: token introspection, alone or as the fallback of hybrid
   validation, now applies the configured `Validation.Audience`: a reply whose
   `aud` does not contain it returns `ErrInvalidToken`, and so does a supplied
-  empty `aud` (`[]`, `""`, `[""]` or `null`). A reply without `aud` is still
-  accepted; add `aud` to `RequiredClaims` to refuse it ([#133]).
+  empty `aud` (`[]`, `""`, `[""]` or `null`). When `aud` is repeated, the
+  last occurrence decides. A reply without `aud` is still accepted; add `aud`
+  to `RequiredClaims` to refuse it ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,
-  introspection, userinfo, discovery) keeps the status and, from a JSON reply,
-  only an RFC 6749 `error` code of at most 64 characters from the allowed set
-  without the space. `error_description`, any other reply text and the JSON
-  decoder's text are left out, since a provider or gateway can repeat the
-  submitted secret, password or token there ([#133]).
+  introspection, userinfo, discovery) keeps the status, 200 included, and,
+  from a JSON reply, the `error` code only when it is a registered OAuth or
+  OpenID Connect code or one of a preset provider. Any other code gives "the
+  reply carries an unrecognized error code". `error_description`, any other
+  reply text and the JSON decoder's text are left out, since a provider or
+  gateway can repeat the submitted secret, password or token there ([#133]).
 
 ### Fixed
 
@@ -33,9 +35,9 @@
 - `pkg/oauth`: `Close` stops the background refresh of the signing keys, and a
   second `Close` no longer panics with `OIDC.ValidateNonce` on ([#133]).
 - `pkg/oauth`: an `error` in a token reply with status 200 fails the exchange,
-  and the returned error carries its code ([#133]).
+  and the returned error carries the status and its code ([#133]).
 - `pkg/oauth`: token introspection accepts a string `aud`, and a 200 reply that
   carries an `error` and does not say `"active": false` returns
-  `ErrIntrospectionFailed` with the code ([#133]).
+  `ErrIntrospectionFailed` with the status and the code ([#133]).
 
 [#133]: https://github.com/jeremyhahn/go-auth/issues/133

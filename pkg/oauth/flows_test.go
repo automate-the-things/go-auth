@@ -624,11 +624,12 @@ func TestExchangeToken_ContextEndsDuringBackoff(t *testing.T) {
 // with status 200, as GitHub does.
 func TestExchangeToken_ErrorInA200Reply(t *testing.T) {
 	for name, tt := range map[string]struct{ reply, want string }{
-		"code only":         {`{"error":"bad_verification_code"}`, "oauth: token exchange failed: bad_verification_code"},
-		"with description":  {`{"error":"invalid_grant","error_description":"code expired"}`, "oauth: token exchange failed: invalid_grant"},
-		"beside a token":    {`{"error":"server_error","access_token":"a"}`, "oauth: token exchange failed: server_error"},
-		"unreadable code":   {`{"error":"invalid grant"}`, "oauth: token exchange failed: the reply carries an unreadable error code"},
-		"code not a string": {`{"error":7}`, "oauth: token exchange failed: the reply carries an unreadable error code"},
+		"code only":            {`{"error":"bad_verification_code"}`, "oauth: token exchange failed: status 200: bad_verification_code"},
+		"with description":     {`{"error":"invalid_grant","error_description":"code expired"}`, "oauth: token exchange failed: status 200: invalid_grant"},
+		"beside a token":       {`{"error":"server_error","access_token":"a"}`, "oauth: token exchange failed: status 200: server_error"},
+		"unrecognized code":    {`{"error":"invalid grant"}`, "oauth: token exchange failed: status 200: the reply carries an unrecognized error code"},
+		"an echoed credential": {`{"error":"token-c94e01"}`, "oauth: token exchange failed: status 200: the reply carries an unrecognized error code"},
+		"code not a string":    {`{"error":7}`, "oauth: token exchange failed: status 200: the reply carries an unrecognized error code"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token, err := parseTokenResponse([]byte(tt.reply))

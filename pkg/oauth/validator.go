@@ -241,7 +241,7 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	// reply also says that the token is inactive.
 	inactive := result.Active != nil && !*result.Active
 	if _, present := replyErrorCode(result.Error); present && !inactive {
-		return nil, replyError(ErrIntrospectionFailed, result.Error)
+		return nil, replyError(ErrIntrospectionFailed, http.StatusOK, result.Error)
 	}
 
 	if result.Active == nil || inactive {
@@ -306,7 +306,10 @@ type suppliedAudience struct {
 // UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for null
 // too, since the field is not a pointer.
 func (a *suppliedAudience) UnmarshalJSON(data []byte) error {
+	// encoding/json decodes a repeated member into the same field, so an
+	// earlier occurrence must not survive a later one.
 	a.supplied = true
+	a.values = nil
 	if string(data) == "null" {
 		return nil
 	}

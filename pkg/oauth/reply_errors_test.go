@@ -309,19 +309,61 @@ func TestReplyErrorCode(t *testing.T) {
 		`null`:                              {"", false},
 		`""`:                                {"", false},
 		`"invalid_grant"`:                   {"invalid_grant", true},
-		`"` + strings.Repeat("a", 64) + `"`: {strings.Repeat("a", 64), true},
-		`"` + strings.Repeat("a", 65) + `"`: {"", true},
+		`"authorization_pending"`:           {"authorization_pending", true},
+		`"bad_verification_code"`:           {"bad_verification_code", true},
+		`"interaction_required"`:            {"interaction_required", true},
+		`"token-c94e01"`:                    {"", true},
+		`"client-secret-7f3a9c"`:            {"", true},
+		`"Invalid_Grant"`:                   {"", true},
+		`"invalid_grant "`:                  {"", true},
+		`"invalid\u005fgrant"`:              {"", true},
 		`"invalid grant"`:                   {"", true},
 		`"a\\b"`:                            {"", true},
-		`"a\u0041"`:                         {"", true},
-		`"a\tb"`:                            {"", true},
 		"\"caf\xc3\xa9\"":                   {"", true},
 		`7`:                                 {"", true},
 		`["invalid_grant"]`:                 {"", true},
+		`"` + strings.Repeat("a", 65) + `"`: {"", true},
 	} {
 		code, present := replyErrorCode(json.RawMessage(raw))
 		if code != want.code || present != want.present {
 			t.Errorf("replyErrorCode(%s) = %q, %v, want %q, %v", raw, code, present, want.code, want.present)
+		}
+	}
+}
+
+// TestReplyErrorsLeaveOutASingleEchoedCredential covers a provider that puts
+// one submitted credential, alone, in the error member: it is short and made
+// of the characters RFC 6749 allows, so only a list of known codes keeps it
+// out of the error text.
+func TestReplyErrorsLeaveOutASingleEchoedCredential(t *testing.T) {
+	credentials := []string{echoedSecret, echoedPassword, echoedToken}
+	for name, call := range replyCalls {
+		for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+			for _, echoed := range credentials {
+				t.Run(name+"/"+strconv.Itoa(status)+"/"+echoed, func(t *testing.T) {
+					t.Parallel()
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						reply, _ := json.Marshal(map[string]string{"error": echoed})
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(status)
+						w.Write(reply)
+					}))
+					t.Cleanup(server.Close)
+
+					err := call(t, server.URL)
+					if err == nil {
+						t.Fatal("the call succeeded, want an error")
+					}
+					for _, credential := range credentials {
+						if strings.Contains(err.Error(), credential) {
+							t.Errorf("error = %q, carries %q", err, credential)
+						}
+					}
+					if name != "userinfo" && !strings.Contains(err.Error(), "status "+strconv.Itoa(status)) {
+						t.Errorf("error = %q, want the status %d in it", err, status)
+					}
+				})
+			}
 		}
 	}
 }
