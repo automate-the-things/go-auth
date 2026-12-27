@@ -132,6 +132,7 @@ func TestRefusalIsNotATimeout(t *testing.T) {
 		{"refused", ldap.NewError(ldap.LDAPResultInvalidCredentials, errors.New("no")), false},
 		{"no answer", ldap.NewError(ldap.ErrorNetwork, errors.New("closed")), true},
 		{"plain error", errors.New("closed"), true},
+		{"late success", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth, err := NewAuthenticator("ldap://example.com", WithUserDNTemplate("cn=%s"),
@@ -143,7 +144,7 @@ func TestRefusalIsNotATimeout(t *testing.T) {
 				t.Fatalf("NewAuthenticator: %v", err)
 			}
 			err = auth.Authenticate(context.Background(), "alice", pw(t, "password"))
-			if !errors.Is(err, tc.err) {
+			if err == nil || (tc.err != nil && !errors.Is(err, tc.err)) {
 				t.Fatalf("Authenticate = %v, want it to wrap %v", err, tc.err)
 			}
 			if got := errors.Is(err, context.DeadlineExceeded); got != tc.wantTimeout {
