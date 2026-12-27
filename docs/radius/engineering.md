@@ -63,7 +63,7 @@ Neither TLS configuration gets a minimum version from this package; without `Min
 - Success needs all three: an Access-Accept that verifies, an EAP-Success inside it, and a TLS handshake that finished without error.
 - A reply that fails Message-Authenticator verification changes no state, and the same EAP message is sent again in a new request.
 - A conversation ends with an error after 100 round trips.
-- An EAP method other than Identity or TLS is an error. The client does not propose another method.
+- A server that offers another EAP method before EAP-TLS starts gets a Nak that asks for EAP-TLS (RFC 3748 §5.3.1). Each Nak uses one of the 100 round trips. A different method after EAP-TLS has started is an error, and so is an EAP Notification at any time.
 - `FragmentSize` is capped at 4096, but a RADIUS packet is itself limited to 4096 bytes. A fragment near the cap cannot be sent.
 
 ## Errors
@@ -112,7 +112,7 @@ look for its cause in the server's log.
 
 The integration tests carry the `integration` build tag and live in `test/integration/radius`. They expect FreeRADIUS on the loopback interface, at UDP port 1812 and RadSec port 2083. The Docker image provides it, configured from `pkg/radius/testdata/server`. The certificates in `pkg/radius/testdata/certs` are not tracked: the image issues a throwaway CA, server certificate and client certificate when it is built. The unit tests issue their own in memory.
 
-- **Unit:** options and defaults, both transports, cancellation, secret ownership, and closing during a call. EAP-TLS runs against an in-process fake server, including forged replies (`TestAuthenticateEAPTLSDiscardsForgedReject`, `TestAuthenticateEAPTLSDiscardsForgedChallenge`) and a handshake without an accept (`TestAuthenticateEAPTLSRequiresAccessAccept`).
+- **Unit:** options and defaults, both transports, cancellation, secret ownership, and closing during a call. EAP-TLS runs against an in-process fake server, including forged replies (`TestAuthenticateEAPTLSDiscardsForgedReject`, `TestAuthenticateEAPTLSDiscardsForgedChallenge`), a handshake without an accept (`TestAuthenticateEAPTLSRequiresAccessAccept`) and a server that offers another method first (`TestAuthenticateEAPTLSNaksOtherMethod`).
 - **FIPS:** `TestFIPSActivationRefusesRADIUS` runs the test binary again with `GODEBUG=fips140=only` and expects the refusal.
 - **Integration:** PAP success, wrong password and unknown user, each over UDP and RadSec, and EAP-TLS success over UDP.
 

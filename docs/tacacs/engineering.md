@@ -36,8 +36,9 @@ or the OTP when there is no live password.
 Nil options are ignored.
 
 `WithTimeout` does **not** bound the connection attempt or the wait for a
-reply; only the context does. The read timeout starts when the first bytes of a
-packet arrive. Always pass a context with a deadline. Cancelling the context
+reply. The context bounds both, and a dialer from `WithDialContext` can add its
+own limit to the connection attempt. The read timeout starts when the first
+bytes of a packet arrive. Always pass a context with a deadline. Cancelling the context
 also ends the call. `Close` waits for calls in progress.
 
 ## Invariants
@@ -82,14 +83,18 @@ unwrapped. The TACACS+ replies among them are:
 | ERROR | `tacacs: <server message>`, or `tacacs: authentication error` when the message is empty |
 | Any other status | `tacacs: unsupported reply status` |
 
+A username longer than 255 bytes fails with `User field too large`. The
+connection is opened first, but nothing is sent on it.
+
 A wrong shared secret garbles packets instead of producing a FAIL. It normally
 surfaces as `bad secret or packet`, an unsupported status or a closed session,
 not as `ErrAuthenticationFailed`.
 
 ## Observability
 
-The package emits no logs or metrics. `tacplus` writes an error from closing the
-connection to the standard library's default `log` logger.
+The package emits no logs or metrics. `tacplus` writes two kinds of error to the
+standard library's default `log` logger: an error from closing the connection,
+and an error for a packet that belongs to no session.
 
 ## Tests
 
