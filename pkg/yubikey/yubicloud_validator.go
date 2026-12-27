@@ -52,8 +52,10 @@ var (
 	// It also matches ErrResponseSignatureInvalid.
 	ErrResponseSignatureMissing = fmt.Errorf("%w: no signature", ErrResponseSignatureInvalid)
 	// ErrInvalidEndpoint indicates the validator's endpoint cannot be used:
-	// it does not parse, or its query repeats a key. Validate reports it
-	// before the OTP is used and before any request is sent.
+	// it does not parse, or its query repeats a key other than those the
+	// client sets itself (id, otp, nonce, timestamp, h), which may repeat
+	// because they are replaced. Validate reports it before the OTP is used
+	// and before any request is sent.
 	ErrInvalidEndpoint = errors.New("yubikey: invalid endpoint")
 )
 

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -22,7 +23,20 @@ const (
 // suffix is appended to the server's URL to form the endpoint.
 func validateAgainst(t *testing.T, suffix string, check func(*http.Request), alter, alterSigned func(url.Values)) error {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := replyServer(t, check, alter, alterSigned)
+	defer server.Close()
+
+	key := sealed(t, base64.StdEncoding.EncodeToString([]byte(replyRawKey)))
+	validator := NewHTTPValidator(server.Client(), server.URL+suffix)
+	return validator.Validate(context.Background(), "1234", key, sealed(t, replyOTP))
+}
+
+// replyServer answers each request with a reply that echoes its nonce and
+// OTP and is signed with replyRawKey; check, alter and alterSigned are as for
+// validateAgainst.
+func replyServer(t *testing.T, check func(*http.Request), alter, alterSigned func(url.Values)) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if check != nil {
 			check(r)
 		}
@@ -46,11 +60,6 @@ func validateAgainst(t *testing.T, suffix string, check func(*http.Request), alt
 			t.Errorf("write response: %v", err)
 		}
 	}))
-	defer server.Close()
-
-	key := sealed(t, base64.StdEncoding.EncodeToString([]byte(replyRawKey)))
-	validator := NewHTTPValidator(server.Client(), server.URL+suffix)
-	return validator.Validate(context.Background(), "1234", key, sealed(t, replyOTP))
 }
 
 // TestValidateReplyChecks fails one check of the reply at a time. Every other
@@ -105,8 +114,21 @@ func TestValidateReplyChecks(t *testing.T) {
 // kept and signed, and cannot replace a parameter of the protocol.
 func TestValidateEndpointWithQuery(t *testing.T) {
 	skipUnderFIPSActivation(t)
-	for _, suffix := range []string{"/verify", "/verify?", "/verify?x=1", "/verify?x=1&id=9&h=stale", "/verify?x=1&id=9&id=8&nonce=a&nonce=b"} {
+	for _, suffix := range []string{
+		"/verify",
+		"/verify?",
+		"/verify?x=1",
+		"/verify?x=1&id=9&h=stale",
+		"/verify?x=1&id=9&id=8&otp=o1&otp=o2&nonce=a&nonce=b&timestamp=t1&timestamp=t2&h=h1&h=h2",
+	} {
 		t.Run(suffix, func(t *testing.T) {
+			endpoint, err := url.Parse(suffix)
+			if err != nil {
+				t.Fatalf("suffix: %v", err)
+			}
+			configured := endpoint.Query()
+			var mu sync.Mutex
+			var nonces []string
 			check := func(r *http.Request) {
 				if r.URL.Path != "/verify" {
 					t.Errorf("path = %q, want /verify", r.URL.Path)
@@ -115,7 +137,14 @@ func TestValidateEndpointWithQuery(t *testing.T) {
 				if err != nil {
 					t.Errorf("query: %v", err)
 				}
-				want := map[string]string{"id": "1234", "otp": replyOTP, "h": referenceSignature(query, []byte(replyRawKey))}
+				// Each key the client sets arrives once, with the client's
+				// own value and none the endpoint configured.
+				want := map[string]string{
+					"id":        "1234",
+					"otp":       replyOTP,
+					"timestamp": "1",
+					"h":         referenceSignature(query, []byte(replyRawKey)),
+				}
 				if strings.Contains(suffix, "x=1") {
 					want["x"] = "1"
 				}
@@ -124,9 +153,34 @@ func TestValidateEndpointWithQuery(t *testing.T) {
 						t.Errorf("%s = %q, want one value %q", name, got, value)
 					}
 				}
+				nonce := query["nonce"]
+				if len(nonce) != 1 || nonce[0] == "" {
+					t.Errorf("nonce = %q, want one non-empty value", nonce)
+					return
+				}
+				for _, value := range configured["nonce"] {
+					if nonce[0] == value {
+						t.Errorf("nonce = %q, the value the endpoint configured", nonce[0])
+					}
+				}
+				mu.Lock()
+				nonces = append(nonces, nonce[0])
+				mu.Unlock()
 			}
-			if err := validateAgainst(t, suffix, check, nil, nil); err != nil {
-				t.Fatalf("Validate: %v", err)
+
+			server := replyServer(t, check, nil, nil)
+			defer server.Close()
+			key := sealed(t, base64.StdEncoding.EncodeToString([]byte(replyRawKey)))
+			validator := NewHTTPValidator(server.Client(), server.URL+suffix)
+			for range 2 {
+				if err := validator.Validate(context.Background(), "1234", key, sealed(t, replyOTP)); err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(nonces) != 2 || nonces[0] == nonces[1] {
+				t.Errorf("nonces = %q, want two different values", nonces)
 			}
 		})
 	}
