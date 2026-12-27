@@ -2,7 +2,7 @@ package ci_test
 
 // Tests of `make sbom`, which writes the CycloneDX SBOM of the module. The
 // refusals run on the fake PATH of verify_tools_test.go; the content test runs
-// the pinned generator, and fails when it is not installed.
+// the pinned generator, and installs it for itself when PATH has none.
 
 import (
 	"encoding/json"
@@ -20,7 +20,7 @@ const (
 	sbomVersion = "v1.2.3-alpha"
 )
 
-type sbomLicences []struct {
+type sbomLicenses []struct {
 	License struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
@@ -33,15 +33,15 @@ type sbomComponent struct {
 	Name     string       `json:"name"`
 	Version  string       `json:"version"`
 	PURL     string       `json:"purl"`
-	Licenses sbomLicences `json:"licenses"`
+	Licenses sbomLicenses `json:"licenses"`
 	Evidence struct {
-		Licenses sbomLicences `json:"licenses"`
+		Licenses sbomLicenses `json:"licenses"`
 	} `json:"evidence"`
 }
 
-// licensed reports whether c names at least one licence, stated or detected.
+// licensed reports whether c names at least one license, stated or detected.
 func (c sbomComponent) licensed() bool {
-	for _, set := range []sbomLicences{c.Licenses, c.Evidence.Licenses} {
+	for _, set := range []sbomLicenses{c.Licenses, c.Evidence.Licenses} {
 		for _, l := range set {
 			if l.License.ID != "" || l.License.Name != "" || l.Expression != "" {
 				return true
@@ -61,6 +61,23 @@ func assertNoSBOM(t *testing.T, dir string) {
 	for _, e := range entries {
 		t.Errorf("a failed make sbom left %s", e.Name())
 	}
+}
+
+// requireSBOMTool puts the pinned generator on PATH for this test. When none is
+// installed it runs the installer, which checks the download's SHA-256, into a
+// directory removed with the test; it fails, never skips, if that fails.
+func requireSBOMTool(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("cyclonedx-gomod"); err == nil {
+		return
+	}
+	bin := t.TempDir()
+	cmd := exec.Command("scripts/install-sbom-tool.sh", bin)
+	cmd.Dir = repoRoot
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install cyclonedx-gomod: %v\n%s", err, out)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func TestSBOM_MissingToolFails(t *testing.T) {
@@ -110,9 +127,7 @@ func TestSBOM_RejectsBadVersion(t *testing.T) {
 // The SBOM lists the build list, not only the modules the generator finds an
 // import path to.
 func TestSBOM_ListsBuildList(t *testing.T) {
-	if _, err := exec.LookPath("cyclonedx-gomod"); err != nil {
-		t.Fatalf("cyclonedx-gomod is required; install it with scripts/install-sbom-tool.sh: %v", err)
-	}
+	requireSBOMTool(t)
 	dir := t.TempDir()
 	cmd := exec.Command("make", "--no-print-directory", "sbom", "VERSION="+sbomVersion, "SBOM_DIR="+dir)
 	cmd.Dir = repoRoot
@@ -200,7 +215,7 @@ func TestSBOM_ListsBuildList(t *testing.T) {
 		case c.Version != m.Version:
 			t.Errorf("the SBOM lists %s %s, the build list selects %s", m.Path, c.Version, m.Version)
 		case !c.licensed():
-			t.Errorf("the SBOM names no licence for %s", m.Path)
+			t.Errorf("the SBOM names no license for %s", m.Path)
 		}
 	}
 	if modules == 0 {
