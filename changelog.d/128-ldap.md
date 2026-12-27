@@ -6,6 +6,9 @@
 - **Breaking:** `ldapauth.WithServiceAccount` with a blank DN is refused with
   `ErrServiceDNRequired`. The service bind was silently skipped before. Leave
   the option out for no service bind ([#128]).
+- **Breaking:** an `ldap`, `ldaps` or `cldap` URL without a host, such as
+  `ldaps://:636`, makes `Authenticate` fail with a dial error. It connected to
+  the local host before. Name the host, for example `ldap://localhost` ([#128]).
 - `ldapauth.WithTimeout` limits the whole login, not only the connect ([#128]).
 - `ldapauth.WithTLSConfig`: the configuration is copied by `NewAuthenticator`,
   with its own `RootCAs` pool, certificates, parsed leaves, lists and
