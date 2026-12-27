@@ -142,11 +142,8 @@ func (v *tokenValidator) validateJWTString(ctx context.Context, tokenString stri
 		return nil, fmt.Errorf("%w: invalid issuer", ErrInvalidToken)
 	}
 
-	// Validate audience if configured
-	if v.config.Validation.Audience != "" {
-		if !containsString(claims.Audience, v.config.Validation.Audience) {
-			return nil, fmt.Errorf("%w: invalid audience", ErrInvalidToken)
-		}
+	if err := v.checkAudience(claims.Audience); err != nil {
+		return nil, err
 	}
 
 	// Validate required claims
@@ -208,7 +205,7 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	// Execute request
 	resp, err := v.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrIntrospectionFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrIntrospectionFailed, err)
 	}
 	defer resp.Body.Close()
 
@@ -284,12 +281,28 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 		claims.Scopes = splitScopes(result.Scope)
 	}
 
+	// RFC 7662 makes aud optional, so only an audience that is present is checked.
+	if len(claims.Audience) > 0 {
+		if err := v.checkAudience(claims.Audience); err != nil {
+			return nil, err
+		}
+	}
+
 	// Validate required claims
 	if err := v.validateRequiredClaims(claims); err != nil {
 		return nil, err
 	}
 
 	return claims, nil
+}
+
+// checkAudience refuses an audience that does not contain the configured one.
+// Without a configured audience every audience passes.
+func (v *tokenValidator) checkAudience(audience []string) error {
+	if v.config.Validation.Audience != "" && !containsString(audience, v.config.Validation.Audience) {
+		return fmt.Errorf("%w: invalid audience", ErrInvalidToken)
+	}
+	return nil
 }
 
 // initJWKS initializes the JWKS key set.

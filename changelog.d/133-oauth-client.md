@@ -5,6 +5,10 @@
   `additionalParams` overrides them ([#133]).
 - `pkg/oauth`: `GenerateNonce` returns the new `ErrOIDCNonceStoreClosed` after
   `Close` when `OIDC.ValidateNonce` is on, instead of panicking ([#133]).
+- `pkg/oauth`: token introspection, alone or as the fallback of hybrid
+  validation, now applies the configured `Validation.Audience`: a reply whose
+  `aud` does not contain it returns `ErrInvalidToken`. A reply without `aud`
+  is still accepted; add `aud` to `RequiredClaims` to refuse it ([#133]).
 
 ### Fixed
 
@@ -13,6 +17,10 @@
   call at once ([#133]).
 - `pkg/oauth`: when the retries run out, the error carries the provider's last
   status and reply instead of `http: Handler timeout` ([#133]).
+- `pkg/oauth`: a token exchange or introspection that fails because its context
+  was cancelled or ran out of time returns an error that matches
+  `context.Canceled` or `context.DeadlineExceeded` beside
+  `ErrTokenExchangeFailed` or `ErrIntrospectionFailed` ([#133]).
 - `pkg/oauth`: `Close` stops the background refresh of the signing keys, and a
   second `Close` no longer panics with `OIDC.ValidateNonce` on ([#133]).
 - `pkg/oauth`: an `error` in a token reply with status 200 fails the exchange,

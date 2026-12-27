@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -671,6 +672,114 @@ func TestIntrospectToken_Replies(t *testing.T) {
 				t.Errorf("Audience = %q, want %q", claims.Audience, tt.audience)
 			}
 		})
+	}
+}
+
+// TestIntrospectToken_ContextEndsDuringBackoff checks that a caller can match
+// both the introspection failure and the reason the context ended.
+func TestIntrospectToken_ContextEndsDuringBackoff(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			server, replied, requests := unavailableServer(t)
+			validator, err := newTokenValidator(&Config{
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+				Validation:   TokenValidationConfig{Method: ValidationIntrospection, IntrospectionURL: server.URL},
+			}, newDefaultHTTPClient(30*time.Second, nil, false))
+			if err != nil {
+				t.Fatalf("newTokenValidator() failed: %v", err)
+			}
+			defer validator.Close()
+
+			_, err = validator.introspectToken(contextEndingInBackoff(t, want, replied), sealedForTest(t, "test-token"))
+			if !errors.Is(err, ErrIntrospectionFailed) || !errors.Is(err, want) {
+				t.Errorf("error = %v, want ErrIntrospectionFailed and %v", err, want)
+			}
+			if err != nil && strings.Contains(err.Error(), "test-secret") {
+				t.Errorf("error = %v, carries the client secret", err)
+			}
+			if n := requests.Load(); n != 1 {
+				t.Errorf("the introspection endpoint got %d requests, want 1", n)
+			}
+		})
+	}
+}
+
+// TestIntrospection_Audience checks that introspection applies
+// Validation.Audience to an aud the reply carries, alone and as the fallback
+// of hybrid validation, and that a refused token is not cached.
+func TestIntrospection_Audience(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	cases := map[string]struct {
+		reply   string
+		refused bool
+	}{
+		"string, other audience":  {reply: `{"active":true,"sub":"u","aud":"other-api"}`, refused: true},
+		"array, other audiences":  {reply: `{"active":true,"sub":"u","aud":["other-api","web"]}`, refused: true},
+		"string, the audience":    {reply: `{"active":true,"sub":"u","aud":"api"}`},
+		"array with the audience": {reply: `{"active":true,"sub":"u","aud":["web","api"]}`},
+		"no audience":             {reply: `{"active":true,"sub":"u"}`},
+	}
+	for _, method := range []ValidationMethod{ValidationIntrospection, ValidationHybrid} {
+		for name, tt := range cases {
+			t.Run(string(method)+"/"+name, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.Write([]byte(tt.reply))
+				}))
+				defer server.Close()
+
+				auth, err := NewAuthenticator(&Config{
+					Provider:     Google(),
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+					Flow:         FlowTokenValidation,
+					Validation: TokenValidationConfig{
+						Method:           method,
+						JWKSURL:          jwksServer.URL,
+						IntrospectionURL: server.URL,
+						Audience:         "api",
+					},
+					Cache: CacheConfig{Enabled: true, MaxSize: 10, TTL: time.Minute},
+				})
+				if err != nil {
+					t.Fatalf("NewAuthenticator() failed: %v", err)
+				}
+				defer auth.Close()
+
+				// The token is not a JWT, so hybrid validation falls back to
+				// introspection.
+				token := sealedForTest(t, "opaque-token")
+				for range 2 {
+					claims, err := auth.ValidateToken(context.Background(), token)
+					if tt.refused {
+						if !errors.Is(err, ErrInvalidToken) || !strings.Contains(err.Error(), "invalid audience") {
+							t.Fatalf("ValidateToken() = %v, %v; want ErrInvalidToken, invalid audience", claims, err)
+						}
+					} else if err != nil {
+						t.Fatalf("ValidateToken() failed: %v", err)
+					}
+				}
+
+				// An accepted token is answered from the cache the second
+				// time; a refused one goes back to the provider.
+				want := int32(1)
+				if tt.refused {
+					want = 2
+				}
+				if n := requests.Load(); n != want {
+					t.Errorf("the introspection endpoint got %d requests, want %d", n, want)
+				}
+			})
+		}
 	}
 }
 
