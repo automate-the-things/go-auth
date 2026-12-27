@@ -8,9 +8,10 @@
 //
 // Usage:
 //
-//	go run basic_example.go
+//	CGO_ENABLED=1 go run -tags pkcs11 ./examples/pkcs11
 //
-// Note: This example requires PKCS#11 libraries and a connected token/HSM.
+// Note: This example requires cgo, the pkcs11 build tag, a PKCS#11 library and
+// a connected token/HSM.
 package main
 
 import (
@@ -38,6 +39,29 @@ func main() {
 	slotExample()
 }
 
+// fatalSetup ends the program when no authenticator could be built.
+func fatalSetup(err error) {
+	if errors.Is(err, pkcs11.ErrSystemProviderUnavailable) {
+		log.Fatal("This build has no PKCS#11 provider. Run it with: CGO_ENABLED=1 go run -tags pkcs11 ./examples/pkcs11")
+	}
+	log.Fatalf("Failed to create PKCS#11 authenticator: %v", err)
+}
+
+// reportFailure logs a failed login. The built-in provider returns the token's
+// own code, so a wrong PIN reads CKR_PIN_INCORRECT. A program that is always
+// built with cgo can match it:
+//
+//	import p11 "github.com/miekg/pkcs11"
+//
+//	errors.Is(err, p11.Error(p11.CKR_PIN_INCORRECT))
+func reportFailure(err error) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		log.Print("Not decided: the login ran out of time")
+		return
+	}
+	log.Printf("Authentication failed: %v", err)
+}
+
 func tokenLabelExample() {
 	fmt.Println("--- Example 1: Authenticate by Token Label ---")
 
@@ -54,7 +78,7 @@ func tokenLabelExample() {
 
 	auth, err := pkcs11.NewAuthenticator(cfg, nil)
 	if err != nil {
-		log.Fatalf("Failed to create PKCS#11 authenticator: %v", err)
+		fatalSetup(err)
 	}
 
 	// Create context with timeout
@@ -77,11 +101,7 @@ func tokenLabelExample() {
 	// Perform authentication
 	err = auth.Authenticate(ctx, pin)
 	if err != nil {
-		if errors.Is(err, pkcs11.ErrInvalidPIN) {
-			log.Printf("Invalid PIN")
-		} else {
-			log.Printf("Authentication failed: %v", err)
-		}
+		reportFailure(err)
 		fmt.Println()
 		fmt.Println("Note: This example requires:")
 		fmt.Println("  1. PKCS#11 library installed (e.g., SoftHSM, OpenSC)")
@@ -91,7 +111,7 @@ func tokenLabelExample() {
 		fmt.Println()
 		fmt.Println("To set up SoftHSM for testing:")
 		fmt.Println("  1. Install: apt-get install softhsm2")
-		fmt.Println("  2. Initialize: softhsm2-util --init-token --slot 0 --label MyToken")
+		fmt.Println("  2. Initialize: softhsm2-util --init-token --free --label MyToken")
 		fmt.Println("  3. Set SO-PIN and user PIN when prompted")
 		return
 	}
@@ -103,16 +123,16 @@ func tokenLabelExample() {
 func slotExample() {
 	fmt.Println("--- Example 2: Authenticate by Slot Number ---")
 
-	// Authenticate using slot number instead of token label
-	// Useful when you know the specific slot to use
+	// Authenticate using the slot ID instead of the token label. It is not the
+	// position in the list of slots; "pkcs11-tool --list-slots" shows it.
 	cfg := pkcs11.Config{
 		ModulePath: "/usr/lib/softhsm/libsofthsm2.so",
-		Slot:       "0", // Slot ID as a string
+		Slot:       "0", // Slot ID as a decimal string
 	}
 
 	auth, err := pkcs11.NewAuthenticator(cfg, nil)
 	if err != nil {
-		log.Fatalf("Failed to create PKCS#11 authenticator: %v", err)
+		fatalSetup(err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -132,11 +152,7 @@ func slotExample() {
 
 	err = auth.Authenticate(ctx, pin)
 	if err != nil {
-		if errors.Is(err, pkcs11.ErrInvalidPIN) {
-			log.Printf("Invalid PIN")
-		} else {
-			log.Printf("Authentication failed: %v", err)
-		}
+		reportFailure(err)
 		return
 	}
 
