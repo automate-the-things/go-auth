@@ -23,7 +23,9 @@ import (
 )
 
 var (
-	// ErrAuthenticationFailed indicates TACACS+ rejected the supplied credentials.
+	// ErrAuthenticationFailed indicates TACACS+ rejected the supplied
+	// credentials: the server replied FAIL, or FOLLOW or RESTART, which count
+	// as FAIL.
 	ErrAuthenticationFailed = errors.New("tacacs: authentication failed")
 	// ErrEmptyAddress indicates NewAuthenticator was given no server address.
 	ErrEmptyAddress = errors.New("tacacs: address must not be empty")
@@ -221,7 +223,12 @@ func (a *Authenticator) handleReply(ctx context.Context, session *tacplus.Client
 		switch reply.Status {
 		case tacplus.AuthenStatusPass:
 			return nil
-		case tacplus.AuthenStatusFail:
+		case tacplus.AuthenStatusFail, tacplus.AuthenStatusFollow, tacplus.AuthenStatusRestart:
+			// RFC 8907 §5.4.3: FOLLOW names another server to ask; it is
+			// deprecated as insecure and a client should treat it as FAIL.
+			// RESTART asks for a new START with another authen_type; a client
+			// that does not implement it, as this one does not, MUST treat it
+			// as FAIL.
 			return ErrAuthenticationFailed
 		case tacplus.AuthenStatusError:
 			if reply.ServerMsg != "" {
@@ -243,12 +250,6 @@ func (a *Authenticator) handleReply(ctx context.Context, session *tacplus.Client
 				reply, err = continueSession(ctx, session, plaintext, "tacacs: session unexpectedly nil during password prompt")
 				return err
 			})
-			if err != nil {
-				return err
-			}
-		case tacplus.AuthenStatusRestart:
-			var err error
-			reply, err = continueSession(ctx, session, "", "tacacs: session unexpectedly nil during restart")
 			if err != nil {
 				return err
 			}
