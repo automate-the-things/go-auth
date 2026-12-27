@@ -83,6 +83,12 @@ func (v *oidcValidator) validateIDTokenString(ctx context.Context, idToken strin
 		return nil, fmt.Errorf("%w: missing issuer claim", ErrOIDCInvalidIDToken)
 	}
 
+	// NewAuthenticator refuses OIDC without a validation method; fail closed
+	// rather than panic if a validator is missing all the same.
+	if v.baseValidator == nil {
+		return nil, fmt.Errorf("%w: validator not initialized", ErrInvalidConfiguration)
+	}
+
 	// Get or fetch discovery document to get JWKS URL
 	discovery, err := v.discoveryClient.getDiscovery(ctx, issuer)
 	if err != nil {
