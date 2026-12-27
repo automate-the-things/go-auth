@@ -17,7 +17,7 @@ import (
 // github.com-hosted runners have no ci-runner image, so nothing is baked there.
 const githubOnly = "github.server_url == 'https://github.com'"
 
-// analysers are the tools the ci-runner image bakes (go-auth#26).
+// analysers are the tools the ci-runner image bakes.
 var analysers = []string{"golangci-lint", "gosec", "govulncheck"}
 
 // installVerbs are the ways a step could fetch a tool over the network.
@@ -177,8 +177,8 @@ func goModVersion(t *testing.T) string {
 // checkPinCoversDirective reports whether a toolchain pin (a workflow
 // GO_VERSION or an image tag, named by what) may build a module whose go
 // directive is directive. The pins and go.mod still move
-// together, never piecemeal, but by the Company Agent convention (m2289 (4))
-// each module's go directive stays on the lowest patch importers need while
+// together, never piecemeal, but each module's go directive stays on the
+// lowest patch importers need while
 // every CI pin carries the security patch (1.27.2 directive, 1.27.3 pin for
 // GO-2026-6809). So the pin must share the directive's major.minor and its
 // patch must be at or above the directive's.

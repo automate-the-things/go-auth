@@ -1,5 +1,5 @@
-// Package ci_test holds regression tests for the CI tool guards added for
-// go-auth#26: CI must use the golangci-lint, gosec and govulncheck baked into
+// Package ci_test holds regression tests for the CI tool guards: CI
+// must use the golangci-lint, gosec and govulncheck baked into
 // the ci-runner image, fail closed when one is absent or golangci-lint is not
 // the pinned version, and never fall back to installing over the network.
 //
