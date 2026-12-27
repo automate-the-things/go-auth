@@ -425,6 +425,11 @@ type fakeEAPTLSServer struct {
 	sentMoreFragments     bool
 	receivedMoreFragments bool
 
+	// tolerateHandshakeError makes a failed server-side handshake lead to
+	// decision, as a completed one does, instead of failing the test. It is for
+	// a client that refuses the server's certificate on purpose.
+	tolerateHandshakeError bool
+
 	// The last answer sent, replayed when the client retransmits — the RADIUS
 	// server's duplicate-detection cache.
 	lastHandledIdentifier uint8
@@ -440,16 +445,22 @@ type fakeEAPTLSServer struct {
 	// was rejected on the wire.
 	reqAuthenticator [16]byte
 
+	// reqIdentifier is the RADIUS Identifier of the request being answered,
+	// which its answer must repeat (RFC 2865 §3).
+	reqIdentifier byte
+
 	// lastSignSecret is the key lastResponse was signed under, so a replay can
 	// be re-signed for the retransmission it answers.
 	lastSignSecret []byte
 }
 
-// signResponse applies the Message-Authenticator a conforming RADIUS server
-// would, over the Authenticator of the request being answered.
+// signResponse gives pkt the Identifier of the request being answered, then
+// applies the Message-Authenticator a conforming RADIUS server would, which
+// covers that Identifier and the Authenticator of the request.
 func (s *fakeEAPTLSServer) signResponse(pkt *radiuslib.Packet, secret []byte) {
 	s.t.Helper()
 	s.lastSignSecret = secret
+	pkt.Identifier = s.reqIdentifier
 	if err := setResponseMessageAuthenticator(pkt, s.reqAuthenticator, secret); err != nil {
 		s.t.Fatalf("sign response: %v", err)
 	}
@@ -565,6 +576,7 @@ func (s *fakeEAPTLSServer) exchange(ctx context.Context, packet *radiuslib.Packe
 		s.t.Fatalf("verify request authenticator: %v", err)
 	}
 	s.reqAuthenticator = packet.Authenticator
+	s.reqIdentifier = packet.Identifier
 
 	if !s.stateSeen {
 		attr, ok := packet.Attributes.Lookup(rfc2865.State_Type)
@@ -931,7 +943,7 @@ func (s *fakeEAPTLSServer) assertHandshakeComplete() {
 func (s *fakeEAPTLSServer) handshakeComplete() bool {
 	select {
 	case <-s.handshakeDone:
-		if s.handshakeErr != nil {
+		if s.handshakeErr != nil && !s.tolerateHandshakeError {
 			s.t.Fatalf("server handshake failed: %v", s.handshakeErr)
 		}
 		return true

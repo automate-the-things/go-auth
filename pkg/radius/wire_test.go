@@ -1,6 +1,7 @@
 package radius
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -164,4 +165,70 @@ func readRADIUSPacket(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	return packet, nil
+}
+
+// serveEAPTLS puts srv behind a socket. handler is for startUDPServer or
+// startRadSecServer; it only hands each request over to serve and waits for the
+// answer. serve runs srv, whose failures are t.Fatalf calls, so the test
+// goroutine must call it, once, with the login running on another goroutine. It
+// answers requests until login delivers the login's result, and returns that.
+// Once serve has ended, by a failure too, handler answers nothing.
+func serveEAPTLS(srv *fakeEAPTLSServer) (handler func(request []byte) []byte, serve func(login <-chan error) error) {
+	type exchange struct {
+		request []byte
+		answer  chan<- []byte
+	}
+	exchanges := make(chan exchange)
+	stopped := make(chan struct{})
+
+	handler = func(request []byte) []byte {
+		answer := make(chan []byte, 1)
+		select {
+		case exchanges <- exchange{request: request, answer: answer}:
+		case <-stopped:
+			return nil
+		}
+		select {
+		case response := <-answer:
+			return response
+		case <-stopped:
+			return nil
+		}
+	}
+
+	serve = func(login <-chan error) error {
+		srv.t.Helper()
+		defer close(stopped)
+		for {
+			select {
+			case e := <-exchanges:
+				e.answer <- answerEAPTLS(srv, e.request)
+			case err := <-login:
+				return err
+			}
+		}
+	}
+
+	return handler, serve
+}
+
+// answerEAPTLS returns srv's answer to one encoded request. It fails the test
+// with t.Fatalf, so it must run on the test goroutine.
+func answerEAPTLS(srv *fakeEAPTLSServer, request []byte) []byte {
+	srv.t.Helper()
+	packet, err := radiuslib.Parse(request, srv.secret)
+	if err != nil {
+		srv.t.Fatalf("parse the request: %v", err)
+	}
+	response, err := srv.exchange(context.Background(), packet, "")
+	if err != nil {
+		srv.t.Fatalf("answer the request: %v", err)
+	}
+	// Encode derives the Response Authenticator from the request's.
+	response.Authenticator = packet.Authenticator
+	encoded, err := response.Encode()
+	if err != nil {
+		srv.t.Fatalf("encode the answer: %v", err)
+	}
+	return encoded
 }
