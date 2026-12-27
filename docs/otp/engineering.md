@@ -151,7 +151,7 @@ is a live code and the other two contain the seed.
   `TestDestroyedSeedFailsClosed`, `TestSubmittedCodeIsBorrowed`.
 - Close: `TestClose_AuthenticateReturnsErrClosed`,
   `TestClose_SeedMethodsReturnErrClosed`, `TestClose_Idempotent`,
-  `TestClose_ConcurrentAuthenticate`.
+  `TestClose_ConcurrentAuthenticate`, `TestClose_WaitsForAuthenticate`.
 
 ## References
 

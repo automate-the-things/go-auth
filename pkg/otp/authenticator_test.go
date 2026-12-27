@@ -243,8 +243,8 @@ func TestClose_ConcurrentAuthenticate(t *testing.T) {
 	}
 
 	const workers = 16
-	start := make(chan struct{})
-	var wg sync.WaitGroup
+	var wg, running sync.WaitGroup
+	running.Add(workers)
 	for i := range workers {
 		submitted, want := codeOf(t, good), error(nil)
 		if i%2 == 1 {
@@ -253,13 +253,15 @@ func TestClose_ConcurrentAuthenticate(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			<-start
-			// Every worker runs until it sees the closed state, so Close always
-			// has calls to race. Compared with ==: an ErrInvalidCode that wraps
-			// the destroyed seed is the failure this test looks for.
-			for {
+			// Every worker runs until it sees the closed state, and Close waits
+			// for the first result of each. Compared with ==: an ErrInvalidCode
+			// that wraps the destroyed seed is the failure this test looks for.
+			for first := true; ; first = false {
 				err := auth.Authenticate(context.Background(), submitted)
-				if err == ErrClosed {
+				if first {
+					running.Done()
+				}
+				if err == ErrClosed && !first {
 					return
 				}
 				if err != want {
@@ -270,11 +272,120 @@ func TestClose_ConcurrentAuthenticate(t *testing.T) {
 		}()
 	}
 
-	close(start)
+	running.Wait()
 	if err := auth.Close(); err != nil {
 		t.Errorf("Close: %v", err)
 	}
 	wg.Wait()
+}
+
+// pausedCode is a submitted code whose borrow stops until release is closed.
+type pausedCode struct {
+	enclave.ByteAccess
+	entered chan struct{} // closed when the borrow has started
+	release chan struct{}
+}
+
+func (p *pausedCode) WithBytes(fn func([]byte) error) error {
+	return p.ByteAccess.WithBytes(func(b []byte) error {
+		close(p.entered)
+		<-p.release
+		return fn(b)
+	})
+}
+
+// TestClose_WaitsForAuthenticate holds a validation inside the borrow of its
+// code and starts Close: Close must not return or destroy the seed before the
+// validation ends, and the validation must return its ordinary result.
+func TestClose_WaitsForAuthenticate(t *testing.T) {
+	authenticate := func(a *Authenticator, code enclave.ByteAccess) error {
+		return a.Authenticate(context.Background(), code)
+	}
+	validateCounter := func(a *Authenticator, code enclave.ByteAccess) error {
+		_, err := a.ValidateCounter(context.Background(), code, 0)
+		return err
+	}
+	same := func(code string) string { return code }
+
+	for _, tt := range []struct {
+		name   string
+		typ    Type
+		call   func(*Authenticator, enclave.ByteAccess) error
+		submit func(string) string
+		want   error
+	}{
+		{"totp good code", TypeTOTP, authenticate, same, nil},
+		{"totp wrong code", TypeTOTP, authenticate, wrongCode, ErrInvalidCode},
+		{"hotp good code", TypeHOTP, authenticate, same, nil},
+		{"hotp wrong code", TypeHOTP, authenticate, wrongCode, ErrInvalidCode},
+		{"counter good code", TypeHOTP, validateCounter, same, nil},
+		{"counter wrong code", TypeHOTP, validateCounter, wrongCode, ErrInvalidCode},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			seed := testSeed(t)
+			auth, err := NewAuthenticator(Config{Type: tt.typ, Seed: seed, Algorithm: testAlgorithm()})
+			if err != nil {
+				t.Fatalf("NewAuthenticator: %v", err)
+			}
+			good, err := auth.Generate(0)
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+
+			code := &pausedCode{
+				ByteAccess: codeOf(t, tt.submit(good)),
+				entered:    make(chan struct{}),
+				release:    make(chan struct{}),
+			}
+			release := sync.OnceFunc(func() { close(code.release) })
+			defer release()
+
+			result := make(chan error, 1)
+			go func() { result <- tt.call(auth, code) }()
+			select {
+			case <-code.entered:
+			case err := <-result:
+				t.Fatalf("the call returned %v without reading the code", err)
+			}
+
+			closed := make(chan error, 1)
+			go func() { closed <- auth.Close() }()
+
+			// A read lock is refused once Close has asked for the write lock, so
+			// from then on Close is waiting. The pause after it gives a Close
+			// that does not wait the time to return.
+			for auth.lifecycle.TryRLock() {
+				auth.lifecycle.RUnlock()
+				select {
+				case err := <-closed:
+					t.Fatalf("Close returned %v during a call", err)
+				case <-time.After(time.Millisecond):
+				}
+			}
+			select {
+			case err := <-closed:
+				t.Fatalf("Close returned %v during a call", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			if !seed.IsAlive() {
+				t.Error("the seed was destroyed during a call")
+			}
+
+			release()
+			// Compared with ==: an ErrInvalidCode that wraps the destroyed seed
+			// is not the ordinary result.
+			if err := <-result; err != tt.want {
+				t.Errorf("the call in flight during Close = %v, want %v", err, tt.want)
+			}
+			if err := <-closed; err != nil {
+				t.Errorf("Close: %v", err)
+			}
+			if seed.IsAlive() {
+				t.Error("the seed is still alive after Close")
+			}
+			requireOnlyErrClosed(t, "the next call", tt.call(auth, codeOf(t, good)))
+		})
+	}
 }
 
 // TestClose_AuthenticateReturnsErrClosed: a closed authenticator did not judge
