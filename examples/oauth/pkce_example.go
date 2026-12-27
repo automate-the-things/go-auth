@@ -6,7 +6,7 @@
 // - Configure OAuth for authorization code flow
 // - Generate PKCE challenge and verifier
 // - Start a login that is bound to one browser session
-// - Refuse a callback that does not belong to that session
+// - Refuse a callback that does not belong to that session or comes too late
 // - Exchange authorization code for tokens
 //
 // Usage:
@@ -70,7 +70,7 @@ func microsoftExample() {
 	}
 	defer auth.Close()
 
-	logins := &pendingLogins{bySession: make(map[string]pendingLogin)}
+	logins := &pendingLogins{bySession: make(map[string]*pendingLogin), now: time.Now}
 	defer logins.close()
 
 	// An application serves mux on the redirect URL's address. The user opens
@@ -105,25 +105,40 @@ func microsoftExample() {
 	fmt.Println("  6. Exchange code for tokens using ExchangeAuthorizationCodePKCE()")
 	fmt.Println()
 
-	// Without a real login the callbacks to show are the refused ones. None of
-	// them uses up the login that the legitimate browser still has to finish.
+	// Without a real login the callbacks to show are the refused ones. The first
+	// three do not use up the login that the legitimate browser still has to
+	// finish.
 	cookie, state := login.Cookies()[0], authURL.Query().Get("state")
 	session := cookie.Value
-	refuse := func(name string, cookie *http.Cookie, query url.Values) {
+	callback := func(cookie *http.Cookie, query url.Values) int {
 		req := httptest.NewRequest(http.MethodGet, "/callback?"+query.Encode(), nil)
 		if cookie != nil {
 			req.AddCookie(cookie)
 		}
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest || !logins.has(session) {
-			log.Fatalf("Callback %s: HTTP %d, want a refusal that keeps the login", name, rec.Code)
+		return rec.Code
+	}
+	refuse := func(name string, cookie *http.Cookie, query url.Values) {
+		status := callback(cookie, query)
+		if status != http.StatusBadRequest || !logins.has(session) {
+			log.Fatalf("Callback %s: HTTP %d, want a refusal that keeps the login", name, status)
 		}
-		fmt.Printf("Callback %s: HTTP %d, login still pending\n", name, rec.Code)
+		fmt.Printf("Callback %s: HTTP %d, login still pending\n", name, status)
 	}
 	refuse("without the session cookie", nil, url.Values{"code": {"stolen"}, "state": {state}})
 	refuse("with a wrong state", cookie, url.Values{"code": {"stolen"}, "state": {"forged"}})
 	refuse("without a code", cookie, url.Values{"state": {state}})
+
+	// The last one has the right cookie, state and code, but comes too late. The
+	// clock then goes back, so that has shows the login is gone, not just expired.
+	logins.now = func() time.Time { return time.Now().Add(loginTTL) }
+	status := callback(cookie, url.Values{"code": {"late"}, "state": {state}})
+	logins.now = time.Now
+	if status != http.StatusBadRequest || logins.has(session) {
+		log.Fatalf("Callback for an expired login: HTTP %d, want a refusal that removes the login", status)
+	}
+	fmt.Printf("Callback for an expired login: HTTP %d, login removed\n", status)
 	fmt.Println()
 
 	fmt.Println("Code exchange in the callback handler, once the checks pass:")
@@ -195,7 +210,7 @@ func callbackHandler(auth *oauth.Authenticator, logins *pendingLogins) http.Hand
 		}
 		verifier, ok := logins.take(cookie.Value, r.URL.Query().Get("state"))
 		if !ok {
-			http.Error(w, "Invalid session or state", http.StatusBadRequest)
+			http.Error(w, "Invalid or expired login", http.StatusBadRequest)
 			return
 		}
 
@@ -217,40 +232,62 @@ func callbackHandler(auth *oauth.Authenticator, logins *pendingLogins) http.Hand
 type pendingLogin struct {
 	state    string
 	verifier *oauth.Verifier
-	expiry   *time.Timer
+	expires  time.Time
+	cleanup  *time.Timer
 }
 
 // pendingLogins holds the pending logins by session. It lives in process
 // because a verifier cannot leave protected memory.
+//
+// The check in take is what limits a login to loginTTL. The timer is only the
+// cleanup: it frees the locked memory of a login that nobody finishes, and it
+// can run late.
 type pendingLogins struct {
 	mu        sync.Mutex
-	bySession map[string]pendingLogin
+	bySession map[string]*pendingLogin // nil once closed
+	now       func() time.Time         // the clock, time.Now outside a demonstration
 }
 
-// add stores a login until it is taken or loginTTL passes. It reports false
-// when the store is full; the verifier then still belongs to the caller.
+// add stores a login until it is taken or expires. It reports false when the
+// store is full or closed, or already has the session; the verifier then still
+// belongs to the caller.
 func (p *pendingLogins) add(session, state string, verifier *oauth.Verifier) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.bySession) >= maxLogins {
+	// Expired logins whose timer is late must not keep a new one out.
+	for session, login := range p.bySession {
+		if p.expired(login) {
+			p.remove(session, login)
+		}
+	}
+	if p.bySession == nil || p.bySession[session] != nil || len(p.bySession) >= maxLogins {
 		return false
 	}
-	expiry := time.AfterFunc(loginTTL, func() { p.drop(session) })
-	p.bySession[session] = pendingLogin{state: state, verifier: verifier, expiry: expiry}
+	login := &pendingLogin{state: state, verifier: verifier, expires: p.now().Add(loginTTL)}
+	login.cleanup = time.AfterFunc(loginTTL, func() { p.drop(session, login) })
+	p.bySession[session] = login
 	return true
 }
 
-// take removes the session's login and returns its verifier if state matches.
-// On a mismatch the login stays. The check and the removal share one lock, so
-// two callbacks cannot both take a login.
+// take removes the session's login and returns its verifier if the login has
+// not expired and state matches. On a mismatch the login stays; an expired one
+// is destroyed. The checks and the removal share one lock, so two callbacks
+// cannot both take a login.
 func (p *pendingLogins) take(session, state string) (*oauth.Verifier, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	login, ok := p.bySession[session]
-	if !ok || subtle.ConstantTimeCompare([]byte(state), []byte(login.state)) != 1 {
+	if !ok {
 		return nil, false
 	}
-	login.expiry.Stop()
+	if p.expired(login) {
+		p.remove(session, login)
+		return nil, false
+	}
+	if subtle.ConstantTimeCompare([]byte(state), []byte(login.state)) != 1 {
+		return nil, false
+	}
+	login.cleanup.Stop()
 	delete(p.bySession, session)
 	return login.verifier, true
 }
@@ -259,29 +296,41 @@ func (p *pendingLogins) take(session, state string) (*oauth.Verifier, bool) {
 func (p *pendingLogins) has(session string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, ok := p.bySession[session]
-	return ok
+	login, ok := p.bySession[session]
+	return ok && !p.expired(login)
 }
 
-// drop removes an expired login and destroys its verifier.
-func (p *pendingLogins) drop(session string) {
+// drop removes login when its timer fires, unless it has left the store.
+func (p *pendingLogins) drop(session string, login *pendingLogin) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if login, ok := p.bySession[session]; ok {
-		delete(p.bySession, session)
-		destroy(login.verifier)
+	if p.bySession[session] == login {
+		p.remove(session, login)
 	}
 }
 
-// close drops every login that is still pending.
+// close drops every login that is still pending and refuses new ones.
 func (p *pendingLogins) close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for session, login := range p.bySession {
-		login.expiry.Stop()
-		delete(p.bySession, session)
-		destroy(login.verifier)
+		p.remove(session, login)
 	}
+	p.bySession = nil
+}
+
+// expired reports whether login is too old to finish. A login exactly at its
+// expiry time counts as expired. The caller holds the lock.
+func (p *pendingLogins) expired(login *pendingLogin) bool {
+	return !p.now().Before(login.expires)
+}
+
+// remove deletes a stored login and destroys its verifier. The caller holds the
+// lock.
+func (p *pendingLogins) remove(session string, login *pendingLogin) {
+	login.cleanup.Stop()
+	delete(p.bySession, session)
+	destroy(login.verifier)
 }
 
 func destroy(verifier *oauth.Verifier) {
