@@ -32,7 +32,7 @@ func EncodeSecret(seed enclave.ByteAccess) (string, error)
 | `Generate` | TOTP: the code for now; any argument is ignored. HOTP: needs a counter |
 | `ProvisioningURI` | The `otpauth://` URI for enrollment, seed included. Fails if the seed cannot be read, or if `Issuer` or `AccountName` contains a colon |
 | `GenerateProtectedSecret` | 20 random bytes (160 bits), written directly into locked memory |
-| `DecodeSeed` | Base32, any case, padding optional, surrounding whitespace trimmed. Refuses empty input, embedded whitespace, other characters and truncated lengths |
+| `DecodeSeed` | Base32, any case, padding optional, surrounding whitespace trimmed. Refuses empty input, embedded whitespace, other characters and a length that does not encode whole bytes. A seed cut at a valid length is accepted |
 | `EncodeSecret` | Unpadded base32. Borrows the seed |
 
 ## Configuration
@@ -89,9 +89,11 @@ Match with `errors.Is`.
 | `ErrNilAuthenticator` | Method called on a nil `*Authenticator` |
 | `ErrExpiredCode` | Declared, but never returned. A code outside the window is `ErrInvalidCode` |
 
-The seed constructors return `enclave.ErrLockedMemoryUnavailable` when memory
-cannot be locked. There is no fallback to ordinary memory. A canceled context
-is returned as the context's own error.
+`GenerateProtectedSecret`, `DecodeSeed`, `EncodeSecret` and `ProvisioningURI`
+allocate locked memory. They return an error matching
+`enclave.ErrLockedMemoryUnavailable` when memory cannot be locked. There is no
+fallback to ordinary memory. A canceled context is returned as the context's own
+error.
 
 ## FIPS
 

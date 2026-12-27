@@ -16,10 +16,7 @@ application.
 ## Enroll a user
 
 ```go
-import (
-    "github.com/jeremyhahn/go-auth/pkg/otp"
-    "github.com/jeremyhahn/go-enclave"
-)
+import "github.com/jeremyhahn/go-auth/pkg/otp"
 
 seed, err := otp.GenerateProtectedSecret()
 if err != nil {
@@ -55,7 +52,8 @@ if err != nil {
 `uri` contains the seed. Render it, drop it, and never log it.
 
 `Issuer` and `AccountName` are what the authenticator app shows. Neither may
-contain a colon: `ProvisioningURI` returns `ErrInvalidConfig` if one does.
+contain a colon: `ProvisioningURI` returns `ErrInvalidConfig` if one does. Set
+both: an empty one is not refused, and leaves that part of the label blank.
 
 Render `uri` as a QR code for the user to scan, over TLS only. go-auth has no QR
 code support. With the third-party `github.com/skip2/go-qrcode`:
@@ -74,6 +72,13 @@ default, and the URI carries it to the device. Store it with the seed.
 ## Check a TOTP code
 
 ```go
+import (
+    "errors"
+
+    "github.com/jeremyhahn/go-auth/pkg/otp"
+    "github.com/jeremyhahn/go-enclave"
+)
+
 code, err := enclave.NewMemory([]byte(r.FormValue("code")))
 if err != nil {
     return err
@@ -119,9 +124,10 @@ Your application must also:
 
 - accept codes over TLS only;
 - limit attempts per account;
-- keep each used code on record until it leaves the window, about 90 seconds
-  with the defaults. `Authenticate` accepts the same code until then. Store a
-  keyed hash of the code, not the code.
+- keep each used code on record until it leaves the window. That takes up to
+  `(2 × Skew + 1) × Period` seconds: 90 with the defaults. `Authenticate`
+  accepts the same code until then. Store a keyed hash of the code, not the
+  code.
 
 ## Check an HOTP code
 
@@ -156,7 +162,7 @@ stored counter has not changed.
 ## Change the settings
 
 ```go
-otp.Config{
+cfg := otp.Config{
     Type:      otp.TypeTOTP,
     Seed:      seed,
     Digits:    8,
@@ -181,7 +187,7 @@ The rules for all packages are in [FIPS 140-3](../fips/user.md#check-your-backen
 
 ## Use it with the login service
 
-See the [documentation overview](../README.md) for the service itself.
+See the [service API guide](../service-api/user.md) for the service itself.
 
 ```go
 service, err := api.NewService(api.Config{
@@ -199,6 +205,12 @@ destroys both fields before it returns. One authenticator holds one
 user's seed, and the username is not checked against it. For HOTP, only the
 configured counter is tried, so call `ValidateCounter` yourself instead.
 
+`api.OTP` does not check whether a TOTP code was used before, and `Login`
+destroys the code, so you cannot record it afterwards. Before you grant access
+this way, replace `api.OTP(auth)` with a handler that records the code. The
+service API guide [shows one](../service-api/user.md#require-two-factors), which
+reads the code from `Password`, and shows how to require a password as well.
+
 ## Troubleshooting
 
 | Symptom | Cause |
@@ -210,7 +222,7 @@ configured counter is tried, so call `ValidateCounter` yourself instead.
 | `ErrClosed` | The authenticator was used after `Close` |
 | `ErrEnclaveDestroyed` | A seed or code was used after it was destroyed. If `ErrMissingCode` is also present, it is the code |
 | `ErrInvalidConfig` from `ProvisioningURI` | The issuer or the account name contains a colon |
-| `ErrInvalidConfig` from `DecodeSeed` | The stored seed is empty, cut short or not clean base32; remove spaces inside it |
+| `ErrInvalidConfig` from `DecodeSeed` | The stored seed is empty, has an impossible length or is not clean base32; remove spaces inside it |
 
 Runnable programs: [totp_example.go](../../examples/otp/totp_example.go) and
 [hotp_example.go](../../examples/otp/hotp_example.go).
