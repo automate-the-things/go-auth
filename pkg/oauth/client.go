@@ -82,8 +82,9 @@ type retryTransport struct {
 // 5xx and a 429 are tried again with the whole request body, unless the request
 // has a body and no GetBody to replay it. When the attempts run out the caller
 // gets the last response or error. An error that follows a provider reply
-// keeps the newest reply's status and known error code. A context that ends
-// during the wait ends the call at once.
+// keeps the newest reply's status and its known error code, or says that the
+// code is unrecognized. A context that ends during the wait ends the call at
+// once.
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	const maxAttempts = 3
 	const initialBackoff = 100 * time.Millisecond
@@ -127,9 +128,9 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-// shouldRetry determines if an HTTP response indicates a transient failure.
 // drainReply reads and closes a reply that is about to be retried and returns
-// its status and known error code; the rest of the body is left out.
+// its status and error code as replyStatus describes them; the rest of the
+// body is left out.
 func drainReply(resp *http.Response) string {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorReply))
@@ -149,6 +150,7 @@ func afterReply(lastReply string, err error) error {
 	return fmt.Errorf("last reply: %s; then: %w", lastReply, err)
 }
 
+// shouldRetry determines if an HTTP response indicates a transient failure.
 func shouldRetry(resp *http.Response) bool {
 	if resp == nil {
 		return true

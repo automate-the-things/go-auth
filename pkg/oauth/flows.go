@@ -199,11 +199,11 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 	defer resp.Body.Close()
 
 	// Residue R5: the transport's response copies are not ours; this one is wiped.
-	respBody, err := io.ReadAll(resp.Body)
-	defer enclave.Wipe(respBody)
+	respBody, err := readReply(ErrTokenExchangeFailed, resp.StatusCode, resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to read response: %w", ErrTokenExchangeFailed, err)
+		return nil, err
 	}
+	defer enclave.Wipe(respBody)
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, statusError(ErrTokenExchangeFailed, resp.StatusCode, respBody)
@@ -218,8 +218,15 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 // The credentials are decoded as raw JSON and unquoted directly into locked
 // pages, so none of them is ever a Go string; the raw copies encoding/json
 // makes are wiped before this returns. On any error every enclave already
-// created is destroyed.
+// created is destroyed. respBody is a reply with status 200, and every error
+// names that status.
 func parseTokenResponse(respBody []byte) (*Token, error) {
+	// Some providers report a failed exchange with status 200. The error
+	// member is read on its own, so that a malformed field cannot hide it.
+	if err := errorInReply(ErrTokenExchangeFailed, http.StatusOK, respBody); err != nil {
+		return nil, err
+	}
+
 	var tokenResp struct {
 		AccessToken  json.RawMessage `json:"access_token"`
 		TokenType    string          `json:"token_type"`
@@ -227,23 +234,15 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 		ExpiresIn    int64           `json:"expires_in"`
 		Scope        string          `json:"scope"`
 		IDToken      json.RawMessage `json:"id_token"`
-
-		Error json.RawMessage `json:"error"`
 	}
 	defer func() {
-		enclave.Wipe(tokenResp.Error)
 		enclave.Wipe(tokenResp.AccessToken)
 		enclave.Wipe(tokenResp.RefreshToken)
 		enclave.Wipe(tokenResp.IDToken)
 	}()
 
 	if err := json.Unmarshal(respBody, &tokenResp); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrTokenExchangeFailed, errUndecodableReply)
-	}
-
-	// Some providers report a failed exchange with status 200.
-	if _, present := replyErrorCode(tokenResp.Error); present {
-		return nil, replyError(ErrTokenExchangeFailed, http.StatusOK, tokenResp.Error)
+		return nil, undecodableError(ErrTokenExchangeFailed, http.StatusOK)
 	}
 
 	token := &Token{TokenType: tokenResp.TokenType}
@@ -259,14 +258,14 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	for _, field := range fields {
 		sealed, err := sealJSONString(field.raw)
 		if err != nil {
-			return nil, errors.Join(ErrTokenExchangeFailed, err, token.Destroy())
+			return nil, fmt.Errorf("%w: status %d: %w", ErrTokenExchangeFailed, http.StatusOK, errors.Join(err, token.Destroy()))
 		}
 		*field.dest = sealed
 	}
 
 	if token.accessToken == nil {
 		return nil, errors.Join(
-			fmt.Errorf("%w: no access token in response", ErrTokenExchangeFailed),
+			fmt.Errorf("%w: status %d: no access token in response", ErrTokenExchangeFailed, http.StatusOK),
 			token.Destroy(),
 		)
 	}
@@ -450,73 +449,83 @@ func replyError(sentinel error, status int, raw json.RawMessage) error {
 	return fmt.Errorf("%w: status %d: %w", sentinel, status, errUnrecognizedErrorCode)
 }
 
-// knownReplyCode returns the error code of a JSON reply body when it is one of
-// the knownErrorCodes, otherwise "".
-func knownReplyCode(body []byte) string {
+// replyErrorMember returns the raw "error" member of a JSON reply body. It is
+// decoded apart from every other member, so that a member of the wrong type
+// beside it cannot hide it. The caller wipes the result.
+func replyErrorMember(body []byte) json.RawMessage {
 	var reply struct {
 		Error json.RawMessage `json:"error"`
 	}
-	defer func() { enclave.Wipe(reply.Error) }()
 	if json.Unmarshal(body, &reply) != nil {
-		return ""
+		enclave.Wipe(reply.Error)
+		return nil
 	}
-	code, _ := replyErrorCode(reply.Error)
-	return code
+	return reply.Error
 }
 
-// replyStatus describes a reply by its status and, from a JSON body, only a
-// known error code: "status 429: temporarily_unavailable" or "status 503".
+// errorInReply returns the error for a reply whose JSON body carries an error
+// member, or nil when it carries none.
+func errorInReply(sentinel error, status int, body []byte) error {
+	raw := replyErrorMember(body)
+	defer enclave.Wipe(raw)
+	if _, present := replyErrorCode(raw); !present {
+		return nil
+	}
+	return replyError(sentinel, status, raw)
+}
+
+// undecodableError is the error for a reply whose body cannot be decoded.
+func undecodableError(sentinel error, status int) error {
+	return fmt.Errorf("%w: status %d: %w", sentinel, status, errUndecodableReply)
+}
+
+// replyStatus describes a reply by its status and, from a JSON body that
+// carries an error, the known code or errUnrecognizedErrorCode: "status 429: temporarily_unavailable", "status 503:
+// the reply carries an unrecognized error code" or "status 503".
 func replyStatus(status int, body []byte) string {
-	if code := knownReplyCode(body); code != "" {
+	raw := replyErrorMember(body)
+	defer enclave.Wipe(raw)
+	code, present := replyErrorCode(raw)
+	switch {
+	case code != "":
 		return fmt.Sprintf("status %d: %s", status, code)
+	case present:
+		return fmt.Sprintf("status %d: %s", status, errUnrecognizedErrorCode)
 	}
 	return fmt.Sprintf("status %d", status)
 }
 
 // statusError is the error for a reply with status other than 200. It keeps
-// the status and, from a JSON body, only a known error code.
+// the status and, from a JSON body, the known error code or
+// errUnrecognizedErrorCode.
 func statusError(sentinel error, status int, body []byte) error {
-	return fmt.Errorf("%w: %s", sentinel, replyStatus(status, body))
+	if err := errorInReply(sentinel, status, body); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: status %d", sentinel, status)
+}
+
+// readReply reads the body r of a reply with status. A failed read keeps the
+// status and its cause, so errors.Is finds a context error. The caller wipes
+// the result.
+func readReply(sentinel error, status int, r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		enclave.Wipe(body)
+		return nil, fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, status, err)
+	}
+	return body, nil
 }
 
 // readStatusError reads a reply with status other than 200 and returns its
-// error. A failed read keeps its cause, so errors.Is finds a context error.
+// error.
 func readStatusError(sentinel error, resp *http.Response) error {
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorReply))
-	defer enclave.Wipe(body)
+	body, err := readReply(sentinel, resp.StatusCode, io.LimitReader(resp.Body, maxErrorReply))
 	if err != nil {
-		return fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, resp.StatusCode, err)
+		return err
 	}
+	defer enclave.Wipe(body)
 	return statusError(sentinel, resp.StatusCode, body)
-}
-
-// readRecorder keeps the last read error other than io.EOF, which the JSON
-// decoder does not return as it is.
-type readRecorder struct {
-	r   io.Reader
-	err error
-}
-
-func (rr *readRecorder) Read(p []byte) (int, error) {
-	n, err := rr.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		rr.err = err
-	}
-	return n, err
-}
-
-// decodeReply decodes a JSON reply into v. A failed read keeps its cause; a
-// reply that cannot be decoded gives errUndecodableReply without the decoder's
-// text.
-func decodeReply(r io.Reader, v any) error {
-	rec := &readRecorder{r: r}
-	if err := json.NewDecoder(rec).Decode(v); err != nil {
-		if rec.err != nil {
-			return fmt.Errorf("reading the reply: %w", rec.err)
-		}
-		return errUndecodableReply
-	}
-	return nil
 }
 
 // newFormRequest builds a POST carrying body as an

@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -131,15 +132,27 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 		return nil, readStatusError(ErrOIDCUserInfoFailed, resp)
 	}
 
+	body, err := readReply(ErrOIDCInvalidUserInfo, resp.StatusCode, resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	defer enclave.Wipe(body)
+
+	// An error member fails the request before the claims are looked at. It is
+	// read on its own, so that a malformed claim cannot hide it.
+	if err := errorInReply(ErrOIDCUserInfoFailed, http.StatusOK, body); err != nil {
+		return nil, err
+	}
+
 	// Parse response
 	var userInfo UserInfo
-	if err := decodeReply(resp.Body, &userInfo); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse response: %w", ErrOIDCInvalidUserInfo, err)
+	if err := json.Unmarshal(body, &userInfo); err != nil {
+		return nil, undecodableError(ErrOIDCInvalidUserInfo, http.StatusOK)
 	}
 
 	// Validate that sub claim is present
 	if userInfo.Subject == "" {
-		return nil, fmt.Errorf("%w: missing sub claim", ErrOIDCInvalidUserInfo)
+		return nil, fmt.Errorf("%w: status %d: missing sub claim", ErrOIDCInvalidUserInfo, http.StatusOK)
 	}
 
 	// Custom is filled only by a "custom" object in the response. Without one it

@@ -111,11 +111,14 @@ func TestReplyErrorsLeaveOutTheEcho(t *testing.T) {
 							t.Errorf("error = %q, carries %q", err, credential)
 						}
 					}
-					if status != http.StatusOK && !strings.Contains(err.Error(), "status "+strconv.Itoa(status)) {
+					if !strings.Contains(err.Error(), "status "+strconv.Itoa(status)) {
 						t.Errorf("error = %q, want the status %d in it", err, status)
 					}
-					if shape == "description" && name != "userinfo" && !strings.Contains(err.Error(), "invalid_request") {
+					if shape == "description" && !strings.Contains(err.Error(), "status "+strconv.Itoa(status)+": invalid_request") {
 						t.Errorf("error = %q, want the error code invalid_request in it", err)
+					}
+					if shape == "code" && !strings.Contains(err.Error(), "an unrecognized error code") {
+						t.Errorf("error = %q, want it to say the code is unrecognized", err)
 					}
 				})
 			}
@@ -157,6 +160,76 @@ func TestReplyErrorsLeaveOutTheDecoderText(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestReplyErrorsNameTheStatus covers replies whose error must name the
+// status and, when the reply carries one, the known code or the phrase for an
+// unrecognized one, whatever else is wrong with the reply.
+func TestReplyErrorsNameTheStatus(t *testing.T) {
+	calls := map[string]func(t *testing.T, serverURL string) error{
+		"token":         replyCalls["password grant"],
+		"introspection": replyCalls["introspection"],
+		"userinfo":      replyCalls["userinfo"],
+		"discovery": func(t *testing.T, serverURL string) error {
+			_, err := newDiscoveryClient(http.DefaultClient, &OIDCConfig{}).fetchDiscovery(context.Background(), serverURL)
+			return err
+		},
+	}
+	const discoveryDoc = `"issuer":"https://issuer.test","authorization_endpoint":"https://issuer.test/a","token_endpoint":"https://issuer.test/t","jwks_uri":"https://issuer.test/k","response_types_supported":["code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["RS256"]`
+	for _, tt := range []struct {
+		name, call string
+		status     int
+		reply      string
+		sentinel   error
+		want       string
+	}{
+		{"token malformed", "token", 200, `{"access_token":`, ErrTokenExchangeFailed,
+			"oauth: token exchange failed: status 200: the reply could not be decoded"},
+		{"token error beside a wrong type", "token", 200, `{"error":"invalid_grant","expires_in":"soon"}`, ErrTokenExchangeFailed,
+			"oauth: token exchange failed: status 200: invalid_grant"},
+		{"token unknown error beside a wrong type", "token", 200, `{"expires_in":"soon","error":"token-c94e01"}`, ErrTokenExchangeFailed,
+			"oauth: token exchange failed: status 200: the reply carries an unrecognized error code"},
+		{"token without an access token", "token", 200, `{"token_type":"Bearer"}`, ErrTokenExchangeFailed,
+			"oauth: token exchange failed: status 200: no access token in response"},
+		{"token unknown code", "token", 400, `{"error":"token-c94e01"}`, ErrTokenExchangeFailed,
+			"oauth: token exchange failed: status 400: the reply carries an unrecognized error code"},
+		{"introspection malformed", "introspection", 200, `{"active":`, ErrIntrospectionFailed,
+			"oauth: introspection failed: status 200: the reply could not be decoded"},
+		{"introspection error beside a wrong type", "introspection", 200, `{"active":"yes","error":"invalid_request"}`, ErrIntrospectionFailed,
+			"oauth: introspection failed: status 200: invalid_request"},
+		{"introspection unknown code", "introspection", 401, `{"error":"token-c94e01"}`, ErrIntrospectionFailed,
+			"oauth: introspection failed: status 401: the reply carries an unrecognized error code"},
+		{"userinfo error", "userinfo", 200, `{"sub":"u","error":"invalid_token"}`, ErrOIDCUserInfoFailed,
+			"oauth: userinfo request failed: status 200: invalid_token"},
+		{"userinfo unknown error beside a wrong type", "userinfo", 200, `{"sub":7,"error":"token-c94e01"}`, ErrOIDCUserInfoFailed,
+			"oauth: userinfo request failed: status 200: the reply carries an unrecognized error code"},
+		{"userinfo malformed", "userinfo", 200, `{"sub":`, ErrOIDCInvalidUserInfo,
+			"oauth: invalid userinfo response: status 200: the reply could not be decoded"},
+		{"userinfo without sub", "userinfo", 200, `{"name":"n"}`, ErrOIDCInvalidUserInfo,
+			"oauth: invalid userinfo response: status 200: missing sub claim"},
+		{"userinfo unknown code", "userinfo", 401, `{"error":"token-c94e01"}`, ErrOIDCUserInfoFailed,
+			"oauth: userinfo request failed: status 401: the reply carries an unrecognized error code"},
+		{"discovery error", "discovery", 200, `{` + discoveryDoc + `,"error":"server_error"}`, ErrOIDCDiscoveryFailed,
+			"oauth: oidc discovery failed: status 200: server_error"},
+		{"discovery error beside a wrong type", "discovery", 200, `{"issuer":7,"error":"temporarily_unavailable"}`, ErrOIDCDiscoveryFailed,
+			"oauth: oidc discovery failed: status 200: temporarily_unavailable"},
+		{"discovery malformed", "discovery", 200, `{"issuer":`, ErrOIDCDiscoveryFailed,
+			"oauth: oidc discovery failed: status 200: the reply could not be decoded"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				w.Write([]byte(tt.reply))
+			}))
+			defer server.Close()
+
+			err := calls[tt.call](t, server.URL)
+			if !errors.Is(err, tt.sentinel) || err == nil || err.Error() != tt.want {
+				t.Errorf("error = %v, want %q matching %v", err, tt.want, tt.sentinel)
+			}
+		})
 	}
 }
 
@@ -293,6 +366,9 @@ func TestReplyReadKeepsTheContextError(t *testing.T) {
 					if !errors.Is(err, c.sentinel[i]) || !errors.Is(err, want) {
 						t.Errorf("error = %v, want %v and %v", err, c.sentinel[i], want)
 					}
+					if err == nil || !strings.Contains(err.Error(), "status "+strconv.Itoa(status)+": reading the reply: ") {
+						t.Errorf("error = %v, want the status %d before the read error", err, status)
+					}
 				})
 			}
 		}
@@ -365,8 +441,8 @@ func TestReplyErrorsLeaveOutASingleEchoedCredential(t *testing.T) {
 							t.Errorf("error = %q, carries %q", err, credential)
 						}
 					}
-					if name != "userinfo" && !strings.Contains(err.Error(), "status "+strconv.Itoa(status)) {
-						t.Errorf("error = %q, want the status %d in it", err, status)
+					if !strings.Contains(err.Error(), "status "+strconv.Itoa(status)+": the reply carries an unrecognized error code") {
+						t.Errorf("error = %q, want the status %d and the unrecognized code in it", err, status)
 					}
 				})
 			}
