@@ -1,6 +1,6 @@
 package ci_test
 
-// The credential-residue gate (go-auth#48, owner ruling on go-auth#3 §10.6).
+// The credential-residue gate.
 //
 // Every credential in this module lives in a go-enclave enclave.ByteAccess,
 // and plaintext leaves locked memory only where a call opens it. This test

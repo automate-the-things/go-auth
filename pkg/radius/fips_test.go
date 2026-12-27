@@ -93,7 +93,7 @@ func TestNewAuthenticatorRefusesWhenFIPSIsActive(t *testing.T) {
 
 // TestFIPSActivationRefusesRADIUS is the end-to-end proof: it re-executes this
 // test binary with GODEBUG=fips140=only, which is exactly how a deployment
-// activates FIPS under boundary ruling 1, and asserts the real probe reports
+// activates FIPS, and asserts the real probe reports
 // the runtime's refusal and the constructor fails closed.
 //
 // The substitution test above can only show the branch is wired up. This one

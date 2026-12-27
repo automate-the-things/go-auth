@@ -1,6 +1,6 @@
 package ci_test
 
-// Regression tests for go-auth#66: `make lint` runs actionlint over the
+// Regression tests: `make lint` runs actionlint over the
 // workflows, and neither actionlint nor trivy-fs can pass vacuously when its
 // tool is missing. They reuse the fake-PATH harness of verify_tools_test.go:
 // PATH holds only the fakes, so a missing tool really is missing.
