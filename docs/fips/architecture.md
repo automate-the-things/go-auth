@@ -23,8 +23,13 @@ The `GODEBUG` setting `fips140` has two modes that matter here:
 
 | Mode | Non-approved algorithms | go-auth |
 |---|---|---|
-| `fips140=on` | Still permitted | Refuses nothing |
+| `fips140=on` | Still permitted, except in `crypto/tls` | Refuses nothing |
 | `fips140=only` | Panic or return an error | Refuses the components listed in [engineering](engineering.md#refusals-by-component) |
+
+In both modes, Go's `crypto/tls` negotiates only approved protocol versions,
+cipher suites, signature algorithms and key exchanges. This applies to every
+TLS connection that go-auth opens. A server that offers nothing approved fails
+the handshake, and the error is not `ErrFIPSUnsupported`.
 
 In this folder, "FIPS is activated" means that the runtime refuses non-approved
 algorithms, as it does under `fips140=only`.
@@ -65,9 +70,10 @@ run the protocol's primitive once per process, over a fixed input
                                     return ErrFIPSUnsupported
 ```
 
-The refusal comes from the constructor, so a misconfigured deployment fails at
-startup and not on the first login. go-auth never falls back to the
-non-approved primitive silently.
+The refusal comes from the constructor, so a service that creates its backends
+at startup fails there and not on the first login. An OTP authenticator holds
+one user's seed, so its refusal appears when it is created for that user.
+go-auth never falls back to the non-approved primitive silently.
 
 ## Detecting activation
 
