@@ -156,6 +156,12 @@ func TestCredentialResidueRegisterCheck(t *testing.T) {
 		{"lower-case ID", rowA + rowB + closedRow + "| r1 | `pkg/b/b.go:B` | cause | bound | fix |\n", "is not a residue ID"},
 		{"empty ID", rowA + rowB + closedRow + "| | `pkg/b/b.go:B` | cause | bound | fix |\n", "is not a residue ID"},
 		{"missing cell", rowA + rowB + closedRow + "| R1 | `pkg/b/b.go:B` | cause | bound |\n", "cells"},
+		{"unquoted stale name beside a valid one", "| R1 | `pkg/a/a.go:A.Do`, pkg/c/c.go:C | cause | bound | fix |\n" + rowB + closedRow, "outside backticks"},
+		{"stale Unicode name beside a valid one", "| R1 | `pkg/a/a.go:A.Do` and `pkg/c/c.go:Ĉ` | cause | bound | fix |\n" + rowB + closedRow, "not a listed site"},
+		{"malformed name beside a valid one", "| R1 | `pkg/a/a.go:A.Do`, `pkg/c/c.go:C-D` | cause | bound | fix |\n" + rowB + closedRow, "malformed"},
+		{"unbalanced backtick", "| R1 | `pkg/a/a.go:A.Do`, `pkg/c/c.go:C | cause | bound | fix |\n" + rowB + closedRow, "backtick"},
+		{"closed row with a stale name", rowA + rowB + "| R4 | `pkg/c` (closed), `pkg/c/c.go:Old` | cause | - | gone |\n", "closed row names"},
+		{"closed row with an unquoted stale name", rowA + rowB + "| R4 | `pkg/c` (closed), pkg/c/c.go:Old | cause | - | gone |\n", "outside backticks"},
 		{"row of a second table", rowA + rowB + closedRow + "\nText.\n\n| R1 | `pkg/b/b.go:B` | cause | bound | fix |\n", "outside the register table"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -451,13 +457,18 @@ type registerRow struct {
 	sites  []string // the path:function names in its file:function column
 	closed bool     // the residue was removed and has no site
 	name   string   // the first name in its file:function column
+	// packages are the other pkg/ names in that column that are not sites.
+	packages []string
 }
 
 var (
 	registerIDPattern        = regexp.MustCompile(`^R[0-9]+$`)
 	registerDelimiterPattern = regexp.MustCompile(`^:?-+:?$`)
-	registerSitePattern      = regexp.MustCompile("`(pkg/[^`: ]+\\.go:[A-Za-z0-9_.]+)`")
-	registerNamePattern      = regexp.MustCompile("`([^`]+)`")
+	// A site: a Go file under pkg/ and a function or Type.method in it, with
+	// the identifiers Go allows.
+	registerSitePattern = regexp.MustCompile(`^pkg/[^\s:]+\.go:[\pL_][\pL\pN_]*(\.[\pL_][\pL\pN_]*)?$`)
+	// Anything that refers to a Go file under pkg/, well formed or not.
+	registerRefPattern = regexp.MustCompile(`pkg/\S*\.go`)
 )
 
 // parseRegister returns the rows of the register's table, and a problem for
@@ -496,11 +507,31 @@ func parseRegister(register string) ([]registerRow, []string) {
 			continue
 		}
 		row := registerRow{id: cells[0], text: line, closed: strings.Contains(cells[1], "(closed)")}
-		if name := registerNamePattern.FindStringSubmatch(cells[1]); name != nil {
-			row.name = name[1]
+		// Every name in the column is read: one that refers to a file under
+		// pkg/ must be quoted, well formed and, below, a listed site.
+		parts := strings.Split(cells[1], "`")
+		if len(parts)%2 == 0 {
+			problems = append(problems, fmt.Sprintf("%s: this row has an unbalanced backtick:\n%s", residueRegister, line))
+			continue
 		}
-		for _, site := range registerSitePattern.FindAllStringSubmatch(cells[1], -1) {
-			row.sites = append(row.sites, site[1])
+		for j, part := range parts {
+			if j%2 == 0 {
+				if ref := registerRefPattern.FindString(part); ref != "" {
+					problems = append(problems, fmt.Sprintf("%s: this row names %q outside backticks:\n%s", residueRegister, ref, line))
+				}
+				continue
+			}
+			if row.name == "" {
+				row.name = part
+			}
+			switch {
+			case registerSitePattern.MatchString(part):
+				row.sites = append(row.sites, part)
+			case registerRefPattern.MatchString(part):
+				problems = append(problems, fmt.Sprintf("%s: %q is a malformed site, want `pkg/...go:function`:\n%s", residueRegister, part, line))
+			case strings.HasPrefix(part, "pkg/"):
+				row.packages = append(row.packages, part)
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -591,6 +622,10 @@ func checkRegister(register string, want map[string]bool) []string {
 		if row.closed {
 			// A closed row names a site that is gone; it must be a reviewed one.
 			key := row.id + " " + row.name
+			if len(row.sites) > 0 || len(row.packages) > 1 {
+				problems = append(problems, fmt.Sprintf("%s: a closed row names only its reviewed package, this closed row names more:\n%s", residueRegister, row.text))
+				continue
+			}
 			if !want[key] || strings.Contains(row.name, ".go:") {
 				problems = append(problems, fmt.Sprintf("%s: this (closed) row is not a reviewed closed row:\n%s", residueRegister, row.text))
 				continue

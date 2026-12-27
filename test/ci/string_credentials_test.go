@@ -20,22 +20,28 @@ package ci_test
 // The fields of a struct do not. Packages under internal/ cannot be imported by
 // a consumer: their types are read, their API is not listed.
 //
-// Names are resolved as the compiler does, through each file's imports, by
-// import path. A name the scan cannot resolve fails it. A package outside the
-// module is not read: its types are not followed.
+// The packages are type-checked with go/types, from source, with the files a
+// build on this platform compiles, so names resolve as the compiler resolves
+// them: imports by path, aliases, instantiations, method values and method
+// expressions. A type error under pkg/, or a type the scan cannot classify,
+// fails it. Packages outside the module are checked too, so their named string
+// types are followed; their own API is not listed.
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
-	"path"
+	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -177,6 +183,22 @@ var fallback Hook
 `,
 		"d/d.go":   "package d\n\ntype Token string\ntype Hook func(secret string)\n\nfunc DFn(code string) {}\n",
 		"x/b/b.go": "package b\n\ntype Key string\ntype PIN int\ntype Handler func(n int)\n\nfunc Fn(n int) {}\n",
+		// A method value, a method expression and an instantiated callback.
+		"f/f.go": `package f
+
+type client struct{}
+
+func (c *client) Login(user, password string) error { return nil }
+
+var std = &client{}
+
+var Login = std.Login
+var LoginExpr = (*client).Login
+
+type Hook[T any] func(T)
+
+func Register(cb Hook[string]) {}
+`,
 		// Promoted and reachable methods are exported API too.
 		"e/e.go": `package e
 
@@ -226,6 +248,12 @@ func (i *impl) Unlock(code string) {}
 	want["pkg/e/e.go:Session.Verify pin"] = 1
 	want["pkg/e/e.go:Client.Login password"] = 1
 	want["pkg/e/e.go:impl.Unlock code"] = 1
+	for _, key := range []string{
+		"Login user", "Login password", "LoginExpr user", "LoginExpr password",
+		"client.Login user", "client.Login password", "Register cb.param1",
+	} {
+		want["pkg/f/f.go:"+key] = 1
+	}
 	if diff := diffSiteCounts(want, got); diff != "" {
 		t.Fatalf("scanner found the wrong strings:\n%s", diff)
 	}
@@ -235,11 +263,11 @@ func (i *impl) Unlock(code string) {}
 // resolve fails the scan instead of being skipped.
 func TestStringCredentialScannerUnresolved(t *testing.T) {
 	for _, tc := range []struct{ name, src, problem string }{
-		{"unknown qualifier", "package a\n\nfunc F(x zz.T) {}\n", "zz.T"},
+		{"unknown qualifier", "package a\n\nfunc F(x zz.T) {}\n", "undefined: zz"},
 		{"unknown type", "package a\n\nfunc F(x Missing) {}\n", "Missing"},
 		{"type missing from a module package", "package a\n\nimport \"example.com/m/pkg/b\"\n\nfunc F(x b.Nope) {}\n", "b.Nope"},
-		{"module package that is not there", "package a\n\nimport \"example.com/m/pkg/gone\"\n\nfunc F(x gone.T) {}\n", "gone.T"},
-		{"name from a dot import outside the module", "package a\n\nimport . \"strings\"\n\nfunc F(x Builder) {}\n", "Builder"},
+		{"module package that is not there", "package a\n\nimport \"example.com/m/pkg/gone\"\n\nfunc F(x gone.T) {}\n", "could not import example.com/m/pkg/gone"},
+		{"name missing from a dot import outside the module", "package a\n\nimport . \"strings\"\n\nfunc F(x Nope) {}\n", "Nope"},
 		{"unknown callback type", "package a\n\nfunc F(cb func(x Missing)) {}\n", "Missing"},
 		{"unknown variable type", "package a\n\nvar V Missing\n", "Missing"},
 		{"unknown function value", "package a\n\nimport \"example.com/m/pkg/b\"\n\nvar V = b.Nope\n", "b.Nope"},
@@ -281,131 +309,69 @@ func writeModule(t *testing.T, files map[string]string) string {
 
 // collectStringSignatures returns "path:function value" for every string that
 // the exported API under root takes or returns. root is the pkg directory of a
-// module whose go.mod is beside it. A type or name the scan cannot resolve is an
-// error, not a skip.
+// module whose go.mod is beside it.
+//
+// The packages are type-checked with go/types, from source, as the compiler
+// sees them on this platform: names, imports, aliases, instantiations, method
+// values and method expressions resolve as they do in a build. A type error in
+// a package under root fails the scan, as does a type it cannot classify.
 func collectStringSignatures(root string) (map[string]int, error) {
-	module, err := modulePath(filepath.Join(filepath.Dir(root), "go.mod"))
+	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	type parsed struct {
-		rel  string
-		file *ast.File
-	}
-	var files []parsed
-	if err := walkGoFiles(root, func(rel string, file *ast.File) {
-		files = append(files, parsed{rel, file})
-	}); err != nil {
+	module := filepath.Dir(root)
+	listed, err := listPackages(module, "./"+filepath.Base(root)+"/...")
+	if err != nil {
 		return nil, err
 	}
-
-	scan := &signatureScan{
-		module:   module,
-		pkgs:     map[string]*sigPackage{},
-		found:    map[string]int{},
-		problems: map[string]bool{},
-		reached:  map[string]sigDecl{},
-	}
-	// The packages, named by their package clause. Internal packages declare
-	// types an exported signature may use, so they are read too.
-	for _, f := range files {
-		dir := module + "/" + path.Dir(f.rel)
-		if scan.pkgs[dir] == nil {
-			scan.pkgs[dir] = &sigPackage{
-				path: dir, name: f.file.Name.Name, internal: strings.Contains("/"+f.rel, "/internal/"),
-				types: map[string]sigDecl{}, funcs: map[string]sigDecl{}, values: map[string]sigDecl{},
-				methods: map[string][]sigMethod{},
-			}
+	loader := &typeLoader{root: root, module: module, listed: listed, byDir: map[string]*listedPackage{}, checked: map[string]*types.Package{}}
+	var paths []string
+	for p, lp := range listed {
+		loader.byDir[lp.Dir] = lp
+		if within(root, lp.Dir) {
+			paths = append(paths, p)
 		}
 	}
-	// What each file declares, in the scope of its imports.
-	scopes := make([]*sigScope, len(files))
-	for i, f := range files {
-		sc := scan.fileScope(module+"/"+path.Dir(f.rel), f.file)
-		scopes[i] = sc
-		for _, decl := range f.file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			switch {
-			case ok && fn.Recv == nil:
-				sc.pkg.funcs[fn.Name.Name] = sigDecl{rel: f.rel, name: fn.Name.Name, expr: fn.Type, scope: sc, key: sc.pkg.path + "." + fn.Name.Name}
-			case ok:
-				recv, _, _ := strings.Cut(funcName(fn), ".")
-				sc.pkg.methods[recv] = append(sc.pkg.methods[recv], sigMethod{f.rel, fn, sc})
-			}
-		}
-		forEachSpec(f.file, func(spec ast.Spec) {
-			switch spec := spec.(type) {
-			case *ast.TypeSpec:
-				sc.pkg.types[spec.Name.Name] = sigDecl{
-					rel: f.rel, name: spec.Name.Name, expr: spec.Type, scope: sc,
-					key: sc.pkg.path + "." + spec.Name.Name, tparams: spec.TypeParams, alias: spec.Assign.IsValid(),
-				}
-			case *ast.ValueSpec:
-				for j, name := range spec.Names {
-					d := sigDecl{rel: f.rel, name: name.Name, expr: spec.Type, scope: sc, key: sc.pkg.path + "." + name.Name}
-					if spec.Type == nil && len(spec.Values) == len(spec.Names) {
-						d.value = spec.Values[j]
-					}
-					sc.pkg.values[name.Name] = d
-				}
-			}
-		})
-	}
+	sort.Strings(paths)
 
-	// The exported API of the packages a consumer can import.
-	for i, f := range files {
-		sc := scopes[i]
-		if sc.pkg.internal {
+	scan := &signatureScan{root: root, module: module, found: map[string]int{}, reached: map[*types.TypeName]bool{}, problems: map[string]bool{}}
+	var pkgs []*types.Package
+	for _, p := range paths {
+		pkg, err := loader.load(p)
+		if err != nil {
+			scan.problems[err.Error()] = true
 			continue
 		}
-		for _, decl := range f.file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				scan.addDecl(f.rel, fn, sc, false, "")
-			}
-		}
-		forEachSpec(f.file, func(spec ast.Spec) {
-			switch spec := spec.(type) {
-			case *ast.TypeSpec:
-				if ast.IsExported(spec.Name.Name) {
-					d := sc.pkg.types[spec.Name.Name]
-					scan.at = f.rel + ":" + d.name
-					if fn, fnScope := scan.funcType(withParams(sc, d.tparams), spec.Type); fn != nil {
-						scan.record(f.rel+":"+d.name, fnScope, fn)
-					}
-					scan.addMembers(f.rel, d.name, d, map[string]bool{}, false)
-				}
-			case *ast.ValueSpec:
-				for _, name := range spec.Names {
-					if !ast.IsExported(name.Name) {
-						continue
-					}
-					scan.at = f.rel + ":" + name.Name
-					d := sc.pkg.values[name.Name]
-					if fn, fnScope := scan.declFuncType(d, 0); fn != nil {
-						scan.add(f.rel, name.Name, fnScope, fn)
-					} else {
-						scan.reachValue(d)
-					}
-				}
-			}
-		})
+		pkgs = append(pkgs, pkg)
 	}
-	// The exported methods of unexported types an exported signature hands out,
-	// until no new type is reached.
-	for done := map[string]bool{}; ; {
-		var next []sigDecl
-		for key, d := range scan.reached {
-			if !done[key] {
-				done[key] = true
-				next = append(next, d)
+	for _, p := range loader.problems {
+		scan.problems[p] = true
+	}
+	// The exported API of the packages a consumer can import.
+	for _, pkg := range pkgs {
+		if !isInternal(pkg.Path()) {
+			scan.addPackage(pkg)
+		}
+	}
+	// The exported methods of unexported types an exported signature takes or
+	// hands out, until no new type is reached.
+	for done := map[*types.TypeName]bool{}; ; {
+		var next []*types.TypeName
+		for obj := range scan.reached {
+			if !done[obj] {
+				done[obj] = true
+				next = append(next, obj)
 			}
 		}
 		if len(next) == 0 {
 			break
 		}
-		sort.Slice(next, func(i, j int) bool { return next[i].key < next[j].key })
-		for _, d := range next {
-			scan.addMembers(d.rel, d.name, d, map[string]bool{}, true)
+		sort.Slice(next, func(i, j int) bool { return next[i].Pos() < next[j].Pos() })
+		for _, obj := range next {
+			if n, ok := obj.Type().(*types.Named); ok {
+				scan.members(scan.rel(obj.Pos()), obj.Name(), n, map[*types.TypeName]bool{}, true)
+			}
 		}
 	}
 
@@ -420,675 +386,444 @@ func collectStringSignatures(root string) (map[string]int, error) {
 	return scan.found, nil
 }
 
-// modulePath reads the module path from a go.mod file.
-func modulePath(gomod string) (string, error) {
-	data, err := os.ReadFile(gomod)
+// listedPackage is what go list reports of a package.
+type listedPackage struct {
+	ImportPath string
+	Dir        string
+	GoFiles    []string
+	CgoFiles   []string
+	ImportMap  map[string]string
+	Standard   bool
+	Module     *struct{ Main bool }
+	Error      *struct{ Err string }
+}
+
+// listPackages lists the packages that match pattern in module, and every
+// package they import, with the files a cgo build compiles. Listing compiles
+// nothing, so no C toolchain or header is needed.
+func listPackages(module, pattern string) (map[string]*listedPackage, error) {
+	cmd := exec.Command("go", "list", "-e", "-deps",
+		"-json=ImportPath,Dir,GoFiles,CgoFiles,ImportMap,Standard,Module,Error", pattern)
+	cmd.Dir = module
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("go list %s: %v\n%s", pattern, err, stderr.String())
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "module" {
-			return strings.Trim(fields[1], `"`), nil
+	listed := map[string]*listedPackage{}
+	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
+		lp := &listedPackage{}
+		if err := dec.Decode(lp); err != nil {
+			return nil, fmt.Errorf("go list %s: %v", pattern, err)
 		}
+		listed[lp.ImportPath] = lp
 	}
-	return "", fmt.Errorf("%s: no module line", gomod)
+	return listed, nil
 }
 
-// forEachSpec visits every package-level type, variable and constant spec.
-func forEachSpec(file *ast.File, visit func(ast.Spec)) {
-	for _, decl := range file.Decls {
-		if gen, ok := decl.(*ast.GenDecl); ok {
-			for _, spec := range gen.Specs {
-				visit(spec)
-			}
-		}
-	}
-}
-
-// signatureScan records the strings in the signatures of a module's exported
-// API. It resolves names as the compiler does, through each file's imports, and
-// reads the module's own packages; a package outside the module is not read.
-type signatureScan struct {
-	module   string
-	pkgs     map[string]*sigPackage // import path -> package
-	found    map[string]int
-	problems map[string]bool
-	reached  map[string]sigDecl // unexported types an exported signature uses
-	at       string             // the declaration being scanned, for problems
-}
-
-// sigPackage is what one of the module's packages declares.
-type sigPackage struct {
-	path, name string
-	internal   bool
-	types      map[string]sigDecl
-	funcs      map[string]sigDecl // expr is the *ast.FuncType
-	values     map[string]sigDecl // expr is the type, or value the initializer
-	methods    map[string][]sigMethod
-}
-
-// sigDecl is a package-level declaration and the scope its names resolve in.
-type sigDecl struct {
-	rel, name, key string
-	expr, value    ast.Expr
-	scope          *sigScope
-	tparams        *ast.FieldList
-	alias          bool // type A = B
-}
-
-// sigMethod is a method declaration.
-type sigMethod struct {
-	rel   string
-	decl  *ast.FuncDecl
-	scope *sigScope
-}
-
-// sigScope resolves the names of one file, or of a generic declaration in it.
-type sigScope struct {
-	pkg     *sigPackage
-	imports map[string]string // name -> import path
-	dots    []string          // dot-imported paths
-	tparams map[string]ast.Expr
-	parent  *sigScope
-}
-
+// typesFset holds the positions of every package checked, and depCache the
+// packages outside the module, which are the same in every scan.
 var (
-	builtinTypes = map[string]bool{
-		"any": true, "bool": true, "byte": true, "comparable": true, "complex64": true, "complex128": true,
-		"error": true, "float32": true, "float64": true, "int": true, "int8": true, "int16": true,
-		"int32": true, "int64": true, "rune": true, "string": true, "uint": true, "uint8": true,
-		"uint16": true, "uint32": true, "uint64": true, "uintptr": true,
-	}
-	builtinValues = map[string]bool{
-		"nil": true, "true": true, "false": true, "iota": true, "append": true, "cap": true, "clear": true,
-		"close": true, "complex": true, "copy": true, "delete": true, "imag": true, "len": true, "make": true,
-		"max": true, "min": true, "new": true, "panic": true, "print": true, "println": true, "real": true,
-		"recover": true,
-	}
-	majorVersionPattern = regexp.MustCompile(`^v[0-9]+$`)
+	typesFset = token.NewFileSet()
+	depCache  = struct {
+		sync.Mutex
+		pkgs map[string]*types.Package
+	}{pkgs: map[string]*types.Package{}}
 )
 
-// fileScope returns the scope of file, in the package with import path dir.
-func (s *signatureScan) fileScope(dir string, file *ast.File) *sigScope {
-	sc := &sigScope{pkg: s.pkgs[dir], imports: map[string]string{}}
-	for _, imp := range file.Imports {
-		p := strings.Trim(imp.Path.Value, "`\"")
-		switch {
-		case imp.Name == nil:
-			if pkg := s.pkgs[p]; pkg != nil {
-				sc.imports[pkg.name] = p
-			} else {
-				sc.imports[defaultImportName(p)] = p
-			}
-		case imp.Name.Name == ".":
-			sc.dots = append(sc.dots, p)
-		case imp.Name.Name != "_":
-			sc.imports[imp.Name.Name] = p
-		}
-	}
-	return sc
+// typeLoader type-checks the listed packages from source, on demand.
+type typeLoader struct {
+	root, module string
+	listed       map[string]*listedPackage
+	byDir        map[string]*listedPackage
+	checked      map[string]*types.Package
+	problems     []string
 }
 
-// defaultImportName guesses the name of a package outside the module from its
-// path, as its package clause usually reads: example.com/go-x/v2 is x.
-func defaultImportName(p string) string {
-	parts := strings.Split(p, "/")
-	name := parts[len(parts)-1]
-	if len(parts) > 1 && majorVersionPattern.MatchString(name) {
-		name = parts[len(parts)-2]
-	}
-	if i := strings.Index(name, ".v"); i > 0 {
-		name = name[:i]
-	}
-	return strings.ReplaceAll(strings.TrimPrefix(name, "go-"), "-", "")
+func (l *typeLoader) Import(path string) (*types.Package, error) {
+	return l.ImportFrom(path, "", 0)
 }
 
-// inModule reports whether the import path p is a package of the module.
-func (s *signatureScan) inModule(p string) bool {
-	return strings.HasPrefix(p+"/", s.module+"/")
-}
-
-// withParams returns sc with the type parameters params in scope.
-func withParams(sc *sigScope, params *ast.FieldList) *sigScope {
-	if params == nil || len(params.List) == 0 {
-		return sc
-	}
-	child := &sigScope{pkg: sc.pkg, imports: sc.imports, dots: sc.dots, tparams: map[string]ast.Expr{}, parent: sc}
-	for _, field := range params.List {
-		for _, name := range field.Names {
-			child.tparams[name.Name] = field.Type
+// ImportFrom resolves path as the package in dir imports it: the standard
+// library vendors some packages under another path.
+func (l *typeLoader) ImportFrom(path, dir string, _ types.ImportMode) (*types.Package, error) {
+	if lp := l.byDir[dir]; lp != nil {
+		if mapped, ok := lp.ImportMap[path]; ok {
+			path = mapped
 		}
 	}
-	return child
+	return l.load(path)
 }
 
-// problem records that expr cannot be resolved where it is written.
-func (s *signatureScan) problem(expr ast.Expr, why string) {
-	s.problems[fmt.Sprintf("%s: %s: %s", s.at, types.ExprString(expr), why)] = true
-}
-
-// lookupType resolves the type name expr. It returns the declaration when the
-// type is the module's, a zero declaration with ok when it is predeclared or
-// outside the module, and records a problem when it cannot be resolved.
-func (s *signatureScan) lookupType(sc *sigScope, expr ast.Expr) (d sigDecl, ok bool) {
-	switch e := expr.(type) {
-	case *ast.Ident:
-		for p := sc; p != nil; p = p.parent {
-			if c, ok := p.tparams[e.Name]; ok {
-				return sigDecl{expr: c, scope: p, key: fmt.Sprintf("%p.%s", p, e.Name)}, true
-			}
-		}
-		if d, ok := sc.pkg.types[e.Name]; ok {
-			return d, true
-		}
-		if builtinTypes[e.Name] {
-			return sigDecl{}, true
-		}
-		for _, p := range sc.dots {
-			pkg := s.pkgs[p]
-			if pkg == nil {
-				s.problem(expr, fmt.Sprintf("may come from the dot import %q, which the scan does not read", p))
-				return sigDecl{}, false
-			}
-			if d, ok := pkg.types[e.Name]; ok {
-				return d, true
-			}
-		}
-		s.problem(expr, "no such type")
-		return sigDecl{}, false
-	case *ast.SelectorExpr:
-		q, ok := e.X.(*ast.Ident)
-		if !ok {
-			break
-		}
-		p, ok := sc.imports[q.Name]
-		if !ok {
-			s.problem(expr, "no import is named "+q.Name)
-			return sigDecl{}, false
-		}
-		if !s.inModule(p) {
-			return sigDecl{}, true
-		}
-		pkg := s.pkgs[p]
-		if pkg == nil {
-			s.problem(expr, fmt.Sprintf("no package %q in the module", p))
-			return sigDecl{}, false
-		}
-		if d, ok := pkg.types[e.Sel.Name]; ok {
-			return d, true
-		}
-		s.problem(expr, fmt.Sprintf("no such type in %q", p))
-		return sigDecl{}, false
+func (l *typeLoader) load(path string) (*types.Package, error) {
+	if path == "unsafe" {
+		return types.Unsafe, nil
 	}
-	s.problem(expr, "not a type name")
-	return sigDecl{}, false
+	if pkg := l.checked[path]; pkg != nil {
+		return pkg, nil
+	}
+	lp := l.listed[path]
+	if lp == nil {
+		return nil, fmt.Errorf("package %s is not listed", path)
+	}
+	scanned := within(l.root, lp.Dir)
+	shared := lp.Standard || (lp.Module != nil && !lp.Module.Main)
+	if shared {
+		depCache.Lock()
+		pkg := depCache.pkgs[lp.Dir]
+		depCache.Unlock()
+		if pkg != nil {
+			l.checked[path] = pkg
+			return pkg, nil
+		}
+	}
+	if lp.Error != nil && (scanned || len(lp.GoFiles)+len(lp.CgoFiles) == 0) {
+		return nil, fmt.Errorf("package %s: %s", path, lp.Error.Err)
+	}
+	cgo := map[string]bool{}
+	for _, name := range lp.CgoFiles {
+		cgo[filepath.Join(lp.Dir, name)] = true
+	}
+	var files []*ast.File
+	for _, name := range append(append([]string{}, lp.GoFiles...), lp.CgoFiles...) {
+		file, err := parser.ParseFile(typesFset, filepath.Join(lp.Dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("package %s: %v", path, err)
+		}
+		files = append(files, file)
+	}
+	conf := types.Config{
+		Importer:         l,
+		FakeImportC:      true, // cgo is not run; the C names are not part of the API
+		IgnoreFuncBodies: true,
+		Error: func(err error) {
+			// Without cgo, the C names, and constants defined from them in a cgo
+			// dependency, have no type or value: code built from them has
+			// errors, and two such constants are "duplicate" unknowns. A type
+			// of the API built from them is still invalid, which hasString
+			// reports.
+			if terr, ok := err.(types.Error); ok && (cgo[typesFset.Position(terr.Pos).Filename] ||
+				strings.HasPrefix(terr.Msg, "duplicate key unknown") || strings.HasPrefix(terr.Msg, "duplicate case unknown")) {
+				return
+			}
+			if scanned {
+				l.problems = append(l.problems, l.describe(err))
+			}
+		},
+	}
+	pkg, _ := conf.Check(path, typesFset, files, nil)
+	l.checked[path] = pkg
+	if shared {
+		depCache.Lock()
+		depCache.pkgs[lp.Dir] = pkg
+		depCache.Unlock()
+	}
+	return pkg, nil
 }
 
-// lookupValue resolves a package-level function, variable or constant name.
-func (s *signatureScan) lookupValue(sc *sigScope, expr ast.Expr) (sigDecl, bool) {
-	find := func(pkg *sigPackage, name string) (sigDecl, bool) {
-		if d, ok := pkg.funcs[name]; ok {
-			return d, true
-		}
-		d, ok := pkg.values[name]
-		return d, ok
+// describe names a type error by its path in the module.
+func (l *typeLoader) describe(err error) string {
+	if terr, ok := err.(types.Error); ok {
+		pos := typesFset.Position(terr.Pos)
+		return fmt.Sprintf("%s:%d: %s", relTo(l.module, pos.Filename), pos.Line, terr.Msg)
 	}
-	switch e := expr.(type) {
-	case *ast.Ident:
-		if d, ok := find(sc.pkg, e.Name); ok {
-			return d, true
-		}
-		for _, p := range sc.dots {
-			if pkg := s.pkgs[p]; pkg != nil {
-				if d, ok := find(pkg, e.Name); ok {
-					return d, true
-				}
-			} else {
-				return sigDecl{}, false // the dot import outside the module
-			}
-		}
-		if !builtinValues[e.Name] && !s.namesType(sc, e) {
-			s.problem(expr, "no such value")
-		}
-	case *ast.SelectorExpr:
-		q, ok := e.X.(*ast.Ident)
-		if !ok {
-			return sigDecl{}, false
-		}
-		p, ok := sc.imports[q.Name]
-		if !ok || !s.inModule(p) {
-			return sigDecl{}, false // a field or method, or outside the module
-		}
-		if pkg := s.pkgs[p]; pkg != nil {
-			if d, ok := find(pkg, e.Sel.Name); ok {
-				return d, true
-			}
-			if _, ok := pkg.types[e.Sel.Name]; ok {
-				return sigDecl{}, false
-			}
-		}
-		s.problem(expr, fmt.Sprintf("no such value in %q", p))
-	}
-	return sigDecl{}, false
+	return err.Error()
 }
 
-// namesType reports, without recording a problem, whether expr names a type.
-func (s *signatureScan) namesType(sc *sigScope, expr ast.Expr) bool {
-	switch e := expr.(type) {
-	case *ast.ParenExpr:
-		return s.namesType(sc, e.X)
-	case *ast.FuncType, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.InterfaceType, *ast.StructType:
-		return true
-	case *ast.Ident:
-		for p := sc; p != nil; p = p.parent {
-			if _, ok := p.tparams[e.Name]; ok {
-				return true
-			}
-		}
-		if _, ok := sc.pkg.types[e.Name]; ok || builtinTypes[e.Name] {
+// within reports whether path is dir or below it.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// relTo returns file relative to dir, with slashes.
+func relTo(dir, file string) string {
+	rel, err := filepath.Rel(dir, file)
+	if err != nil {
+		return file
+	}
+	return filepath.ToSlash(rel)
+}
+
+// isInternal reports whether a consumer outside the module cannot import path.
+func isInternal(path string) bool {
+	for _, part := range strings.Split(path, "/") {
+		if part == "internal" {
 			return true
-		}
-		for _, p := range sc.dots {
-			if pkg := s.pkgs[p]; pkg != nil {
-				if _, ok := pkg.types[e.Name]; ok {
-					return true
-				}
-			}
-		}
-	case *ast.SelectorExpr:
-		if q, ok := e.X.(*ast.Ident); ok {
-			if pkg := s.pkgs[sc.imports[q.Name]]; pkg != nil {
-				_, ok := pkg.types[e.Sel.Name]
-				return ok
-			}
 		}
 	}
 	return false
 }
 
-// addDecl records a function or method declaration, under as when it is set. A
-// method of an unexported type is recorded only when reached is set: the type is
-// handed out, or embedded in one that is.
-func (s *signatureScan) addDecl(rel string, fn *ast.FuncDecl, sc *sigScope, reached bool, as string) {
-	name := funcName(fn)
-	if as == "" {
-		as = rel + ":" + name
-	}
-	s.at = as
-	if fn.Recv == nil {
-		s.add(rel, name, withParams(sc, fn.Type.TypeParams), fn.Type)
-		return
-	}
-	recv, _, _ := strings.Cut(name, ".")
-	d, ok := sc.pkg.types[recv]
-	if !ok || recv == name {
-		s.problem(fn.Recv.List[0].Type, "the receiver is not a type of the package")
-		return
-	}
-	if !ast.IsExported(fn.Name.Name) || (!reached && !ast.IsExported(recv)) {
-		return
-	}
-	// The receiver's type parameters, under the names the receiver gives them.
-	msc := sc
-	if d.tparams != nil {
-		var names []*ast.Ident
-		switch g := typeArgs(fn.Recv.List[0].Type).(type) {
-		case *ast.IndexExpr:
-			names = append(names, identOf(g.Index))
-		case *ast.IndexListExpr:
-			for _, x := range g.Indices {
-				names = append(names, identOf(x))
+// signatureScan collects the strings of the exported API.
+type signatureScan struct {
+	root, module string
+	found        map[string]int
+	reached      map[*types.TypeName]bool
+	problems     map[string]bool
+	at           string // what is being recorded, for a problem
+}
+
+func (s *signatureScan) rel(pos token.Pos) string {
+	return relTo(s.module, typesFset.Position(pos).Filename)
+}
+
+// addPackage records the exported functions, variables and types of pkg.
+func (s *signatureScan) addPackage(pkg *types.Package) {
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		if !obj.Exported() {
+			continue
+		}
+		rel := s.rel(obj.Pos())
+		s.at = rel + ":" + name
+		switch obj := obj.(type) {
+		case *types.Func:
+			s.record(s.at, obj.Signature())
+		case *types.Var:
+			// A variable of function type, whatever its initializer: a
+			// literal, a function, a method value or expression, a call.
+			if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
+				s.reach(obj.Type())
+				s.record(s.at, sig)
+			} else {
+				s.hasString(obj.Type(), map[types.Type]bool{})
+			}
+		case *types.TypeName:
+			if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
+				s.reach(obj.Type())
+				s.record(s.at, sig)
+			}
+			n, ok := types.Unalias(obj.Type()).(*types.Named)
+			switch {
+			case !ok:
+				s.literalMembers(rel, name, obj.Type().Underlying())
+			case !obj.IsAlias():
+				s.members(rel, name, n, map[*types.TypeName]bool{}, true)
+			case !s.covered(n.Origin().Obj()):
+				// An alias of a type that is not listed under its own name.
+				s.members(rel, name, n, map[*types.TypeName]bool{}, true)
 			}
 		}
-		var params []*ast.Field
-		i := 0
-		for _, field := range d.tparams.List {
-			for range field.Names {
-				if i < len(names) {
-					params = append(params, &ast.Field{Names: []*ast.Ident{names[i]}, Type: field.Type})
-				}
-				i++
-			}
-		}
-		msc = withParams(sc, &ast.FieldList{List: params})
 	}
-	s.record(as, msc, fn.Type)
 }
 
-// typeArgs strips the pointer from a receiver type.
-func typeArgs(expr ast.Expr) ast.Expr {
-	if star, ok := expr.(*ast.StarExpr); ok {
-		return star.X
+// covered reports whether a type's methods are listed under its own name, or
+// are not this module's API: an exported type of a package a consumer can
+// import, or a type declared outside root.
+func (s *signatureScan) covered(obj *types.TypeName) bool {
+	if obj.Pkg() == nil || !within(s.root, typesFset.Position(obj.Pos()).Filename) {
+		return true
 	}
-	return expr
+	return obj.Exported() && !isInternal(obj.Pkg().Path())
 }
 
-// identOf returns expr as an identifier, or the blank one.
-func identOf(expr ast.Expr) *ast.Ident {
-	if id, ok := expr.(*ast.Ident); ok {
-		return id
+// reach notes a named type an exported signature uses: when its methods are
+// not listed under its own name, a consumer can still call them.
+func (s *signatureScan) reach(t types.Type) {
+	if n, ok := types.Unalias(t).(*types.Named); ok && !s.covered(n.Origin().Obj()) {
+		s.reached[n.Origin().Obj()] = true
 	}
-	return ast.NewIdent("_")
 }
 
-// addMembers records, under name, the methods a type adds to the API: an
-// interface's, those promoted from an embedded type that is not recorded under
+// members records, under name, the methods a named type adds to the API: an
+// interface's, those promoted from an embedded type that is not listed under
 // its own name, and, when methods is set, the type's declared ones.
-func (s *signatureScan) addMembers(rel, name string, d sigDecl, seen map[string]bool, methods bool) {
-	if d.scope == nil || seen[d.key] {
+func (s *signatureScan) members(rel, name string, n *types.Named, seen map[*types.TypeName]bool, methods bool) {
+	obj := n.Origin().Obj()
+	if seen[obj] {
 		return
 	}
-	seen[d.key] = true
+	seen[obj] = true
 	s.at = rel + ":" + name
-	sc := withParams(d.scope, d.tparams)
-	switch typ := d.expr.(type) {
-	case *ast.InterfaceType:
-		for _, m := range typ.Methods.List {
-			if fn, ok := m.Type.(*ast.FuncType); ok && len(m.Names) == 1 {
-				if ast.IsExported(m.Names[0].Name) {
-					s.record(rel+":"+name+"."+m.Names[0].Name, sc, fn)
-				}
-				continue
-			}
-			s.promote(rel, name, sc, m.Type, seen)
+	s.literalMembers(rel, name, n.Underlying())
+	switch u := n.Underlying().(type) {
+	case *types.Interface:
+		for i := range u.NumEmbeddeds() {
+			s.promote(rel, name, u.EmbeddedType(i), seen)
 		}
-	case *ast.StructType:
-		for _, field := range typ.Fields.List {
-			if len(field.Names) == 0 {
-				s.promote(rel, name, sc, field.Type, seen)
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if f := u.Field(i); f.Embedded() {
+				s.promote(rel, name, f.Type(), seen)
 			}
-		}
-	case *ast.Ident, *ast.SelectorExpr, *ast.ParenExpr, *ast.IndexExpr, *ast.IndexListExpr:
-		// A type defined from another keeps its interface's methods and its
-		// struct's promoted ones; an alias keeps the declared ones too.
-		if td, ok := s.lookupType(sc, typeName(typ)); ok && td.expr != nil && !s.covered(td) {
-			s.addMembers(rel, name, td, seen, d.alias)
 		}
 	}
 	if !methods {
 		return
 	}
-	for _, m := range d.scope.pkg.methods[d.name] {
-		if !ast.IsExported(m.decl.Name.Name) {
+	own := name == obj.Name() && rel == s.rel(obj.Pos())
+	for i := range n.NumMethods() {
+		m := n.Method(i)
+		if !m.Exported() {
 			continue
 		}
-		as := ""
-		if name != d.name || rel != d.rel {
-			as = rel + ":" + name + "." + m.decl.Name.Name
+		key := rel + ":" + name + "." + m.Name()
+		if own {
+			key = s.rel(m.Pos()) + ":" + obj.Name() + "." + m.Name()
 		}
-		s.addDecl(m.rel, m.decl, m.scope, true, as)
+		s.record(key, m.Signature())
 		s.at = rel + ":" + name
 	}
 }
 
-// typeName strips the parentheses, pointer and instantiation from a named type.
-func typeName(expr ast.Expr) ast.Expr {
-	for {
-		switch e := expr.(type) {
-		case *ast.ParenExpr:
-			expr = e.X
-		case *ast.StarExpr:
-			expr = e.X
-		case *ast.IndexExpr:
-			expr = e.X
-		case *ast.IndexListExpr:
-			expr = e.X
-		default:
-			return expr
+// literalMembers records the methods an interface declares itself.
+func (s *signatureScan) literalMembers(rel, name string, t types.Type) {
+	if iface, ok := t.(*types.Interface); ok {
+		for i := range iface.NumExplicitMethods() {
+			if m := iface.ExplicitMethod(i); m.Exported() {
+				s.record(rel+":"+name+"."+m.Name(), m.Signature())
+			}
 		}
 	}
 }
 
-// covered reports whether a type is recorded under its own name: it is
-// exported, in a package a consumer can import.
-func (s *signatureScan) covered(d sigDecl) bool {
-	return ast.IsExported(d.name) && !d.scope.pkg.internal
-}
-
-// reach notes an unexported type that an exported signature uses: a consumer
-// can call its exported methods.
-func (s *signatureScan) reach(d sigDecl) {
-	if d.name != "" && d.scope != nil && !s.covered(d) {
-		s.reached[d.key] = d
+// promote records the methods an embedded type promotes into name. A type
+// listed under its own name, or declared outside the module, is not repeated.
+func (s *signatureScan) promote(rel, name string, t types.Type, seen map[*types.TypeName]bool) {
+	t = types.Unalias(t)
+	if p, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(p.Elem())
 	}
-}
-
-// reachValue notes the type of an exported variable that is not a function.
-func (s *signatureScan) reachValue(d sigDecl) {
-	expr := d.expr
-	if expr == nil {
-		expr = d.value
-		if u, ok := expr.(*ast.UnaryExpr); ok {
-			expr = u.X
+	switch t := t.(type) {
+	case *types.Named:
+		if !s.covered(t.Origin().Obj()) {
+			s.members(rel, name, t, seen, true)
 		}
-		lit, ok := expr.(*ast.CompositeLit)
-		if !ok || lit.Type == nil {
-			return
-		}
-		expr = lit.Type
+	case *types.Interface: // an interface literal embedded in an interface
+		s.literalMembers(rel, name, t)
 	}
-	s.hasString(d.scope, expr, map[string]bool{})
 }
 
-// promote records the methods an embedded type promotes into name. An exported
-// embedded type is recorded under its own name instead.
-func (s *signatureScan) promote(rel, name string, sc *sigScope, expr ast.Expr, seen map[string]bool) {
-	switch expr.(type) {
-	case *ast.UnaryExpr, *ast.BinaryExpr: // a constraint's type set
-		return
-	}
-	d, ok := s.lookupType(sc, typeName(expr))
-	if !ok || d.expr == nil || s.covered(d) {
-		return
-	}
-	s.addMembers(rel, name, d, seen, true)
+// record records the strings in sig's parameters and results under function.
+func (s *signatureScan) record(function string, sig *types.Signature) {
+	s.addSignature(function, "", sig, map[*types.Signature]bool{})
 }
 
-// add records the strings fn takes or returns, if every part of name is
-// exported.
-func (s *signatureScan) add(rel, name string, sc *sigScope, fn *ast.FuncType) {
-	for _, part := range strings.Split(name, ".") {
-		if !ast.IsExported(part) {
-			return
-		}
-	}
-	s.record(rel+":"+name, sc, fn)
+func (s *signatureScan) addSignature(function, prefix string, sig *types.Signature, seen map[*types.Signature]bool) {
+	s.addVars(function, prefix, "param", sig.Params(), seen)
+	s.addVars(function, prefix, "result", sig.Results(), seen)
 }
 
-// record records the strings in fn's parameters and results under function.
-func (s *signatureScan) record(function string, sc *sigScope, fn *ast.FuncType) {
-	s.addFunc(function, "", sc, fn, map[token.Pos]bool{})
-}
-
-// addFunc records the strings in fn's parameters and results, each under
-// prefix and its name.
-func (s *signatureScan) addFunc(function, prefix string, sc *sigScope, fn *ast.FuncType, seen map[token.Pos]bool) {
-	s.addFields(function, prefix, "param", sc, fn.Params, seen)
-	s.addFields(function, prefix, "result", sc, fn.Results, seen)
-}
-
-// addFields records each string in fields under its name, or under its kind and
+// addVars records each string in vars under its name, or under its kind and
 // position when it has none. A callback is not recorded as a whole: each string
 // it takes or returns is, as "callback.name", so that a string added to a
 // reviewed callback is new.
-func (s *signatureScan) addFields(function, prefix, kind string, sc *sigScope, fields *ast.FieldList, seen map[token.Pos]bool) {
-	if fields == nil {
-		return
-	}
-	position := 0
-	for _, field := range fields.List {
-		names := field.Names
-		if len(names) == 0 {
-			names = []*ast.Ident{ast.NewIdent("_")}
+func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple, seen map[*types.Signature]bool) {
+	for i := range vars.Len() {
+		v := vars.At(i)
+		value := v.Name()
+		if value == "" || value == "_" {
+			value = fmt.Sprintf("%s%d", kind, i+1)
 		}
-		for _, name := range names {
-			position++
-			value := name.Name
-			if value == "_" {
-				value = fmt.Sprintf("%s%d", kind, position)
+		if cb, ok := v.Type().Underlying().(*types.Signature); ok {
+			s.reach(v.Type())
+			if !seen[cb] { // a recursive function type
+				seen[cb] = true
+				s.addSignature(function, prefix+value+".", cb, seen)
+				delete(seen, cb)
 			}
-			if fn, fnScope := s.funcType(sc, field.Type); fn != nil {
-				if !seen[fn.Pos()] { // a recursive function type
-					seen[fn.Pos()] = true
-					s.addFunc(function, prefix+value+".", fnScope, fn, seen)
-					delete(seen, fn.Pos())
-				}
-				continue
-			}
-			if s.hasString(sc, field.Type, map[string]bool{}) {
-				s.found[function+" "+prefix+value]++
-			}
+			continue
+		}
+		if s.hasString(v.Type(), map[types.Type]bool{}) {
+			s.found[function+" "+prefix+value]++
 		}
 	}
 }
 
-// funcType returns the signature expr denotes when it is a function type, a
-// literal or one of the module's named types, and the scope its names resolve
-// in.
-func (s *signatureScan) funcType(sc *sigScope, expr ast.Expr) (*ast.FuncType, *sigScope) {
-	for range 16 { // a chain of named types; a cycle is not a function type
-		switch e := expr.(type) {
-		case *ast.ParenExpr:
-			expr = e.X
-			continue
-		case *ast.FuncType:
-			return e, sc
-		case *ast.IndexExpr: // an instantiation: its constraint's, not its argument's
-			expr = e.X
-			continue
-		case *ast.IndexListExpr:
-			expr = e.X
-			continue
-		case *ast.Ident, *ast.SelectorExpr:
-			d, ok := s.lookupType(sc, e)
-			if !ok || d.expr == nil {
-				return nil, nil
-			}
-			s.reach(d)
-			sc, expr = withParams(d.scope, d.tparams), d.expr
-			continue
-		}
-		return nil, nil
-	}
-	return nil, nil
-}
-
-// declFuncType returns the signature of a package-level function, or of a
-// variable whose type or initializer is a function.
-func (s *signatureScan) declFuncType(d sigDecl, depth int) (*ast.FuncType, *sigScope) {
-	switch {
-	case d.scope == nil || depth > 16:
-		return nil, nil
-	case d.expr != nil:
-		if fn, ok := d.expr.(*ast.FuncType); ok && d.scope.pkg.funcs[d.name].key == d.key {
-			return fn, withParams(d.scope, fn.TypeParams)
-		}
-		return s.funcType(d.scope, d.expr)
-	case d.value != nil:
-		return s.valueFuncType(d.scope, d.value, depth+1)
-	}
-	return nil, nil
-}
-
-// valueFuncType returns the signature of an initializer that is a function
-// value: a literal, a function or function variable of the module, a conversion
-// to a function type, or a call of a function whose one result is a function.
-func (s *signatureScan) valueFuncType(sc *sigScope, value ast.Expr, depth int) (*ast.FuncType, *sigScope) {
-	switch v := value.(type) {
-	case *ast.ParenExpr:
-		return s.valueFuncType(sc, v.X, depth)
-	case *ast.FuncLit:
-		return v.Type, sc
-	case *ast.Ident, *ast.SelectorExpr:
-		if d, ok := s.lookupValue(sc, v); ok {
-			return s.declFuncType(d, depth+1)
-		}
-	case *ast.CallExpr:
-		if s.namesType(sc, v.Fun) {
-			return s.funcType(sc, v.Fun) // a conversion
-		}
-		if called, calledScope := s.valueFuncType(sc, v.Fun, depth+1); called != nil &&
-			called.Results != nil && len(called.Results.List) == 1 && len(called.Results.List[0].Names) <= 1 {
-			return s.funcType(calledScope, called.Results.List[0].Type)
-		}
-	}
-	return nil, nil
-}
-
-// hasString reports whether expr is or is built from string. It follows the
-// module's named types, except into structs and interfaces, and resolves every
-// name it meets, so that one it cannot resolve is a problem, not a skip.
-func (s *signatureScan) hasString(sc *sigScope, expr ast.Expr, seen map[string]bool) bool {
-	some := func(exprs ...ast.Expr) bool {
+// hasString reports whether t is or is built from string. It follows named
+// types, except into structs and interfaces, and every type argument. A type it
+// cannot classify is a problem, not a skip.
+func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
+	some := func(ts ...types.Type) bool {
 		found := false
-		for _, x := range exprs {
-			if s.hasString(sc, x, seen) {
+		for _, x := range ts {
+			if s.hasString(x, seen) {
 				found = true
 			}
 		}
 		return found
 	}
-	fieldTypes := func(lists ...*ast.FieldList) []ast.Expr {
-		var exprs []ast.Expr
-		for _, list := range lists {
-			if list != nil {
-				for _, field := range list.List {
-					exprs = append(exprs, field.Type)
-				}
-			}
+	vars := func(tuple *types.Tuple) []types.Type {
+		var ts []types.Type
+		for i := range tuple.Len() {
+			ts = append(ts, tuple.At(i).Type())
 		}
-		return exprs
+		return ts
 	}
 
-	switch e := expr.(type) {
-	case nil:
-		return false
-	case *ast.Ident, *ast.SelectorExpr:
-		if id, ok := e.(*ast.Ident); ok && id.Name == "string" {
-			return true
+	switch t := t.(type) {
+	case *types.Basic:
+		if t.Kind() == types.Invalid {
+			break
 		}
-		d, ok := s.lookupType(sc, e)
-		if !ok || d.expr == nil || seen[d.key] {
+		return t.Info()&types.IsString != 0
+	case *types.Alias:
+		return some(types.Unalias(t))
+	case *types.Named:
+		if seen[t] {
 			return false
 		}
-		seen[d.key] = true
-		switch d.expr.(type) {
-		case *ast.StructType, *ast.InterfaceType:
-			if d.name != "" { // a named struct or interface, not a constraint
-				s.reach(d)
-				return false
-			}
+		seen[t] = true
+		s.reach(t)
+		var args []types.Type
+		for i := range t.TypeArgs().Len() {
+			args = append(args, t.TypeArgs().At(i))
 		}
-		s.reach(d)
-		return s.hasString(withParams(d.scope, d.tparams), d.expr, seen)
-	case *ast.ParenExpr:
-		return some(e.X)
-	case *ast.StarExpr:
-		return some(e.X)
-	case *ast.UnaryExpr: // ~T in a constraint
-		return some(e.X)
-	case *ast.BinaryExpr: // A | B in a constraint
-		return some(e.X, e.Y)
-	case *ast.ArrayType: // not its length
-		return some(e.Elt)
-	case *ast.Ellipsis:
-		return some(e.Elt)
-	case *ast.MapType:
-		return some(e.Key, e.Value)
-	case *ast.ChanType:
-		return some(e.Value)
-	case *ast.IndexExpr:
-		return some(e.X, e.Index)
-	case *ast.IndexListExpr:
-		return some(append([]ast.Expr{e.X}, e.Indices...)...)
-	case *ast.FuncType:
-		return some(fieldTypes(e.TypeParams, e.Params, e.Results)...)
-	case *ast.StructType:
-		return some(fieldTypes(e.Fields)...)
-	case *ast.InterfaceType:
-		return some(fieldTypes(e.Methods)...)
+		found := some(args...)
+		switch t.Underlying().(type) {
+		case *types.Struct, *types.Interface:
+			return found
+		}
+		return some(t.Underlying()) || found
+	case *types.TypeParam:
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		return some(t.Constraint())
+	case *types.Pointer:
+		return some(t.Elem())
+	case *types.Slice:
+		return some(t.Elem())
+	case *types.Array:
+		return some(t.Elem())
+	case *types.Map:
+		return some(t.Key(), t.Elem())
+	case *types.Chan:
+		return some(t.Elem())
+	case *types.Signature:
+		ts := append(vars(t.Params()), vars(t.Results())...)
+		for i := range t.TypeParams().Len() {
+			ts = append(ts, t.TypeParams().At(i).Constraint())
+		}
+		return some(ts...)
+	case *types.Struct:
+		var ts []types.Type
+		for i := range t.NumFields() {
+			ts = append(ts, t.Field(i).Type())
+		}
+		return some(ts...)
+	case *types.Interface:
+		var ts []types.Type
+		for i := range t.NumExplicitMethods() {
+			ts = append(ts, t.ExplicitMethod(i).Type())
+		}
+		for i := range t.NumEmbeddeds() {
+			ts = append(ts, t.EmbeddedType(i))
+		}
+		return some(ts...)
+	case *types.Union:
+		var ts []types.Type
+		for i := range t.Len() {
+			ts = append(ts, t.Term(i).Type())
+		}
+		return some(ts...)
 	}
-	s.problem(expr, "not a type the scan can read")
+	s.problems[fmt.Sprintf("%s: a type the scan cannot classify: %v", s.at, t)] = true
 	return false
 }
 
