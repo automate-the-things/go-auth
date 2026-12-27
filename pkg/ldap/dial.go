@@ -61,25 +61,35 @@ func parseTarget(rawURL string) (target, error) {
 }
 
 func parseSocketTarget(rest string) (target, error) {
-	// The authority, up to the first "/", "?" or "#", may carry the socket
-	// path percent-encoded; net/url refuses that in a host, so it is
-	// unescaped here. The rest is parsed by net/url: the path is unescaped,
-	// a query or fragment is not part of the socket name, and a malformed
-	// escape is an error.
-	end := strings.IndexAny(rest, "/?#")
-	if end < 0 {
-		end = len(rest)
+	// A query or fragment would be dropped silently, and a client that
+	// treats it as part of the path would reach another socket: neither is
+	// accepted.
+	if strings.ContainsAny(rest, "?#") {
+		return target{}, fmt.Errorf("%w: a query or fragment is not allowed", ErrInvalidLDAPIURL)
 	}
-	socket, err := url.PathUnescape(rest[:end])
+	// The authority, up to the first "/", may carry the socket path
+	// percent-encoded; net/url refuses that in a host, so it is unescaped
+	// here. It must name an absolute path: anything else is a host, which a
+	// Unix socket does not have.
+	authority, path, hasPath := strings.Cut(rest, "/")
+	socket, err := url.PathUnescape(authority)
 	if err != nil {
-		return target{}, err
+		return target{}, fmt.Errorf("%w: %w", ErrInvalidLDAPIURL, err)
 	}
-	u, err := url.Parse("ldapi://" + rest[end:])
-	if err != nil {
-		return target{}, err
+	if socket != "" && !strings.HasPrefix(socket, "/") {
+		return target{}, fmt.Errorf("%w: a host is not allowed, encode the socket path or give it as the path", ErrInvalidLDAPIURL)
 	}
-	if socket == "" && u.Path != "/" {
-		socket = u.Path
+	// The path is unescaped by net/url, which refuses a malformed escape. It
+	// names the socket when the authority does not; after an encoded socket
+	// path it is the base DN and is ignored.
+	if hasPath {
+		u, err := url.Parse("ldapi:///" + path)
+		if err != nil {
+			return target{}, fmt.Errorf("%w: %w", ErrInvalidLDAPIURL, err)
+		}
+		if socket == "" && u.Path != "/" {
+			socket = u.Path
+		}
 	}
 	if socket == "" {
 		socket = defaultLDAPISocket
