@@ -71,6 +71,7 @@ See [Credentials](../credential-memory/engineering.md#ownership-rules) for the o
 | `ErrNilAuthenticator` | `Authenticate` on a nil receiver |
 | `ErrClosed` | `Authenticate` after `Close` |
 | `ErrMissingOTP` | The OTP is nil or destroyed |
+| `ErrInvalidEndpoint` | `HTTPValidator.Validate`: the endpoint does not parse, or its query repeats a key that the client does not set itself. For a repeated key, the message names it |
 | `ErrInvalidOTP` | `HTTPValidator`: the response status is anything but `OK` |
 | `ErrResponseNonceMismatch` | `HTTPValidator`: the response carries another nonce |
 | `ErrResponseOTPMismatch` | `HTTPValidator`: the response carries another OTP |
@@ -84,11 +85,14 @@ A destroyed enclave also matches `enclave.ErrEnclaveDestroyed`. After
 `SetSystemValidator(nil)`, a nil `validator` gives an untyped `yubikey: system
 validator unavailable; configure a validator implementation`.
 
-`HTTPValidator` has three properties to know about:
+`HTTPValidator` has four properties to know about:
 
+- YubiCloud refuses its requests, so every login gives `ErrInvalidOTP`. The
+  nonce is sent in base64, but the service accepts only letters and digits. See
+  [#109](https://github.com/jeremyhahn/go-auth/issues/109).
 - `ErrInvalidOTP` covers every refusal: a bad or replayed OTP, an unknown client
-  ID, a rejected request signature, or a service fault. The service's status
-  text is not reported.
+  ID, a rejected request signature or nonce, or a service fault. The service's
+  status text is not reported.
 - It does not look at the HTTP status code. An error page without a `status=OK`
   line gives `ErrInvalidOTP`.
 - Transport errors are not wrapped in an error of this package. A timeout
@@ -116,11 +120,13 @@ signed with your key.
   that refuses the request.
 - `TestValidateReplyChecks` fails each check of the response in turn, and
   `TestValidateEndpointWithQuery` covers an endpoint with a query string.
+- `TestValidateRejectsMalformedEndpoint` and
+  `TestValidateRejectsRepeatedEndpointKey` cover `ErrInvalidEndpoint`.
 - `TestFIPSActivationRefusesYubiCloud` runs the test binary again with
   `GODEBUG=fips140=only`.
 - `make yubikey-integration-test` runs the same package tests with the
   `integration` tag, which adds none. Outside the package,
   `TestPKCS11FallbackToYubiKey` in `test/integration/auth` runs a YubiKey login
   through the login service with a fake validator.
-- No test contacts YubiCloud. Compatibility with the live service is not
-  covered.
+- No test contacts YubiCloud, and the test servers do not check the format of the
+  nonce. Compatibility with the live service is not covered.
