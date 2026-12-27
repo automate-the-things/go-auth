@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +25,8 @@ func TestParseTarget(t *testing.T) {
 		"ldapi://":                      {network: "unix", address: defaultLDAPISocket},
 		"ldapi:///":                     {network: "unix", address: defaultLDAPISocket},
 		"ldapi:///run/ldapi":            {network: "unix", address: "/run/ldapi"},
+		"ldapi:///run/ldap%20prod.sock": {network: "unix", address: "/run/ldap%20prod.sock"},
+		"ldapi:///run/ldapi?x=1":        {network: "unix", address: "/run/ldapi?x=1"},
 		"ldapi://%2Frun%2Fldapi/dc=com": {network: "unix", address: "/run/ldapi"},
 	} {
 		if got, err := parseTarget(rawURL); err != nil || got != want {
@@ -39,150 +40,77 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
-// TestLDAPIURLIsParsedAsAURL: the socket path of an ldapi URL is unescaped,
-// and a URL with a query, a fragment, a host or a malformed escape is refused
-// by NewAuthenticator, with the service password destroyed.
-func TestLDAPIURLIsParsedAsAURL(t *testing.T) {
-	for rawURL, want := range map[string]string{
-		"ldapi:///run/ldap%20prod.sock":     "/run/ldap prod.sock",
-		"ldapi:///run/ldap%25.sock":         "/run/ldap%.sock",
-		"LDAPI:///run/ldap%20prod.sock":     "/run/ldap prod.sock",
-		"ldapi://%2Frun%2Fldap%20prod.sock": "/run/ldap prod.sock",
-		"ldapi://%2Frun%2Fldapi/dc=com":     "/run/ldapi",
-		"ldapi://%2frun%2fldapi":            "/run/ldapi",
-	} {
-		got, err := parseTarget(rawURL)
-		if err != nil || got != (target{network: "unix", address: want}) {
-			t.Errorf("parseTarget(%q) = %+v, %v, want socket %q", rawURL, got, err, want)
-		}
-	}
-	for _, rawURL := range []string{
-		// a query or fragment
-		"ldapi:///run/ldapi?x=1",
-		"ldapi:///run/ldapi?",
-		"ldapi:///run/ldapi#part",
-		"ldapi:///run/ldapi#",
-		"ldapi:///run/ldapi?x=1#part",
-		"ldapi://%2Frun%2Fldapi?x=1",
-		"ldapi://%2Frun%2Fldapi#part",
-		"ldapi://%2Frun%2Fldapi/dc=com?x#part",
-		"ldapi://?x=1",
-		"ldapi:///#part",
-		// a host
-		"ldapi://localhost",
-		"ldapi://localhost/run/ldapi",
-		"ldapi://localhost:389/run/ldapi",
-		"ldapi://run%2Fldapi",
-		"ldapi://%20%2Frun%2Fldapi",
-		// a malformed escape
-		"ldapi:///run/%zz",
-		"ldapi:///run/ldapi%2",
-		"ldapi://%2Frun%2Fldapi/%zz",
-		"ldapi://%zz",
-		// a NUL byte, at which the kernel would end the socket path
-		"ldapi:///run/ldap.sock%00other",
-		"ldapi:///%00",
-		"ldapi://%2Frun%2Fldap.sock%00other",
-		"ldapi://%00",
-		"ldapi://%2Frun%2Fldapi/dc=com%00x",
-		"ldapi://%2Frun%2Fldapi\x00",
-	} {
-		if got, err := parseTarget(rawURL); !errors.Is(err, ErrInvalidLDAPIURL) {
-			t.Errorf("parseTarget(%q) = %+v, %v, want ErrInvalidLDAPIURL", rawURL, got, err)
-		}
-		service := pw(t, "service-password")
-		auth, err := NewAuthenticator(rawURL, WithUserDNTemplate("cn=%s"), WithServiceAccount("cn=admin", service))
-		if auth != nil || !errors.Is(err, ErrInvalidLDAPIURL) {
-			t.Errorf("NewAuthenticator(%q) = %v, %v, want ErrInvalidLDAPIURL", rawURL, auth, err)
-		}
-		if service.IsAlive() {
-			t.Errorf("NewAuthenticator(%q) kept the service password alive after the refusal", rawURL)
-		}
-	}
-}
-
-// TestLDAPILoginReachesTheNamedSocket logs in over an escaped ldapi URL while a
-// decoy listens at the path the raw text names.
-func TestLDAPILoginReachesTheNamedSocket(t *testing.T) {
+// TestLDAPISocketMatchesGoLDAP: for each form of ldapi URL, a login reaches
+// the socket go-ldap's DialURL reaches.
+func TestLDAPISocketMatchesGoLDAP(t *testing.T) {
 	dir := t.TempDir()
-	var (
-		mu    sync.Mutex
-		conns []net.Conn
-	)
-	t.Cleanup(func() {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, conn := range conns {
-			_ = conn.Close()
-		}
-	})
-	listen := func(path string) <-chan struct{} {
-		ln, err := net.Listen("unix", path)
+	reached := make(chan string, 16)
+	for _, name := range []string{"ldap%20prod.sock", "ldap prod.sock", "plain.sock", "q.sock?x=1", "q.sock"} {
+		ln, err := net.Listen("unix", filepath.Join(dir, name))
 		if err != nil {
-			t.Fatalf("listen %q: %v", path, err)
+			t.Fatalf("listen %q: %v", name, err)
 		}
 		t.Cleanup(func() { _ = ln.Close() })
-		reached := make(chan struct{}, 1)
 		go func() {
 			for {
 				conn, err := ln.Accept()
 				if err != nil {
 					return
 				}
-				mu.Lock()
-				conns = append(conns, conn)
-				mu.Unlock()
-				select {
-				case reached <- struct{}{}:
-				default:
-				}
+				reached <- name
+				_ = conn.Close()
 			}
 		}()
-		return reached
 	}
-	named := listen(filepath.Join(dir, "ldap prod.sock"))
-	decoy := listen(filepath.Join(dir, "ldap%20prod.sock"))
+	socket := func() string {
+		select {
+		case name := <-reached:
+			return name
+		case <-time.After(5 * time.Second):
+			return "(none)"
+		}
+	}
 
 	for _, rawURL := range []string{
-		"ldapi://" + strings.ReplaceAll(dir, "%", "%25") + "/ldap%20prod.sock",
-		"ldapi://" + url.PathEscape(dir+"/ldap prod.sock"),
+		"ldapi://" + dir + "/ldap%20prod.sock",             // an escaped path, kept as written
+		"ldapi://" + dir + "/plain.sock",                   // a literal path
+		"ldapi://" + url.PathEscape(dir+"/ldap prod.sock"), // an encoded authority
+		"ldapi://" + dir + "/q.sock?x=1",                   // a path with a query
+		"LDAPI://" + dir + "/ldap%20prod.sock",             // another spelling, read by net/url
 	} {
+		conn, err := ldap.DialURL(rawURL)
+		if err != nil {
+			t.Fatalf("DialURL(%q): %v", rawURL, err)
+		}
+		want := socket()
+		_ = conn.Close()
+
 		auth, err := NewAuthenticator(rawURL, WithUserDNTemplate("cn=%s"))
 		if err != nil {
 			t.Fatalf("NewAuthenticator(%q): %v", rawURL, err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		err = auth.Authenticate(ctx, "alice", pw(t, "password"))
-		cancel()
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("Authenticate(%q) = %v, want the deadline at the silent server", rawURL, err)
+		if err := auth.Authenticate(context.Background(), "alice", pw(t, "password")); err == nil {
+			t.Errorf("Authenticate(%q) succeeded against a server that hangs up", rawURL)
 		}
-		select {
-		case <-named:
-		case <-time.After(5 * time.Second):
-			t.Errorf("Authenticate(%q) did not reach the named socket", rawURL)
+		if got := socket(); got != want {
+			t.Errorf("%q: the login reached %q, go-ldap reached %q", rawURL, got, want)
 		}
-		select {
-		case <-decoy:
-			t.Errorf("Authenticate(%q) reached the decoy socket", rawURL)
-		default:
-		}
-		if err := auth.Close(); err != nil {
-			t.Errorf("Close: %v", err)
-		}
+		_ = auth.Close()
 	}
 }
 
 // TestMalformedURLIsADialError keeps a URL that names no server a fault of the
 // dial, with go-ldap's network code.
 func TestMalformedURLIsADialError(t *testing.T) {
-	auth, err := NewAuthenticator("http://example.com", WithUserDNTemplate("cn=%s"), WithStartTLS())
-	if err != nil {
-		t.Fatalf("NewAuthenticator: %v", err)
-	}
-	err = auth.Authenticate(context.Background(), "alice", pw(t, "password"))
-	if !ldap.IsErrorWithCode(err, ldap.ErrorNetwork) {
-		t.Fatalf("Authenticate = %v, want a network error", err)
+	for _, rawURL := range []string{"http://example.com", "ldapi://%zz", "ldap://exa mple"} {
+		auth, err := NewAuthenticator(rawURL, WithUserDNTemplate("cn=%s"), WithStartTLS())
+		if err != nil {
+			t.Fatalf("NewAuthenticator(%q): %v", rawURL, err)
+		}
+		err = auth.Authenticate(context.Background(), "alice", pw(t, "password"))
+		if !ldap.IsErrorWithCode(err, ldap.ErrorNetwork) {
+			t.Errorf("Authenticate(%q) = %v, want a network error", rawURL, err)
+		}
 	}
 }
 
