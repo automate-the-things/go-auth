@@ -329,6 +329,36 @@ func F(e enclaveLike) {
 			want: map[string]int{"F": 1},
 		},
 		{
+			name: "array length in a type declaration",
+			src: `import ` + helperImport + `
+type Buf [unsafe.Sizeof(credential.WithBytes)]byte
+type Pair[T [unsafe.Sizeof(credential.WithTransientString)]int] struct{ a [len([1]int{0}) + int(unsafe.Sizeof(credential.WithBytes))]byte }`,
+			want: map[string]int{"Buf": 1, "Pair": 2},
+		},
+		{
+			name: "function signature, method signature and type parameters",
+			src: `import ` + helperImport + `
+func F(a [unsafe.Sizeof(credential.WithBytes)]byte) (b [unsafe.Sizeof(credential.WithTransientString)]byte) { return }
+func (r *R) M(a [unsafe.Sizeof(credential.WithBytes)]byte) {}
+func G[T [unsafe.Sizeof(credential.WithBytes)]int]() {}`,
+			want: map[string]int{"F": 2, "R.M": 1, "G": 1},
+		},
+		{
+			name: "variable type and constant",
+			src: `import ` + helperImport + `
+var v [unsafe.Sizeof(credential.WithBytes)]byte
+const c = unsafe.Sizeof(credential.WithTransientString)`,
+			want: map[string]int{"v": 1, "c": 1},
+		},
+		{
+			name: "declaring the helpers and fields named like them is not a site",
+			src: `import . ` + helperImport + `
+type T struct{ WithBytes int }
+type I interface{ WithTransientString() }
+func g(WithBytes int) {}`,
+			want: map[string]int{},
+		},
+		{
 			name: "declaring the method is not a site",
 			src: `type borrower interface{ WithBytes(func([]byte) error) error }
 func (t T) WithBytes(fn func([]byte) error) error { return nil }`,
@@ -376,25 +406,41 @@ func collectPlaintextSites(root string) (map[string]int, error) {
 			importErr = cmp.Or(importErr, err)
 			return
 		}
+		// Every part of a declaration counts: receiver, type parameters,
+		// signature and body of a function; the type and values of a variable
+		// or constant; a type's parameters and definition. A site outside a
+		// body is named by what is declared. Declared names are not uses.
 		for _, decl := range file.Decls {
 			switch decl := decl.(type) {
 			case *ast.FuncDecl:
+				site := rel + ":" + funcName(decl)
+				if decl.Recv != nil {
+					helpers.count(sites, site, decl.Recv)
+				}
+				helpers.count(sites, site, decl.Type)
 				if decl.Body != nil {
-					helpers.count(sites, rel+":"+funcName(decl), decl.Body)
+					helpers.count(sites, site, decl.Body)
 				}
 			case *ast.GenDecl:
 				for _, spec := range decl.Specs {
-					vars, ok := spec.(*ast.ValueSpec)
-					if !ok {
-						continue
-					}
-					for i, value := range vars.Values {
-						// One call can initialize several variables; name the first.
-						name := vars.Names[0]
-						if len(vars.Names) == len(vars.Values) {
-							name = vars.Names[i]
+					switch spec := spec.(type) {
+					case *ast.TypeSpec:
+						if spec.TypeParams != nil {
+							helpers.count(sites, rel+":"+spec.Name.Name, spec.TypeParams)
 						}
-						helpers.count(sites, rel+":"+name.Name, value)
+						helpers.count(sites, rel+":"+spec.Name.Name, spec.Type)
+					case *ast.ValueSpec:
+						if spec.Type != nil {
+							helpers.count(sites, rel+":"+spec.Names[0].Name, spec.Type)
+						}
+						for i, value := range spec.Values {
+							// One call can initialize several variables; name the first.
+							name := spec.Names[0]
+							if len(spec.Names) == len(spec.Values) {
+								name = spec.Names[i]
+							}
+							helpers.count(sites, rel+":"+name.Name, value)
+						}
 					}
 				}
 			}
@@ -479,6 +525,10 @@ func (h helperNames) count(sites map[string]int, site string, node ast.Node) {
 			}
 			// Only the operand: the selected name is not a bare identifier.
 			h.count(sites, site, n.X)
+			return false
+		case *ast.Field:
+			// A field's or parameter's names are declared, not used.
+			h.count(sites, site, n.Type)
 			return false
 		case *ast.Ident:
 			if h.bare && plaintextHelpers[n.Name] {

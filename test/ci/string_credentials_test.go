@@ -436,6 +436,52 @@ func Start() *List[string] { return nil }
 	}
 }
 
+// TestStringCredentialScannerPromoted holds that the methods a struct
+// promotes from an embedded type, an interface or a struct, exported or not,
+// by value or by pointer, are scanned as the struct's own.
+func TestStringCredentialScannerPromoted(t *testing.T) {
+	got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": `package g
+
+type checker interface{ Check(password string) error }
+
+type Login struct{ checker }
+
+type store struct{}
+
+func (store) Save(pin string) {}
+
+func (*store) Load() (seed string) { return "" }
+
+type ByValue struct{ store }
+
+type ByPointer struct{ *store }
+
+type Opener interface{ Open(code string) }
+
+type Session struct{ Opener }
+
+type deep struct{ ByPointer }
+
+func Deep() deep { return deep{} }
+`}))
+	if err != nil {
+		t.Fatalf("scan fixture: %v", err)
+	}
+	for _, want := range []string{
+		"pkg/g/g.go:Login.Check param1=password string",
+		"pkg/g/g.go:ByValue.Save param1=pin string",
+		"pkg/g/g.go:ByValue.Load result1=seed string",
+		"pkg/g/g.go:ByPointer.Save param1=pin string",
+		"pkg/g/g.go:ByPointer.Load result1=seed string",
+		"pkg/g/g.go:Session.Open param1=code string",
+		"pkg/g/g.go:deep.Load result1=seed string",
+	} {
+		if got[want] != 1 {
+			t.Errorf("missing %q in %v", want, got)
+		}
+	}
+}
+
 // TestStringCredentialScannerAliases holds that an alias in an entry's type is
 // followed: a change of what it stands for, at any depth, changes the entries.
 func TestStringCredentialScannerAliases(t *testing.T) {
@@ -1052,8 +1098,9 @@ func argDepth(t types.Type, depth int) int {
 // methods records, under name, the exported methods a consumer can call on a
 // value of t or a pointer to it, from its method set: so with the type's type
 // arguments substituted, and with the methods promoted from embedded types,
-// also those of another package. A method of an embedded type listed under its
-// own name is not repeated.
+// also those of another package. A promoted method is listed under the
+// embedding type too, even when the embedded type is listed under its own
+// name: the embedding type's API changes with what it embeds.
 func (s *signatureScan) methods(rel, name string, t types.Type) {
 	t = types.Unalias(t)
 	var set *types.MethodSet
@@ -1078,8 +1125,6 @@ func (s *signatureScan) methods(rel, name string, t types.Type) {
 			if own {
 				key = s.rel(m.Pos()) + ":" + name + "." + m.Name()
 			}
-		case from != nil && s.listed(from):
-			continue // listed under the embedded type's own name
 		}
 		sig, ok := sel.Type().(*types.Signature)
 		if !ok {
