@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -104,7 +105,7 @@ func TestValidateReplyChecks(t *testing.T) {
 // kept and signed, and cannot replace a parameter of the protocol.
 func TestValidateEndpointWithQuery(t *testing.T) {
 	skipUnderFIPSActivation(t)
-	for _, suffix := range []string{"/verify", "/verify?", "/verify?x=1", "/verify?x=1&id=9&h=stale"} {
+	for _, suffix := range []string{"/verify", "/verify?", "/verify?x=1", "/verify?x=1&id=9&h=stale", "/verify?x=1&id=9&id=8&nonce=a&nonce=b"} {
 		t.Run(suffix, func(t *testing.T) {
 			check := func(r *http.Request) {
 				if r.URL.Path != "/verify" {
@@ -141,5 +142,35 @@ func TestValidateRejectsMalformedEndpoint(t *testing.T) {
 		if strings.Contains(err.Error(), replyOTP) {
 			t.Errorf("endpoint %q: the error contains the OTP", endpoint)
 		}
+		if !errors.Is(err, ErrInvalidEndpoint) {
+			t.Errorf("endpoint %q: err = %v, want ErrInvalidEndpoint", endpoint, err)
+		}
+	}
+}
+
+func TestValidateRejectsRepeatedEndpointKey(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+	}))
+	defer server.Close()
+
+	key := sealed(t, base64.StdEncoding.EncodeToString([]byte(replyRawKey)))
+	err := NewHTTPValidator(server.Client(), server.URL+"/verify?x=1&x=2").Validate(context.Background(), "1234", key, sealed(t, replyOTP))
+	if !errors.Is(err, ErrInvalidEndpoint) {
+		t.Fatalf("err = %v, want ErrInvalidEndpoint", err)
+	}
+	if errors.Is(err, ErrInvalidOTP) {
+		t.Errorf("err = %v matches ErrInvalidOTP", err)
+	}
+	if !strings.Contains(err.Error(), `"x"`) {
+		t.Errorf("err = %v, want the repeated key named", err)
+	}
+	if strings.ContainsAny(err.Error(), "12") || strings.Contains(err.Error(), replyOTP) {
+		t.Errorf("err = %v carries a query value or the OTP", err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("server received %d requests, want none", n)
 	}
 }

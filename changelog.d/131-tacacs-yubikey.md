@@ -3,6 +3,9 @@
 - `pkg/yubikey`: `ErrResponseSignatureMissing` tells a response without a
   signature from one with a bad signature. It also matches
   `ErrResponseSignatureInvalid` ([#131]).
+- `pkg/yubikey`: `Validate` returns `ErrInvalidEndpoint`, naming the key, when
+  the endpoint's query repeats a key the client does not set itself, and
+  sends nothing; it also wraps an endpoint that does not parse ([#131]).
 
 ### Changed
 
