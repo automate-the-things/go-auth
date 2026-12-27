@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -545,6 +547,73 @@ func TestExchangeToken_ExhaustedRetriesReportTheStatus(t *testing.T) {
 			_, err := handler.authenticateClientCredentials(context.Background())
 			if !errors.Is(err, ErrTokenExchangeFailed) || !strings.Contains(err.Error(), want) {
 				t.Errorf("error = %v, want ErrTokenExchangeFailed with %q", err, want)
+			}
+		})
+	}
+}
+
+// unavailableServer answers every request with 503. The returned channel is
+// closed once the first reply has been sent, and the counter holds the number
+// of requests.
+func unavailableServer(t *testing.T) (*httptest.Server, <-chan struct{}, *atomic.Int32) {
+	t.Helper()
+	replied := make(chan struct{})
+	var once sync.Once
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer once.Do(func() { close(replied) })
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	return server, replied, &requests
+}
+
+// contextEndingInBackoff returns a context that ends with want, cancelled or
+// past its deadline, while the retry transport waits after the first reply.
+// The first wait is 100ms.
+func contextEndingInBackoff(t *testing.T, want error, replied <-chan struct{}) context.Context {
+	t.Helper()
+	if want == context.DeadlineExceeded {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		select {
+		case <-replied:
+			time.Sleep(20 * time.Millisecond)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx
+}
+
+// TestExchangeToken_ContextEndsDuringBackoff checks that a caller can match
+// both the exchange failure and the reason the context ended.
+func TestExchangeToken_ContextEndsDuringBackoff(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			server, replied, requests := unavailableServer(t)
+			config := &Config{
+				Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+			}
+			handler := newFlowHandler(config, newDefaultHTTPClient(30*time.Second, nil, false))
+
+			_, err := handler.exchangeAuthorizationCode(contextEndingInBackoff(t, want, replied), "test-code")
+			if !errors.Is(err, ErrTokenExchangeFailed) || !errors.Is(err, want) {
+				t.Errorf("error = %v, want ErrTokenExchangeFailed and %v", err, want)
+			}
+			if err != nil && strings.Contains(err.Error(), "test-secret") {
+				t.Errorf("error = %v, carries the client secret", err)
+			}
+			if n := requests.Load(); n != 1 {
+				t.Errorf("the token endpoint got %d requests, want 1", n)
 			}
 		})
 	}

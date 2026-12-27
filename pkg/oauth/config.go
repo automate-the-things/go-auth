@@ -54,7 +54,10 @@ type TokenValidationConfig struct {
 	// IntrospectionURL is the URL to the OAuth introspection endpoint.
 	IntrospectionURL string
 
-	// Audience specifies the expected audience claim (optional).
+	// Audience specifies the expected audience claim (optional). A JWT must
+	// carry it in aud. An introspection reply that has an aud must contain it;
+	// a reply without aud is accepted, because RFC 7662 makes the member
+	// optional. Add "aud" to RequiredClaims to refuse such a reply.
 	Audience string
 
 	// Issuer specifies the expected issuer claim (optional).

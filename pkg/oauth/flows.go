@@ -192,7 +192,7 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 
 	resp, err := f.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrTokenExchangeFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrTokenExchangeFailed, err)
 	}
 	defer resp.Body.Close()
 
@@ -200,7 +200,7 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 	respBody, err := io.ReadAll(resp.Body)
 	defer enclave.Wipe(respBody)
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to read response: %v", ErrTokenExchangeFailed, err)
+		return nil, fmt.Errorf("%w: failed to read response: %w", ErrTokenExchangeFailed, err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
