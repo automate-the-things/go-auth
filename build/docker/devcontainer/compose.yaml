@@ -1,6 +1,6 @@
 # The integration image's hardened service (handbook devcontainer.md §3).
 #
-#   docker compose -f build/docker/devcontainer/compose.yaml run --rm integration <suite>
+#   build/docker/devcontainer/compose.sh run --rm integration <suite>
 #
 # <suite> is a directory of test/integration; the image's entrypoint,
 # run-suite.sh, starts the daemons the suite needs on loopback and runs it, and
@@ -12,9 +12,13 @@
 # when RLIMIT_MEMLOCK is exhausted (docs/credentials.md, "Operational
 # requirements"); core is 0 so a crash never writes credential pages to disk.
 #
-# The module proxy reaches the build only as the goproxy secret
-# (devcontainer.md §4): DEVCONTAINER_GOPROXY_FILE names a private temporary
-# file the caller writes, and any other compose call reads /dev/null.
+# The module proxy and the private-module auth reach the build only as the
+# goproxy and gomodauth secrets (devcontainer.md §4). Their source is an
+# environment variable and never a file: the build context is the checkout, and
+# `COPY . /src` would put a secret file kept there into a layer. compose.sh
+# takes DEVCONTAINER_GOPROXY_FILE and MODULE_ENV_FILE, refuses a file inside the
+# checkout (both paths resolved physically), and sets the two variables from
+# the files; called directly, compose reads only what the variables hold.
 
 name: go-auth-devcontainer
 
@@ -52,6 +56,6 @@ services:
 
 secrets:
   goproxy:
-    file: ${DEVCONTAINER_GOPROXY_FILE:-/dev/null}
+    environment: DEVCONTAINER_GOPROXY
   gomodauth:
-    file: ${MODULE_ENV_FILE:-/dev/null}
+    environment: DEVCONTAINER_GOMODAUTH
