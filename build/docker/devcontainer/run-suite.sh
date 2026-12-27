@@ -104,10 +104,15 @@ run_go_test() {
 	printf 'run-suite: PASSED %s\n' "$SUITE"
 }
 
-# setupSoftHSMToken skips every PKCS#11 test when the module is missing.
-suite_auth() {
+# need_softhsm: the auth and tpm2 suites skip their tests when the SoftHSM
+# module is missing, so both fail here first, before any daemon starts.
+need_softhsm() {
 	[ -f "$SOFTHSM_MODULE" ] ||
-		die "the SoftHSM module $SOFTHSM_MODULE is missing, so every PKCS#11 test would skip"
+		die "the SoftHSM module $SOFTHSM_MODULE is missing, so the $SUITE tests would skip"
+}
+
+suite_auth() {
+	need_softhsm
 	run_go_test 1 "integration pkcs11"
 }
 suite_ldap() { run_go_test 0 integration; }
@@ -121,8 +126,8 @@ suite_tacacs() { run_go_test 0 integration; }
 # the accounts the suite uses (made at build time) are readable.
 suite_pam() {
 	[ -f /etc/pam.d/go-auth-test ] || refuse "no PAM service go-auth-test: the image was not built from build/docker/devcontainer/Dockerfile"
-	getent passwd pamuser expireduser >/dev/null ||
-		refuse "the accounts pamuser and expireduser are missing from the image"
+	getent passwd pamuser expireduser otheruser lockeduser changeuser >/dev/null ||
+		refuse "the accounts pamuser, expireduser, otheruser, lockeduser and changeuser are not all in the image"
 	[ -r /etc/shadow ] ||
 		refuse "/etc/shadow is not readable by $(id -un) (groups: $(id -Gn)); pam_unix cannot check another account's password without it, and unix_chkpwd gains no group under no-new-privileges"
 	run_go_test 1 integration
@@ -166,6 +171,7 @@ suite_oauth() {
 # swtpm with its state in the tmpfs, provisioned with the objects the suite
 # unseals (the steps of pkg/tpm2/Dockerfile), and exposed through a socat relay.
 suite_tpm2() {
+	need_softhsm
 	# test/integration/tpm2 resets the lockout counter through this socket path.
 	local sock=$T/swtpm-sock
 	mkdir -p "$W/tpm-state"
