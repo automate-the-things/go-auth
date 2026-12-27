@@ -114,7 +114,7 @@ func TestWireFinalStatus(t *testing.T) {
 		{"FAIL", tacplus.AuthenStatusFail, true},
 		{"FOLLOW", tacplus.AuthenStatusFollow, true},
 		{"ERROR", tacplus.AuthenStatusError, false},
-		{"RESTART", tacplus.AuthenStatusRestart, false},
+		{"RESTART", tacplus.AuthenStatusRestart, true},
 	}
 
 	for _, tc := range cases {

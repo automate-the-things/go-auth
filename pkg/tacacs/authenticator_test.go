@@ -331,8 +331,8 @@ func TestHandleReplyRestartNilSession(t *testing.T) {
 	}
 
 	err = auth.handleReply(context.Background(), nil, &tacplus.AuthenReply{Status: tacplus.AuthenStatusRestart}, "user", sealed(t, "pass"))
-	if err == nil {
-		t.Fatalf("expected error when restart requested without session")
+	if !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("RESTART: err = %v, want ErrAuthenticationFailed", err)
 	}
 }
 

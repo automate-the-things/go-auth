@@ -63,7 +63,7 @@ from destroying the secret:
 
 | Error | Text | Cause |
 |---|---|---|
-| `ErrAuthenticationFailed` | `tacacs: authentication failed` | The server replied FAIL, or FOLLOW, which [RFC 8907 section 5.4.3](https://www.rfc-editor.org/rfc/rfc8907#section-5.4.3) says to treat as FAIL |
+| `ErrAuthenticationFailed` | `tacacs: authentication failed` | The server replied FAIL, or FOLLOW or RESTART, which [RFC 8907 section 5.4.3](https://www.rfc-editor.org/rfc/rfc8907#section-5.4.3) says to treat as FAIL |
 | `ErrFIPSUnsupported` | starts with `tacacs: unavailable under FIPS 140-only mode` | MD5 is unavailable because FIPS is enforced |
 | `ErrEmptyAddress` | `tacacs: address must not be empty` | Empty `addr` |
 | `ErrMissingSharedSecret` | `tacacs: secret must not be empty` | Nil or destroyed shared secret |
@@ -80,7 +80,6 @@ unwrapped. The TACACS+ replies among them are:
 | Reply | Result |
 |---|---|
 | ERROR | `tacacs: <server message>`, or `tacacs: authentication error` when the message is empty |
-| RESTART | Always an error: `tacacs: session unexpectedly nil during restart` as the first reply, normally `session closed` after a prompt. `tacplus` ends the session on this status, so there is nothing to continue |
 | Any other status | `tacacs: unsupported reply status` |
 
 A wrong shared secret garbles packets instead of producing a FAIL. It normally

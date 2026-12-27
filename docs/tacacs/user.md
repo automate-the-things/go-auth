@@ -158,11 +158,10 @@ err = service.Login(ctx, api.LoginRequest{
 | Symptom | What to check |
 |---|---|
 | `connection refused` | The address and port, that the server is running, and firewall rules for TCP 49 |
-| `tacacs: authentication failed` | The server rejected the login: check the password, the account and the privilege level it may use, then the server's log. A server that sends FOLLOW, which points to another server, gives the same error |
-| `bad secret or packet`, `session closed` or `tacacs: unsupported reply status` | Most often the shared secret differs from the server's, or the server does not know this client. `session closed` can also mean that the server closed the connection without a reply, or asked to restart the login after a prompt, which is not supported |
+| `tacacs: authentication failed` | The server rejected the login: check the password, the account and the privilege level it may use, then the server's log. A server that sends FOLLOW, which points to another server, or RESTART, which asks for another authentication type, gives the same error; check that it allows ASCII logins |
+| `bad secret or packet`, `session closed` or `tacacs: unsupported reply status` | Most often the shared secret differs from the server's, or the server does not know this client. `session closed` can also mean that the server closed the connection without a reply |
 | `context deadline exceeded`, or `i/o timeout` from `dial` | The server did not accept the connection or answer before your context deadline. Check its load and the network, or allow more time in the context. Raising `WithTimeout` does not help |
 | `i/o timeout` from `read` | A reply started but did not finish within `WithTimeout`. Check the network, or raise `WithTimeout` |
 | The call never returns | No deadline was set on the context |
-| `tacacs: session unexpectedly nil during restart` | The server asked to restart the login, which is not supported. Check that it allows ASCII logins |
 | `tacacs: ` followed by other text | An error message from the server; see its log |
 | An error matching `tacacs.ErrFIPSUnsupported` | FIPS is enforced in this deployment. Use another backend |
