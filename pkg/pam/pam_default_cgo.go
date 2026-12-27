@@ -5,6 +5,7 @@ package pam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -16,8 +17,9 @@ import (
 var _ SessionOpener = defaultSessionOpener{}
 
 var (
-	// errResponseNotSet means the PAM stack prompted for a password outside
-	// an Authenticate call, when there is nothing to answer with.
+	// errResponseNotSet means the PAM stack prompted for a password when there
+	// is nothing to answer with: outside an Authenticate call, or when the
+	// password is empty.
 	errResponseNotSet = errors.New("pam: conversation password not set")
 	// errUnexpectedEchoOnPrompt means the stack asked for visible input,
 	// which a password login never answers.
@@ -47,8 +49,15 @@ func (defaultSessionOpener) Open(ctx context.Context, service, username string) 
 	return sess, nil
 }
 
+// transaction is the part of *pam.Transaction a login uses.
+type transaction interface {
+	Authenticate(f pam.Flags) error
+	AcctMgmt(f pam.Flags) error
+	End() error
+}
+
 type pamSession struct {
-	txn *pam.Transaction
+	txn transaction
 	mu  sync.Mutex
 	// response is the reply to a password prompt, set only while
 	// Authenticate is running. It is a string because msteinert/pam's
@@ -103,10 +112,32 @@ func (s *pamSession) Authenticate(ctx context.Context, password enclave.ByteAcce
 		defer s.clearResponse()
 
 		if err := s.txn.Authenticate(pam.Silent); err != nil {
-			return err
+			return refusal(err)
 		}
-		return s.txn.AcctMgmt(pam.Silent)
+		return refusal(s.txn.AcctMgmt(pam.Silent))
 	})
+}
+
+// refusals are the PAM answers that do not accept the user or the credential.
+// Every other code is reported without ErrRejected.
+var refusals = []pam.Error{
+	pam.ErrAuth,
+	pam.ErrUserUnknown,
+	pam.ErrMaxtries,
+	pam.ErrAcctExpired,
+	pam.ErrNewAuthtokReqd,
+	pam.ErrPermDenied,
+}
+
+// refusal adds ErrRejected to a PAM answer listed in refusals and keeps the
+// answer itself matchable. Any other error, and nil, is returned as it is.
+func refusal(err error) error {
+	for _, code := range refusals {
+		if errors.Is(err, code) {
+			return fmt.Errorf("%w: %w", ErrRejected, err)
+		}
+	}
+	return err
 }
 
 func (s *pamSession) Close() error {

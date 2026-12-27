@@ -37,8 +37,8 @@ type LoginRequest struct {
 func (s *Service) Login(ctx context.Context, req LoginRequest) (err error)
 ```
 
-`HandlerFunc` implements `Handler`. A `BackendName` is a free-form label; the
-constants cover the shipped backends.
+`HandlerFunc` implements `Handler`. A `BackendName` is a free-form label that
+must not be empty; the constants cover the shipped backends.
 
 | Adapter | Constant | Username | Credential the backend receives |
 |---|---|---|---|
@@ -72,9 +72,18 @@ is called directly.
 
 ## Errors
 
-`NewService` returns `ErrNoBackends` for an empty list, and an untyped error
-for a nil handler or a duplicate name. An adapter over a nil authenticator is
-not detected.
+`NewService` returns `ErrNoBackends` for an empty list. It returns
+`ErrInvalidBackend`, with the backend's index and the reason, for:
+
+- a nil `Handler`
+- a nil `HandlerFunc`
+- an adapter over a nil authenticator, either an untyped nil or a nil pointer
+- an empty name
+- a name that an earlier backend has
+
+It checks the backends in order and reports the first fault. A nil pointer of
+your own `Handler` type is not detected. An adapter over a nil authenticator
+also returns `ErrInvalidBackend` when it is called directly.
 
 `Login` checks in this order:
 
@@ -126,8 +135,10 @@ could not be wiped. Record that as a fault, not as a refused login.
 `pkg/api/api_test.go` covers selection, order, error aggregation and
 cancellation with stub handlers, each adapter with a fake authenticator (what
 the TACACS+ and OAuth adapters forward is not asserted), and credential
-ownership on success and failure. The errors of `NewService` and a failed
-destroy are not tested. The tests need no server:
+ownership on success and failure. `pkg/api/newservice_test.go` covers each
+`ErrInvalidBackend` refusal of `NewService`, and every adapter over a nil
+authenticator. The `ErrNoBackends` of `NewService` and a failed destroy are not
+tested. The tests need no server:
 
 ```bash
 CGO_ENABLED=0 go test ./pkg/api/
