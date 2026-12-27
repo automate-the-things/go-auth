@@ -203,7 +203,7 @@ err = service.Login(ctx, api.LoginRequest{
 | `ldap: user DN template must be configured` (`ErrMissingTemplate`) | `WithUserDNTemplate` is missing |
 | `ldap: user DN template must contain exactly one %s` (`ErrInvalidTemplate`) | The template has no `%s`, more than one, or another `%` verb. `NewAuthenticator` refuses it. Write a percent sign as `%%` |
 | `ldap: service account DN must be provided` | `WithServiceAccount` was given an empty name. Leave the option out if you need no service bind |
-| `ldap: dial failed` | A malformed URL or unknown scheme, a wrong host or port, a firewall, or, with `ldaps://`, a certificate that is untrusted or does not match the host |
+| `ldap: dial failed` | A malformed URL, an unknown scheme or a URL without a host, a wrong host or port, a firewall, or, with `ldaps://`, a certificate that is untrusted or does not match the host |
 | `ldap: starttls failed` | The server does not offer StartTLS, or its certificate is untrusted or does not match the host |
 | `ldap: service bind failed` | Wrong service-account DN or password, or the connection failed during the bind |
 | `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN, the account is locked or expired, or the connection failed during the bind. The template must contain `%s` exactly once; one that does not fails in `NewAuthenticator` with `ErrInvalidTemplate`, before any login |
