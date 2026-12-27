@@ -39,7 +39,9 @@ func TestOIDC_Discovery(t *testing.T) {
 			Enabled: true,
 		},
 		Validation: oauth.TokenValidationConfig{
-			Issuer: hydraPublicURL + "/",
+			Method:  oauth.ValidationJWT,
+			JWKSURL: hydraPublicURL + "/.well-known/jwks.json",
+			Issuer:  hydraPublicURL + "/",
 		},
 	}
 
@@ -409,7 +411,9 @@ func TestOIDC_UserInfo(t *testing.T) {
 			},
 		},
 		Validation: oauth.TokenValidationConfig{
-			Issuer: hydraPublicURL + "/",
+			Method:  oauth.ValidationJWT,
+			JWKSURL: hydraPublicURL + "/.well-known/jwks.json",
+			Issuer:  hydraPublicURL + "/",
 		},
 	}
 
@@ -505,7 +509,9 @@ func TestOIDC_UserInfoWithInvalidToken(t *testing.T) {
 			},
 		},
 		Validation: oauth.TokenValidationConfig{
-			Issuer: hydraPublicURL + "/",
+			Method:  oauth.ValidationJWT,
+			JWKSURL: hydraPublicURL + "/.well-known/jwks.json",
+			Issuer:  hydraPublicURL + "/",
 		},
 	}
 
@@ -852,7 +858,9 @@ func TestOIDC_MultipleScopes(t *testing.T) {
 					Enabled: true,
 				},
 				Validation: oauth.TokenValidationConfig{
-					Issuer: hydraPublicURL + "/",
+					Method:  oauth.ValidationJWT,
+					JWKSURL: hydraPublicURL + "/.well-known/jwks.json",
+					Issuer:  hydraPublicURL + "/",
 				},
 			}
 
@@ -912,6 +920,10 @@ func TestOIDC_IntegrationWithExistingFlow(t *testing.T) {
 		Timeout:      10 * time.Second,
 		OIDC: &oauth.OIDCConfig{
 			Enabled: true,
+		},
+		Validation: oauth.TokenValidationConfig{
+			Method:  oauth.ValidationJWT,
+			JWKSURL: hydraPublicURL + "/.well-known/jwks.json",
 		},
 	}
 

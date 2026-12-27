@@ -43,7 +43,9 @@ const (
 
 // TokenValidationConfig contains settings for token validation.
 type TokenValidationConfig struct {
-	// Method determines how tokens are validated.
+	// Method determines how tokens are validated. It defaults to
+	// ValidationHybrid for FlowTokenValidation. Every other flow has no
+	// default and requires a method when OIDC is enabled.
 	Method ValidationMethod
 
 	// JWKSURL is the URL to the provider's JWKS endpoint for JWT validation.
@@ -257,6 +259,12 @@ func (c *Config) validateAuthorizationCode() error {
 func (c *Config) validateOIDC() error {
 	if c.OIDC == nil {
 		return nil
+	}
+
+	// ID tokens are checked by the token validator, which exists only when a
+	// method is set. validateTokenValidation has already applied its default.
+	if c.Validation.Method == "" {
+		return fmt.Errorf("%w: validation method required for oidc", ErrInvalidConfiguration)
 	}
 
 	// Set defaults for OIDC configuration

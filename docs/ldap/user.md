@@ -12,7 +12,7 @@ You need:
 - The directory's URL, such as `ldaps://ldap.example.com`.
 - The DN pattern your users share, such as `uid=%s,ou=users,dc=example,dc=com`. If they do not share one, this backend cannot find them: it does not search.
 - The CA certificate that signed the directory's certificate, unless the system already trusts it.
-- Permission to lock memory; see [credentials](../credentials.md#operational-requirements).
+- Permission to lock memory; see [credentials](../credential-memory/user.md#operational-requirements).
 
 ## First login
 
@@ -200,16 +200,16 @@ err = service.Login(ctx, api.LoginRequest{
 
 | Symptom | Likely cause |
 |---|---|
-| `ldap: user DN template must be configured` | `WithUserDNTemplate` is missing |
-| `ldap: user DN template must contain exactly one %s` | The template has no `%s`, more than one, or another `%` verb. Write a percent sign as `%%` |
+| `ldap: user DN template must be configured` (`ErrMissingTemplate`) | `WithUserDNTemplate` is missing |
+| `ldap: user DN template must contain exactly one %s` (`ErrInvalidTemplate`) | The template has no `%s`, more than one, or another `%` verb. `NewAuthenticator` refuses it. Write a percent sign as `%%` |
 | `ldap: service account DN must be provided` | `WithServiceAccount` was given an empty name. Leave the option out if you need no service bind |
 | `ldap: dial failed` | A malformed URL or unknown scheme, a wrong host or port, a firewall, or, with `ldaps://`, a certificate that is untrusted or does not match the host |
 | `ldap: starttls failed` | The server does not offer StartTLS, or its certificate is untrusted or does not match the host |
 | `ldap: service bind failed` | Wrong service-account DN or password, or the connection failed during the bind |
-| `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN, the account is locked or expired, or the connection failed during the bind |
+| `ldap: user bind failed` with a password known to be right | The template does not match the user's real DN, the account is locked or expired, or the connection failed during the bind. The template must contain `%s` exactly once; one that does not fails in `NewAuthenticator` with `ErrInvalidTemplate`, before any login |
 | `context deadline exceeded` | The server did not answer in time. The start of the message names the step |
 | A login hangs | The server is not answering, and neither `WithTimeout` nor a context deadline is set |
-| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credentials.md#operational-requirements) |
+| `enclave.ErrLockedMemoryUnavailable` | The process may not lock enough memory; see [credentials](../credential-memory/user.md#operational-requirements) |
 
 To check a DN and password outside your program, `-W` prompts for the password:
 
