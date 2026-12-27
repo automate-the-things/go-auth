@@ -1,14 +1,17 @@
 // RADIUS is in every build and refuses to run when FIPS is activated.
 //
-// Every RADIUS exchange is authenticated with MD5: RFC 2865 §3 defines the
-// Request/Response Authenticator as MD5(Code || ID || Length || RequestAuth ||
+// Every RADIUS reply is authenticated with MD5: RFC 2865 §3 defines the
+// Response Authenticator as MD5(Code || ID || Length || RequestAuth ||
 // Attributes || Secret), and RFC 2869 §5.14 defines the Message-Authenticator
 // as HMAC-MD5. There is no conforming RADIUS without MD5, and RadSec (RFC 6614)
 // does not help — it wraps the same packet in TLS, and the inner authenticator
 // is still MD5. So this backend cannot be made FIPS-140-only compliant; under
-// GODEBUG=fips140=only the constructors return ErrFIPSUnsupported (fips.go)
+// GODEBUG=fips140=only NewAuthenticator returns ErrFIPSUnsupported (fips.go)
 // rather than shipping a backend that panics on first use. See docs/fips.md.
 
+// Package radius authenticates users against a RADIUS server, with PAP or
+// EAP-TLS, over UDP or RadSec (RADIUS over TLS). It is unavailable when FIPS is
+// enforced: see ErrFIPSUnsupported.
 package radius
 
 import (
@@ -36,7 +39,8 @@ var (
 	// shared-secret enclave. A destroyed one also matches
 	// enclave.ErrEnclaveDestroyed.
 	ErrMissingSharedSecret = errors.New("radius: secret must not be empty")
-	// ErrMissingUsername indicates Authenticate was called without a username.
+	// ErrMissingUsername indicates a PAP Authenticate was called without a
+	// username.
 	ErrMissingUsername = errors.New("radius: username must not be empty")
 	// ErrMissingPassword indicates a PAP Authenticate was called without a
 	// live password enclave. A destroyed one also matches
@@ -71,7 +75,9 @@ type dialContext interface {
 // Option configures an Authenticator.
 type Option func(*authConfig)
 
-// WithPacketExchanger overrides the packet exchanger implementation; primarily used for testing.
+// WithPacketExchanger replaces the transport. It is a test seam: the interface
+// is unexported, so only this package can implement it. The other transport
+// options have no effect with it.
 //
 // The packet an exchanger is given aliases the shared secret's locked pages,
 // borrowed for the length of the exchange and unmapped by Close. An
@@ -94,7 +100,9 @@ func WithNetwork(network string) Option {
 }
 
 // WithTLSConfig enables RadSec (RADIUS-over-TLS) using the provided TLS configuration.
-// The configuration is cloned before use to avoid external mutation.
+// The configuration is cloned, so later changes to it have no effect. A nil
+// configuration makes NewAuthenticator fail. With WithTLSDialer the
+// configuration is required but not used.
 func WithTLSConfig(cfg *tls.Config) Option {
 	return func(c *authConfig) {
 		c.useTLS = true
@@ -102,42 +110,55 @@ func WithTLSConfig(cfg *tls.Config) Option {
 	}
 }
 
-// WithTLSDialer overrides the dialer used by the TLS packet exchanger. Primarily used for testing.
+// WithTLSDialer overrides the RadSec dialer. Primarily used for testing.
+//
+// It has an effect only together with WithTLSConfig. The dialer must set up TLS
+// itself: the TLS configuration and WithDialTimeout are not applied to it.
 func WithTLSDialer(d dialContext) Option {
 	return func(c *authConfig) {
 		c.tlsDialer = d
 	}
 }
 
-// WithRetry adjusts the resend interval for Access-Request packets.
+// WithRetry sets the interval at which an unanswered Access-Request is resent.
+// By default, and when d is zero or negative, nothing is resent.
 func WithRetry(d time.Duration) Option {
 	return func(c *authConfig) {
 		c.retry = d
 	}
 }
 
-// WithMaxPacketErrors limits how many malformed responses are tolerated before failing the exchange.
+// WithMaxPacketErrors makes an exchange fail at the nth response that is
+// malformed or fails the Response Authenticator check. Earlier ones are
+// dropped. By default, and when n is zero or negative, there is no limit.
 func WithMaxPacketErrors(n int) Option {
 	return func(c *authConfig) {
 		c.maxPacketErrors = n
 	}
 }
 
-// WithInsecureSkipVerify toggles verification of response authenticators. Avoid enabling outside of controlled tests.
+// WithInsecureSkipVerify turns off verification of the Response Authenticator
+// when skip is true. It changes neither TLS certificate verification nor the
+// Message-Authenticator check of EAP-TLS. Avoid enabling outside of controlled
+// tests.
 func WithInsecureSkipVerify(skip bool) Option {
 	return func(c *authConfig) {
 		c.insecureSkipVerify = skip
 	}
 }
 
-// WithEAPTLS enables EAP-TLS authentication using the provided configuration.
+// WithEAPTLS enables EAP-TLS authentication, in place of PAP, using the provided
+// configuration. The pointer is kept, not copied: do not change the value
+// afterwards. A nil cfg leaves PAP in force, without an error.
 func WithEAPTLS(cfg *EAPTLSConfig) Option {
 	return func(c *authConfig) {
 		c.eapTLS = cfg
 	}
 }
 
-// WithDialTimeout sets the timeout on the underlying dialer.
+// WithDialTimeout bounds connecting to the server, the TLS handshake of RadSec
+// included. It does not bound waiting for a response; use the context for that.
+// By default, and when d is zero or negative, there is no timeout.
 func WithDialTimeout(d time.Duration) Option {
 	return func(c *authConfig) {
 		c.dialTimeout = d
@@ -159,7 +180,9 @@ func (c radiusClient) exchange(ctx context.Context, packet *radiuslib.Packet, ad
 	return c.client.Exchange(ctx, packet, addr)
 }
 
-// Authenticator performs PAP-based authentication against an upstream RADIUS server.
+// Authenticator performs PAP or, with WithEAPTLS, EAP-TLS authentication against
+// an upstream RADIUS server. It is safe for concurrent use. Create it with
+// NewAuthenticator.
 type Authenticator struct {
 	address string
 	// secret is the RADIUS shared secret in locked memory. The authenticator
@@ -273,7 +296,11 @@ func (a *Authenticator) Close() error {
 //
 // The password is BORROWED and never destroyed here. With EAP-TLS configured
 // the client certificate is the credential, the password is ignored, and it
-// may be nil.
+// may be nil. The username is then used only when EAPTLSConfig.Identity is
+// empty.
+//
+// A nil ctx means context.Background. Without a deadline, a server that does
+// not answer blocks the call, and Close with it.
 func (a *Authenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error {
 	a.lifecycle.RLock()
 	defer a.lifecycle.RUnlock()
