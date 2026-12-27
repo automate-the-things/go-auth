@@ -27,10 +27,10 @@ func EncodeSecret(seed enclave.ByteAccess) (string, error)
 
 | Call | Behavior |
 |---|---|
-| `Authenticate` | TOTP: checks the current step and `Skew` steps each side. HOTP: checks at `Config.Counter`, which never advances |
+| `Authenticate` | TOTP: checks the current step and `Skew` steps each side; steps before the Unix epoch do not exist and are left out. HOTP: checks at `Config.Counter`, which never advances |
 | `ValidateCounter` | HOTP only. Returns `counter + 1` on success and 0 on any error |
 | `Generate` | TOTP: the code for now; any argument is ignored. HOTP: needs a counter |
-| `ProvisioningURI` | The `otpauth://` URI for enrollment, seed included. Fails if the seed cannot be read |
+| `ProvisioningURI` | The `otpauth://` URI for enrollment, seed included. Fails if the seed cannot be read, or if `Issuer` or `AccountName` contains a colon |
 | `GenerateProtectedSecret` | 20 random bytes (160 bits), written directly into locked memory |
 | `DecodeSeed` | Base32, any case, padding optional, surrounding whitespace trimmed. Refuses empty input, embedded whitespace, other characters and truncated lengths |
 | `EncodeSecret` | Unpadded base32. Borrows the seed |
@@ -41,7 +41,7 @@ func EncodeSecret(seed enclave.ByteAccess) (string, error)
 |---|---|---|---|
 | `Type` | `Type` | none, required | `TypeTOTP`, `TypeHOTP` |
 | `Seed` | `enclave.ByteAccess` | none, required | a live enclave |
-| `Issuer`, `AccountName` | `string` | empty | not validated; used only in the provisioning URI |
+| `Issuer`, `AccountName` | `string` | empty | used only in the provisioning URI. `NewAuthenticator` accepts any value; `ProvisioningURI` refuses a colon |
 | `Digits` | `uint` | 6 | 6, 7, 8 |
 | `Period` | `uint` | 30 | seconds; TOTP |
 | `Counter` | `uint64` | 0 | HOTP |
@@ -53,7 +53,9 @@ exactly zero steps cannot be configured.
 
 `ProvisioningURI` follows the
 [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format).
-An HOTP URI has `counter` in place of `period`:
+The format separates issuer and account name with a colon, so neither may contain
+one. A space is written as `%20`, never as `+`. An HOTP URI has `counter` in
+place of `period`:
 
 ```text
 otpauth://totp/MyApp:user@example.com?algorithm=SHA1&digits=6&issuer=MyApp&period=30&secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
@@ -80,7 +82,7 @@ Match with `errors.Is`.
 |---|---|
 | `ErrInvalidCode` | The code is wrong, missing or unreadable, or the authenticator is closed |
 | `ErrMissingCode` | No code, or a destroyed one. Joined with `ErrInvalidCode` |
-| `ErrInvalidConfig` | Bad `Config`, undecodable seed, nil seed in `EncodeSecret`, or `ValidateCounter` on TOTP |
+| `ErrInvalidConfig` | Bad `Config`, undecodable seed, nil seed in `EncodeSecret`, a colon in `Issuer` or `AccountName` in `ProvisioningURI`, or `ValidateCounter` on TOTP |
 | `ErrFIPSUnsupported` | Refused under FIPS. From the constructor it also matches `ErrInvalidConfig` |
 | `ErrCounterRequired` | `Generate` on HOTP without a counter |
 | `ErrNilAuthenticator` | Method called on a nil `*Authenticator` |
@@ -137,6 +139,10 @@ is a live code and the other two contain the seed.
   `GODEBUG=fips140=only`; `TestShortSeedRefusedUnderFIPS` and
   `TestDeriveCodeNeverReachesTheHMACPanic` cover the refusals. The CI job `FIPS`
   runs all unit tests with `GOFIPS140=latest` and `GODEBUG=fips140=only`.
+- Provisioning URI: `TestProvisioningURI`, `TestProvisioningURIEncodesIssuer`,
+  `TestProvisioningURIRefusesColon`.
+- Validation window: `TestValidateTOTPSkewWindow`,
+  `TestValidateTOTPWindowNearEpoch`.
 - Ownership: `TestNewAuthenticatorTakesOwnership`,
   `TestCloseDuringAuthentication`, `TestClosedAuthenticatorFailsClosed`,
   `TestSubmittedCodeIsBorrowed`.

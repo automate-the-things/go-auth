@@ -276,3 +276,59 @@ func TestValidateTOTPNearEpoch(t *testing.T) {
 		t.Errorf("totpCounter before the epoch = %d, want 0", got)
 	}
 }
+
+// TestValidateTOTPWindowNearEpoch checks every edge of the window where it
+// meets the Unix epoch: the steps below zero do not exist, and dropping them
+// must not lengthen the window on the other side.
+func TestValidateTOTPWindowNearEpoch(t *testing.T) {
+	const period = 30
+	algo := testAlgorithm()
+	key := []byte(rfcKeySHA1)
+
+	for _, tc := range []struct {
+		name        string
+		unix        int64
+		skew        uint
+		first, last uint64 // the accepted counters, inclusive
+	}{
+		{"before the epoch", -1, 1, 0, 1},
+		{"at the epoch", 0, 1, 0, 1},
+		{"at the epoch, no skew", 0, 0, 0, 0},
+		{"at the epoch, widest skew", 0, maxSkew, 0, maxSkew},
+		{"last second of step 0", period - 1, 1, 0, 1},
+		{"first second of step 1", period, 1, 0, 2},
+		{"step 1, skew reaches below zero", period, 2, 0, 3},
+		{"step equal to the skew", 2 * period, 2, 0, 4},
+		{"first step with a full window above zero", 3 * period, 2, 1, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(tc.unix, 0).UTC()
+			for counter := uint64(0); counter <= tc.last+maxSkew+1; counter++ {
+				code, err := deriveCode(key, counter, 8, algo)
+				if err != nil {
+					t.Fatalf("derive %d: %v", counter, err)
+				}
+				valid, err := validateTOTP(key, []byte(code), now, period, tc.skew, 8, algo)
+				if err != nil {
+					t.Fatalf("validate %d: %v", counter, err)
+				}
+				if want := counter >= tc.first && counter <= tc.last; valid != want {
+					t.Errorf("counter %d: valid = %v, want %v", counter, valid, want)
+				}
+			}
+
+			// A wrapped subtraction would reach the top of the counter range.
+			code, err := deriveCode(key, math.MaxUint64, 8, algo)
+			if err != nil {
+				t.Fatalf("derive the top counter: %v", err)
+			}
+			valid, err := validateTOTP(key, []byte(code), now, period, tc.skew, 8, algo)
+			if err != nil {
+				t.Fatalf("validate the top counter: %v", err)
+			}
+			if valid {
+				t.Error("the window wrapped to the top of the counter range")
+			}
+		})
+	}
+}
