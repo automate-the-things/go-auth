@@ -37,7 +37,7 @@ synchronized; call it during start-up.
 | `Config.ClientID` | Required |
 | `Config.APIKey` | Required; a live enclave |
 | `NewHTTPValidator` `client` | nil selects `http.DefaultClient`, which has no timeout |
-| `NewHTTPValidator` `endpoint` | empty selects `https://api.yubico.com/wsapi/2.0/verify`. Its own query parameters are kept and signed; one named like a protocol parameter is replaced |
+| `NewHTTPValidator` `endpoint` | empty selects `https://api.yubico.com/wsapi/2.0/verify`. Its own query parameters are kept and signed; one named like a protocol parameter is replaced. An endpoint that does not parse, or whose query repeats any other key, makes `Validate` return `ErrInvalidEndpoint` before the OTP is used or a request is sent |
 
 The API key is expected in base64, as Yubico issues it. `HTTPValidator` uses a
 key that does not decode as raw bytes, without an error.
