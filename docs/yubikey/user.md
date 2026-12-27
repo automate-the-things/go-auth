@@ -18,8 +18,12 @@ Validate the one-time password a YubiKey types when touched.
 - If you run with `GODEBUG=fips140=only`, your own validator. See
   [FIPS](../fips/user.md#use-a-yubikey-without-yubicloud).
 
-go-auth's tests use a local server, not YubiCloud. Before you depend on
-YubiCloud, confirm a login with your own credentials and key.
+**The built-in validator does not work with YubiCloud yet.** YubiCloud refuses
+the nonce it sends, so every login fails with `yubikey: invalid OTP`, even with a
+good key. See [#109](https://github.com/jeremyhahn/go-auth/issues/109). Until
+that is fixed, [write your own validator](#use-a-self-hosted-server). go-auth's
+tests use a local server, so confirm a login with your own credentials and key
+before you depend on any service.
 
 ## First login
 
@@ -114,8 +118,9 @@ user, so that a lost key does not lock them out.
 
 ## Use a self-hosted server
 
-If the server speaks the Yubico Validation Protocol 2.0, as Yubico's own
-validation server does, pass its verify URL:
+If the server speaks the Yubico Validation Protocol 2.0, pass its verify URL. The
+server must accept a nonce in base64. Yubico's own validation server does not, so
+it fails like YubiCloud; see [#109](https://github.com/jeremyhahn/go-auth/issues/109).
 
 ```go
 validator := yubikey.NewHTTPValidator(
@@ -123,6 +128,10 @@ validator := yubikey.NewHTTPValidator(
 	"https://validator.example.com/wsapi/2.0/verify",
 )
 ```
+
+The URL may have a query string, but no key in it may appear twice. The
+exceptions are `id`, `otp`, `nonce`, `timestamp` and `h`, which the validator
+replaces.
 
 Always use HTTPS. For any other protocol, write your own validator. It may read
 both credentials but must not keep or destroy them:
@@ -186,7 +195,8 @@ each request.
 
 | Message | What to do |
 |---|---|
-| `yubikey: invalid OTP` | Touch the key again; an OTP works once. Check that all 44 characters arrived and use only `cbdefghijklnrtuv`. If every OTP fails, check the client ID, the API key and the service: their failures give the same message. |
+| `yubikey: invalid OTP` | Touch the key again; an OTP works once. Check that all 44 characters arrived and use only `cbdefghijklnrtuv`. If every OTP fails, check the client ID, the API key and the service: their failures give the same message. With YubiCloud or Yubico's own server, every OTP fails for now; see [#109](https://github.com/jeremyhahn/go-auth/issues/109). |
+| `yubikey: invalid endpoint` | Correct the URL you gave `NewHTTPValidator`: it does not parse, or its query repeats a key. No request was sent. |
 | `yubikey: response signature invalid` | The service answered `OK`, but the answer is not signed with your API key. With `: no signature` at the end, it had no signature at all. Check the endpoint, and that no proxy alters responses. A wrong API key normally gives `yubikey: invalid OTP` instead. |
 | `yubikey: response nonce mismatch`, `yubikey: response otp mismatch` | The answer belongs to another request. Check for a caching proxy or a wrong endpoint. |
 | `context deadline exceeded` | Check that outbound HTTPS to the service is allowed, then raise the timeout if needed. |
@@ -203,6 +213,6 @@ slot again, the validation service must know the new secret.
 
 - [Yubico OTP](https://developers.yubico.com/OTP/)
 - [YubiCloud](https://www.yubico.com/products/services-software/yubicloud/)
-- [Validation Protocol 2.0](https://developers.yubico.com/yubikey-val/Validation_Protocol_V2.0.html)
-- [Validation server](https://developers.yubico.com/yubikey-val/)
+- [Validation Protocol 2.0](https://developers.yubico.com/OTP/Specifications/OTP_validation_protocol.html)
+- [Validation server](https://github.com/Yubico/yubikey-val), archived by Yubico
 - [YubiKey Manager](https://developers.yubico.com/yubikey-manager/)
