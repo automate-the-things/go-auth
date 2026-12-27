@@ -74,7 +74,7 @@ is called directly.
 
 `NewService` returns `ErrNoBackends` for an empty list, and an untyped error
 for a nil handler or a duplicate name. An adapter over a nil authenticator is
-not detected.
+not detected. Neither is an empty backend name, which no request can select.
 
 `Login` checks in this order:
 
