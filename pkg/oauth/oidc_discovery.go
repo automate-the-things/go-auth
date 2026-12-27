@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -53,8 +54,10 @@ func (dc *discoveryClient) getDiscovery(ctx context.Context, issuer string) (*OI
 	// Fetch new discovery document
 	doc, err := dc.fetchDiscovery(ctx, issuer)
 	if err != nil {
-		// Return cached document if available, even if expired
-		if cached != nil {
+		// Return cached document if available, even if expired. An invalid
+		// document is an error all the same, as it was before it was
+		// validated during the fetch.
+		if cached != nil && !errors.Is(err, ErrOIDCInvalidDiscovery) {
 			return cached, nil
 		}
 		return nil, err
@@ -81,7 +84,8 @@ func (dc *discoveryClient) storeDiscovery(doc *OIDCDiscoveryConfig) error {
 	return nil
 }
 
-// fetchDiscovery retrieves the OIDC discovery document from the provider.
+// fetchDiscovery retrieves the OIDC discovery document from the provider and
+// validates it.
 func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*OIDCDiscoveryConfig, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -128,6 +132,11 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	var doc OIDCDiscoveryConfig
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, undecodableError(ErrOIDCDiscoveryFailed, http.StatusOK)
+	}
+
+	// The document is validated here, where the status is still known.
+	if err := doc.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: status %d", err, http.StatusOK)
 	}
 
 	// Set fetch time

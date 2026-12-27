@@ -216,6 +216,8 @@ func TestReplyErrorsNameTheStatus(t *testing.T) {
 			"oauth: oidc discovery failed: status 200: temporarily_unavailable"},
 		{"discovery malformed", "discovery", 200, `{"issuer":`, ErrOIDCDiscoveryFailed,
 			"oauth: oidc discovery failed: status 200: the reply could not be decoded"},
+		{"discovery without jwks_uri", "discovery", 200, strings.Replace(`{`+discoveryDoc+`}`, `"jwks_uri":"https://issuer.test/k",`, "", 1), ErrOIDCInvalidDiscovery,
+			"oauth: invalid oidc discovery document: status 200"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
