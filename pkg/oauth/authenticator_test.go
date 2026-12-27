@@ -159,7 +159,7 @@ func TestDiscoveryContextEnd(t *testing.T) {
 			return err
 		}, ErrOIDCUserInfoFailed},
 		"ValidateIDToken": {func(ctx context.Context, auth *Authenticator, issuer string) error {
-			idToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": issuer, "sub": "u"}).SignedString([]byte("test-key"))
+			idToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": issuer, "sub": "u"}).SignedString([]byte("test-key-for-hs256-at-least-32-bytes"))
 			if err != nil {
 				t.Fatalf("signing the ID token: %v", err)
 			}
