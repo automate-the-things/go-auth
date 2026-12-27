@@ -61,6 +61,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const stringSignatures = "testdata/string-signatures.allow"
@@ -69,13 +70,13 @@ const stringSignatures = "testdata/string-signatures.allow"
 // string.
 var stringCredentials = []struct {
 	function string // path:function
-	value    string // the parameter's name, or result<n>
+	value    string // param<n> or result<n>, with "=name" when it has one
 	typ      string // its type, as the scan writes it
 	residue  string // its row in the residue register
 	reason   string
 }{
 	{
-		"pkg/otp/seed.go:DecodeSeed", "encoded", "string", "R7",
+		"pkg/otp/seed.go:DecodeSeed", "param1=encoded", "string", "R7",
 		"a stored base32 seed reaches the consumer as text",
 	},
 	{
@@ -91,15 +92,15 @@ var stringCredentials = []struct {
 		"a QR code is rendered from an otpauth:// URI that holds the seed",
 	},
 	{
-		"pkg/ldap/authenticator.go:ldapConn.Bind", "password", "string", "R1",
+		"pkg/ldap/authenticator.go:ldapConn.Bind", "param2=password", "string", "R1",
 		"the string lent to go-ldap's Bind; WithDialContext takes the interface as a test seam",
 	},
 	{
-		"pkg/oauth/authenticator.go:Authenticator.ExchangeAuthorizationCode", "code", "string", "R7",
+		"pkg/oauth/authenticator.go:Authenticator.ExchangeAuthorizationCode", "param2=code", "string", "R7",
 		"net/http has already parsed the redirect's query into strings",
 	},
 	{
-		"pkg/oauth/pkce.go:Authenticator.ExchangeAuthorizationCodePKCE", "code", "string", "R7",
+		"pkg/oauth/pkce.go:Authenticator.ExchangeAuthorizationCodePKCE", "param2=code", "string", "R7",
 		"net/http has already parsed the redirect's query into strings",
 	},
 }
@@ -247,76 +248,76 @@ func (i *impl) Unlock(code string) {}
 	}
 	want := map[string]int{}
 	for _, key := range []string{
-		"Callback otp string",
-		"Converted otp string",
-		"Dial dial.addr string",
-		"Dial dial.network string",
-		"Hook pin string",
-		"Iface.Do token string",
-		"Imported pin string",
-		"Inferred password string",
-		"Inferred user string",
-		"Login password string",
-		"Login user string",
-		"Named code string",
-		"Named2 otp string",
-		"Nested cb.param1 string",
-		"Nested m map[string]int",
-		"Nested v []string",
-		"Other p pkg/b.PIN",
-		"Register cb.otp string",
-		"Remote user string",
+		"Callback param1=otp string",
+		"Converted param1=otp string",
+		"Dial param1=dial.param3=addr string",
+		"Dial param1=dial.param2=network string",
+		"Hook param1=pin string",
+		"Iface.Do param1=token string",
+		"Imported param1=pin string",
+		"Inferred param3=password string",
+		"Inferred param2=user string",
+		"Login param3=password string",
+		"Login param2=user string",
+		"Named result1=code string",
+		"Named2 param1=otp string",
+		"Nested param2=cb.param1 string",
+		"Nested param1=m map[string]int",
+		"Nested param3=v ...string",
+		"Other param1=p pkg/b.PIN",
+		"Register param1=cb.param1=otp string",
+		"Remote param1=user string",
 		"Reveal result1 string",
 		"Secret type string",
 		"Secrets type []pkg/a.Secret",
-		"T.Method s pkg/a.Secrets",
-		"Typed pin string",
+		"T.Method param1=s pkg/a.Secrets",
+		"Typed param1=pin string",
 		"Unnamed param2 string",
 	} {
 		want["pkg/a/a.go:"+key] = 1
 	}
 	for _, key := range []string{
-		"Fn pin string",
-		"Handler user string",
+		"Fn param1=pin string",
+		"Handler param1=user string",
 		"PIN type string",
 	} {
 		want["pkg/b/b.go:"+key] = 1
 	}
 	for _, key := range []string{
-		"Aliased p pkg/b.PIN",
-		"AliasedCallback h.user string",
-		"AliasedInferred pin string",
-		"Dotted t pkg/d.Token",
-		"DottedCallback cb.secret string",
-		"DottedInferred code string",
-		"DottedNamed secret string",
-		"Indirect secret string",
-		"SameBase k pkg/x/b.Key",
+		"Aliased param1=p pkg/b.PIN",
+		"AliasedCallback param1=h.param1=user string",
+		"AliasedInferred param1=pin string",
+		"Dotted param1=t pkg/d.Token",
+		"DottedCallback param1=cb.param1=secret string",
+		"DottedInferred param1=code string",
+		"DottedNamed param1=secret string",
+		"Indirect param1=secret string",
+		"SameBase param1=k pkg/x/b.Key",
 	} {
 		want["pkg/c/c.go:"+key] = 1
 	}
 	for _, key := range []string{
-		"DFn code string",
-		"Hook secret string",
+		"DFn param1=code string",
+		"Hook param1=secret string",
 		"Token type string",
 	} {
 		want["pkg/d/d.go:"+key] = 1
 	}
 	for _, key := range []string{
-		"Client.Login password string",
-		"Session.Verify pin string",
-		"impl.Unlock code string",
+		"Client.Login param1=password string",
+		"Session.Verify param1=pin string",
+		"impl.Unlock param1=code string",
 	} {
 		want["pkg/e/e.go:"+key] = 1
 	}
 	for _, key := range []string{
-		"Login password string",
-		"Login user string",
-		"LoginExpr password string",
-		"LoginExpr user string",
-		"Register cb.param1 string",
-		"client.Login password string",
-		"client.Login user string",
+		"Login param2=password string",
+		"Login param1=user string",
+		"LoginExpr param3=password string",
+		"LoginExpr param2=user string",
+		"Register param1=cb.param1 string",
+		"client.Login param2=password string",
+		"client.Login param1=user string",
 	} {
 		want["pkg/f/f.go:"+key] = 1
 	}
@@ -401,12 +402,12 @@ type Secret string
 func Keep(s Secret) {}
 `)
 	for _, want := range []string{
-		"pkg/g/g.go:client.Set value string",
-		"pkg/g/g.go:Strings.Put value string",
-		"pkg/g/g.go:Outer.Put value []string",
-		"pkg/g/g.go:Wrapped.WriteString s string",
+		"pkg/g/g.go:client.Set param1=value string",
+		"pkg/g/g.go:Strings.Put param1=value string",
+		"pkg/g/g.go:Outer.Put param1=value []string",
+		"pkg/g/g.go:Wrapped.WriteString param1=s string",
 		"pkg/g/g.go:Wrapped.String result1 string",
-		"pkg/g/g.go:Keep s pkg/g.Secret",
+		"pkg/g/g.go:Keep param1=s pkg/g.Secret",
 		"pkg/g/g.go:Secret type string",
 	} {
 		if got[want] != 1 {
@@ -468,8 +469,8 @@ func TestStringCredentialScannerAliases(t *testing.T) {
 
 	got := scan("package g\n\ntype Params = Inner\n\ntype Inner = map[string]string\n\ntype Box[T any] = map[string]T\n\nfunc F(p Params, b Box[int]) {}\n")
 	want := map[string]int{
-		"pkg/g/g.go:F p pkg/g.Params":             1,
-		"pkg/g/g.go:F b pkg/g.Box[int]":           1,
+		"pkg/g/g.go:F param1=p pkg/g.Params":      1,
+		"pkg/g/g.go:F param2=b pkg/g.Box[int]":    1,
 		"pkg/g/g.go:Params type pkg/g.Inner":      1,
 		"pkg/g/g.go:Inner type map[string]string": 1,
 		"pkg/g/g.go:Box type map[string]T":        1,
@@ -530,15 +531,79 @@ type Alias = dep.Check
 		t.Fatalf("scan fixture: %v", err)
 	}
 	want := map[string]int{
-		"pkg/g/g.go:Opens result1 map[string]dep.Store": 1,
-		"pkg/g/g.go:Register c dep.Check":               1,
-		"pkg/g/g.go:Walk fn path/filepath.WalkFunc":     1,
-		"pkg/g/g.go:conn.Set value string":              1,
-		"pkg/g/g.go:Checker value dep.Check":            1,
-		"pkg/g/g.go:Alias type dep.Check":               1,
+		"pkg/g/g.go:Opens result1 map[string]dep.Store":    1,
+		"pkg/g/g.go:Register param1=c dep.Check":           1,
+		"pkg/g/g.go:Walk param1=fn path/filepath.WalkFunc": 1,
+		"pkg/g/g.go:conn.Set param1=value string":          1,
+		"pkg/g/g.go:Checker value dep.Check":               1,
+		"pkg/g/g.go:Alias type dep.Check":                  1,
 	}
 	if diff := diffSiteCounts(want, got); diff != "" {
 		t.Errorf("scanner crossed or missed the dependency boundary:\n%s", diff)
+	}
+}
+
+// TestStringCredentialScannerShapes holds that a change of where a string sits
+// is a new entry: a parameter that becomes a result, a string that moves to
+// another position, at any depth of a callback, a slice that becomes variadic,
+// and a type parameter whose constraint changes.
+func TestStringCredentialScannerShapes(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": "package g\n\n" + src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	for _, tc := range []struct{ name, before, after string }{
+		{"callback result to parameter", "func F(cb func() (value string)) {}", "func F(cb func(value string)) {}"},
+		{"callback string moves", "func F(cb func(a int, value string)) {}", "func F(cb func(value string, a int)) {}"},
+		{"nested callback result to parameter", "func F(cb func(inner func() (value string))) {}", "func F(cb func(inner func(value string))) {}"},
+		{"nested callback string moves", "func F(cb func(inner func(a int, value string))) {}", "func F(cb func(inner func(value string, a int))) {}"},
+		{"unnamed callback string moves", "func F(cb func(int, string)) {}", "func F(cb func(string, int)) {}"},
+		{"parameter to result", "func F(value string) {}", "func F() (value string) { return \"\" }"},
+		{"string moves", "func F(a int, value string) {}", "func F(value string, a int) {}"},
+		{"slice to variadic", "func F(v []string) {}", "func F(v ...string) {}"},
+		{"function type parameter", "func F[T ~string](v T) {}", "func F[T ~string | ~[]string](v T) {}"},
+		{"type's type parameter", "type Box[T ~string] struct{}\n\nfunc (b *Box[T]) Put(v T) {}", "type Box[T ~string | ~[]string] struct{}\n\nfunc (b *Box[T]) Put(v T) {}"},
+		{"named function type's type parameter", "type Hook[T ~string] func(T)", "type Hook[T ~[]string] func(T)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if diffSiteCounts(scan(tc.before), scan(tc.after)) == "" {
+				t.Errorf("the meaning changed, the entries did not: %v", scan(tc.after))
+			}
+		})
+	}
+}
+
+// TestStringCredentialScannerExpansion holds that a generic type whose methods
+// instantiate it deeper each time ends the scan with an error, whatever kind
+// of type carries the type argument.
+func TestStringCredentialScannerExpansion(t *testing.T) {
+	for _, carrier := range []string{
+		"func(T)", "func() T", "func() (int, T)", "*T", "[]T", "[1]T", "map[string]T", "map[T]int",
+		"chan T", "struct{ v T }", "interface{ M(T) }", "interface{ M() (int, T) }", "Alias[T]", "List[T]",
+	} {
+		t.Run(carrier, func(t *testing.T) {
+			src := "package h\n\ntype Alias[T any] = []T\n\ntype List[T any] struct{}\n\n" +
+				"func (l *List[T]) Next() *List[" + carrier + "] { return nil }\n\n" +
+				"func Start() *List[string] { return nil }\n"
+			root := writeModule(t, map[string]string{"h/h.go": src})
+			done := make(chan error, 1)
+			go func() {
+				_, err := collectStringSignatures(root)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil || !strings.Contains(err.Error(), "nest deeper") {
+					t.Errorf("want an error naming the nesting, got %v", err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("the scan did not end")
+			}
+		})
 	}
 }
 
@@ -860,6 +925,12 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.hasString(obj.Type(), map[types.Type]bool{})
 			}
 		case *types.TypeName:
+			switch t := obj.Type().(type) {
+			case *types.Named:
+				s.addTypeParams(s.at+" ", t.TypeParams())
+			case *types.Alias:
+				s.addTypeParams(s.at+" ", t.TypeParams())
+			}
 			if s.foreign(obj.Type()) {
 				// An alias of a dependency's type: its own entry names it.
 				s.hasString(obj.Type(), map[types.Type]bool{})
@@ -918,32 +989,62 @@ func (s *signatureScan) reach(t types.Type) {
 // generic type that expands itself ends the scan.
 const maxArgDepth = 8
 
-// argDepth returns how deeply the type arguments of t nest below depth.
+// argDepth returns how deeply the types inside t nest below depth: every type
+// argument and every composite level counts, a function's parameters and
+// results, a pointer, slice, array, map, channel, struct, interface, union and
+// what an alias stands for, so a generic type that instantiates itself deeper
+// in any of them each time is bounded. The underlying type of a named type is
+// not entered: it is finite, and may refer to itself.
 func argDepth(t types.Type, depth int) int {
 	if depth > maxArgDepth {
 		return depth
 	}
 	deepest := depth
-	visit := func(ts ...types.Type) {
+	in := func(ts ...types.Type) {
 		for _, x := range ts {
 			deepest = max(deepest, argDepth(x, depth+1))
 		}
 	}
-	switch t := types.Unalias(t).(type) {
+	tuple := func(vars *types.Tuple) {
+		for i := range vars.Len() {
+			in(vars.At(i).Type())
+		}
+	}
+	switch t := t.(type) {
+	case *types.Alias:
+		return argDepth(types.Unalias(t), depth)
 	case *types.Named:
 		for i := range t.TypeArgs().Len() {
-			visit(t.TypeArgs().At(i))
+			in(t.TypeArgs().At(i))
 		}
 	case *types.Pointer:
-		return argDepth(t.Elem(), depth)
+		in(t.Elem())
 	case *types.Slice:
-		return argDepth(t.Elem(), depth)
+		in(t.Elem())
 	case *types.Array:
-		return argDepth(t.Elem(), depth)
+		in(t.Elem())
 	case *types.Chan:
-		return argDepth(t.Elem(), depth)
+		in(t.Elem())
 	case *types.Map:
-		return max(argDepth(t.Key(), depth), argDepth(t.Elem(), depth))
+		in(t.Key(), t.Elem())
+	case *types.Signature:
+		tuple(t.Params())
+		tuple(t.Results())
+	case *types.Struct:
+		for i := range t.NumFields() {
+			in(t.Field(i).Type())
+		}
+	case *types.Interface:
+		for i := range t.NumExplicitMethods() {
+			in(t.ExplicitMethod(i).Type())
+		}
+		for i := range t.NumEmbeddeds() {
+			in(t.EmbeddedType(i))
+		}
+	case *types.Union:
+		for i := range t.Len() {
+			in(t.Term(i).Type())
+		}
 	}
 	return deepest
 }
@@ -1029,23 +1130,48 @@ func (s *signatureScan) recordForeign(key string, t types.Type) {
 }
 
 func (s *signatureScan) addSignature(function, prefix string, sig *types.Signature, seen map[*types.Signature]bool) {
-	s.addVars(function, prefix, "param", sig.Params(), seen)
-	s.addVars(function, prefix, "result", sig.Results(), seen)
+	s.addTypeParams(function+" "+prefix, sig.TypeParams())
+	s.addVars(function, prefix, "param", sig.Params(), sig.Variadic(), seen)
+	s.addVars(function, prefix, "result", sig.Results(), false, seen)
 }
 
-// addVars records each string in vars under its name, or under its kind and
-// position when it has none. A callback is not recorded as a whole: each string
-// it takes or returns is, as "callback.name", so that a string added to a
-// reviewed callback is new.
-func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple, seen map[*types.Signature]bool) {
+// addTypeParams records each type parameter whose constraint is built from
+// string, as "typeparam<n>=Name constraint", so that a changed constraint is a
+// new entry.
+func (s *signatureScan) addTypeParams(key string, list *types.TypeParamList) {
+	for i := range list.Len() {
+		tp := list.At(i)
+		if s.hasString(tp.Constraint(), map[types.Type]bool{}) {
+			s.found[fmt.Sprintf("%stypeparam%d=%s %s", key, i+1, tp.Obj().Name(), types.TypeString(tp.Constraint(), s.qualifier))]++
+		}
+	}
+}
+
+// addVars records each string in vars under its kind and position, with its
+// name when it has one: "param<n>=name" or "result<n>", and a variadic one's
+// type as "...elem", so that a string that moves, or turns from a parameter
+// into a result, is new. A callback is not recorded as a whole: each string it
+// takes or returns is, as "param<n>=callback.param<m>=name" at every depth, so
+// that a string added to a reviewed callback, or moved in it, is new.
+func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple, variadic bool, seen map[*types.Signature]bool) {
 	for i := range vars.Len() {
 		v := vars.At(i)
-		value := v.Name()
-		if value == "" || value == "_" {
-			value = fmt.Sprintf("%s%d", kind, i+1)
+		value := fmt.Sprintf("%s%d", kind, i+1)
+		if name := v.Name(); name != "" && name != "_" {
+			value += "=" + name
+		}
+		typ := types.TypeString(v.Type(), s.qualifier)
+		if slice, ok := v.Type().(*types.Slice); ok && variadic && i == vars.Len()-1 {
+			typ = "..." + types.TypeString(slice.Elem(), s.qualifier)
+		}
+		if argDepth(v.Type(), 0) > maxArgDepth {
+			s.problems[fmt.Sprintf("%s: type arguments nest deeper than %d: %s", s.at, maxArgDepth, typ)] = true
+			continue
 		}
 		if s.foreign(v.Type()) {
-			s.recordForeign(function+" "+prefix+value, v.Type())
+			if s.hasString(v.Type(), map[types.Type]bool{}) {
+				s.found[function+" "+prefix+value+" "+typ]++
+			}
 			continue
 		}
 		if cb, ok := v.Type().Underlying().(*types.Signature); ok {
@@ -1058,7 +1184,7 @@ func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple
 			continue
 		}
 		if s.hasString(v.Type(), map[types.Type]bool{}) {
-			s.found[function+" "+prefix+value+" "+types.TypeString(v.Type(), s.qualifier)]++
+			s.found[function+" "+prefix+value+" "+typ]++
 		}
 	}
 }
@@ -1106,6 +1232,10 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 			return false
 		}
 		seen[t] = true
+		if argDepth(t, 0) > maxArgDepth {
+			s.problems[fmt.Sprintf("%s: type arguments nest deeper than %d: %s", s.at, maxArgDepth, types.TypeString(t.Origin(), s.qualifier))] = true
+			return false
+		}
 		s.reach(t)
 		var args []types.Type
 		for i := range t.TypeArgs().Len() {

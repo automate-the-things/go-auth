@@ -2,10 +2,12 @@
 # (gate: test/ci/string_credentials_test.go).
 #
 # One line per string: "path:function value type". The value is the parameter's
-# or result's name, or param<n> / result<n> when it has none; the type is its
-# type, with packages of the module named by their path in it, so a change of
-# type, also inside a map or a callback, is a new line to review. A string a
-# callback parameter takes or returns is "callback.value". A named type of the
+# or result's kind and position, param<n> or result<n>, with "=name" when it has
+# a name; the type is its type, with packages of the module named by their path
+# in it, and "...elem" for a variadic one, so a change of type or of position,
+# also inside a map or a callback, is a new line to review. A string a callback
+# takes or returns is "param<n>=callback.param<m>=name", at every depth. A type
+# parameter built from string is "typeparam<n>=Name constraint". A named type of the
 # module built from string is "path:Name type underlying". A method of an
 # unexported type, or of a generic type with its type arguments, is listed when
 # an exported signature hands the type out or takes it.
@@ -15,29 +17,29 @@
 # to be a string, in the test's stringCredentials list.
 
 # User names, client IDs and directory names: they identify, and prove nothing.
-pkg/api/api.go:Handler.Authenticate username string
-pkg/api/api.go:HandlerFunc username string
-pkg/api/api.go:HandlerFunc.Authenticate username string
-pkg/api/api.go:passwordAuthenticator.Authenticate username string
-pkg/ldap/authenticator.go:Authenticator.Authenticate username string
-pkg/ldap/authenticator.go:ldapConn.Bind username string
-pkg/ldap/authenticator.go:WithServiceAccount dn string
-pkg/ldap/authenticator.go:WithUserDNTemplate template string
+pkg/api/api.go:Handler.Authenticate param2=username string
+pkg/api/api.go:HandlerFunc param2=username string
+pkg/api/api.go:HandlerFunc.Authenticate param2=username string
+pkg/api/api.go:passwordAuthenticator.Authenticate param2=username string
+pkg/ldap/authenticator.go:Authenticator.Authenticate param2=username string
+pkg/ldap/authenticator.go:ldapConn.Bind param1=username string
+pkg/ldap/authenticator.go:WithServiceAccount param1=dn string
+pkg/ldap/authenticator.go:WithUserDNTemplate param1=template string
 pkg/oauth/authenticator.go:Authenticator.Authenticate param2 string
-pkg/oauth/authenticator.go:Authenticator.AuthenticatePassword username string
-pkg/pam/auth.go:Authenticator.Authenticate username string
-pkg/pam/auth.go:SessionOpener.Open username string
-pkg/radius/authenticator.go:Authenticator.Authenticate username string
-pkg/tacacs/authenticator.go:Authenticator.Authenticate username string
-pkg/yubikey/authenticator.go:OTPValidator.Validate clientID string
-pkg/yubikey/yubicloud_validator.go:HTTPValidator.Validate clientID string
+pkg/oauth/authenticator.go:Authenticator.AuthenticatePassword param2=username string
+pkg/pam/auth.go:Authenticator.Authenticate param2=username string
+pkg/pam/auth.go:SessionOpener.Open param3=username string
+pkg/radius/authenticator.go:Authenticator.Authenticate param2=username string
+pkg/tacacs/authenticator.go:Authenticator.Authenticate param2=username string
+pkg/yubikey/authenticator.go:OTPValidator.Validate param2=clientID string
+pkg/yubikey/yubicloud_validator.go:HTTPValidator.Validate param2=clientID string
 
 # Addresses, networks, service names and provider endpoints.
-pkg/ldap/authenticator.go:NewAuthenticator url string
-pkg/oauth/provider.go:Auth0 domain string
-pkg/oauth/provider.go:Keycloak baseURL string
-pkg/oauth/provider.go:Keycloak realm string
-pkg/oauth/provider.go:Okta domain string
+pkg/ldap/authenticator.go:NewAuthenticator param1=url string
+pkg/oauth/provider.go:Auth0 param1=domain string
+pkg/oauth/provider.go:Keycloak param1=baseURL string
+pkg/oauth/provider.go:Keycloak param2=realm string
+pkg/oauth/provider.go:Okta param1=domain string
 pkg/oauth/provider.go:Provider.AuthURL result1 string
 pkg/oauth/provider.go:Provider.IntrospectionURL result1 string
 pkg/oauth/provider.go:Provider.Issuer result1 string
@@ -45,34 +47,34 @@ pkg/oauth/provider.go:Provider.JWKSURL result1 string
 pkg/oauth/provider.go:Provider.Name result1 string
 pkg/oauth/provider.go:Provider.TokenURL result1 string
 pkg/oauth/provider.go:Provider.UserInfoURL result1 string
-pkg/pam/auth.go:NewAuthenticator service string
-pkg/pam/auth.go:SessionOpener.Open service string
-pkg/radius/authenticator.go:NewAuthenticator address string
-pkg/radius/authenticator.go:WithNetwork network string
-pkg/radius/authenticator.go:dialContext.DialContext addr string
-pkg/radius/authenticator.go:dialContext.DialContext network string
-pkg/tacacs/authenticator.go:NewAuthenticator addr string
-pkg/tacacs/authenticator.go:WithDialContext dial.addr string
-pkg/tacacs/authenticator.go:WithDialContext dial.network string
-pkg/yubikey/yubicloud_validator.go:NewHTTPValidator endpoint string
+pkg/pam/auth.go:NewAuthenticator param1=service string
+pkg/pam/auth.go:SessionOpener.Open param2=service string
+pkg/radius/authenticator.go:NewAuthenticator param1=address string
+pkg/radius/authenticator.go:WithNetwork param1=network string
+pkg/radius/authenticator.go:dialContext.DialContext param3=addr string
+pkg/radius/authenticator.go:dialContext.DialContext param2=network string
+pkg/tacacs/authenticator.go:NewAuthenticator param1=addr string
+pkg/tacacs/authenticator.go:WithDialContext param1=dial.param3=addr string
+pkg/tacacs/authenticator.go:WithDialContext param1=dial.param2=network string
+pkg/yubikey/yubicloud_validator.go:NewHTTPValidator param2=endpoint string
 
 # The authorization URL and what it carries through the user's browser: state,
 # nonce and the caller's own parameters. The PKCE verifier is not in it, only
 # its S256 challenge.
-pkg/oauth/authenticator.go:Authenticator.BuildAuthURL additionalParams map[string]string
+pkg/oauth/authenticator.go:Authenticator.BuildAuthURL param2=additionalParams map[string]string
 pkg/oauth/authenticator.go:Authenticator.BuildAuthURL result1 string
-pkg/oauth/authenticator.go:Authenticator.BuildAuthURL state string
+pkg/oauth/authenticator.go:Authenticator.BuildAuthURL param1=state string
 pkg/oauth/authenticator.go:Authenticator.GenerateNonce result1 string
-pkg/oauth/authenticator.go:Authenticator.GetIdentityClaims nonce string
-pkg/oauth/authenticator.go:Authenticator.ValidateIDToken nonce string
-pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE additionalParams map[string]string
-pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE authURL string
-pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE state string
+pkg/oauth/authenticator.go:Authenticator.GetIdentityClaims param3=nonce string
+pkg/oauth/authenticator.go:Authenticator.ValidateIDToken param3=nonce string
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE param2=additionalParams map[string]string
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE result1=authURL string
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE param1=state string
 
 # Cache keys: the token's SHA-256 fingerprint, never the token.
-pkg/oauth/cache.go:TokenCache.Delete key string
-pkg/oauth/cache.go:TokenCache.Get key string
-pkg/oauth/cache.go:TokenCache.Set key string
+pkg/oauth/cache.go:TokenCache.Delete param1=key string
+pkg/oauth/cache.go:TokenCache.Get param1=key string
+pkg/oauth/cache.go:TokenCache.Set param1=key string
 
 # Redacted placeholders.
 pkg/oauth/pkce.go:Verifier.GoString result1 string
