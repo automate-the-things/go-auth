@@ -34,6 +34,7 @@ type tokenValidator struct {
 	config     *Config
 	httpClient HTTPClient
 	jwks       keyfunc.Keyfunc
+	stopJWKS   context.CancelFunc // ends the key refresh goroutine
 	jwksMu     sync.RWMutex
 }
 
@@ -218,28 +219,37 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 
 	// Parse introspection response
 	var result struct {
-		Active        bool     `json:"active"`
-		Scope         string   `json:"scope"`
-		ClientID      string   `json:"client_id"`
-		Username      string   `json:"username"`
-		TokenType     string   `json:"token_type"`
-		Exp           int64    `json:"exp"`
-		Iat           int64    `json:"iat"`
-		Nbf           int64    `json:"nbf"`
-		Sub           string   `json:"sub"`
-		Aud           []string `json:"aud"`
-		Iss           string   `json:"iss"`
-		Jti           string   `json:"jti"`
-		Email         string   `json:"email"`
-		EmailVerified bool     `json:"email_verified"`
-		Name          string   `json:"name"`
+		Active           *bool            `json:"active"`
+		Scope            string           `json:"scope"`
+		ClientID         string           `json:"client_id"`
+		Username         string           `json:"username"`
+		TokenType        string           `json:"token_type"`
+		Exp              int64            `json:"exp"`
+		Iat              int64            `json:"iat"`
+		Nbf              int64            `json:"nbf"`
+		Sub              string           `json:"sub"`
+		Aud              jwt.ClaimStrings `json:"aud"` // a string or an array (RFC 7662 section 2.2)
+		Iss              string           `json:"iss"`
+		Jti              string           `json:"jti"`
+		Email            string           `json:"email"`
+		EmailVerified    bool             `json:"email_verified"`
+		Name             string           `json:"name"`
+		Error            string           `json:"error"`
+		ErrorDescription string           `json:"error_description"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrIntrospectionFailed, err)
 	}
 
-	if !result.Active {
+	// An error is a failed introspection, not a verdict on the token, unless the
+	// reply also says that the token is inactive.
+	inactive := result.Active != nil && !*result.Active
+	if result.Error != "" && !inactive {
+		return nil, fmt.Errorf("%w: %s", ErrIntrospectionFailed, providerError(result.Error, result.ErrorDescription))
+	}
+
+	if result.Active == nil || inactive {
 		return nil, ErrInvalidToken
 	}
 
@@ -288,14 +298,17 @@ func (v *tokenValidator) initJWKS(ctx context.Context) error {
 		return fmt.Errorf("jwks url is required")
 	}
 
-	// Create JWKS using the simple default method
+	// The key set refreshes itself in a goroutine that runs until ctx ends.
+	ctx, stop := context.WithCancel(ctx)
 	jwks, err := keyfunc.NewDefaultCtx(ctx, []string{v.config.Validation.JWKSURL})
 	if err != nil {
+		stop()
 		return err
 	}
 
 	v.jwksMu.Lock()
 	v.jwks = jwks
+	v.stopJWKS = stop
 	v.jwksMu.Unlock()
 
 	return nil
@@ -335,10 +348,13 @@ func (v *tokenValidator) validateRequiredClaims(claims *TokenClaims) error {
 	return nil
 }
 
-// Close releases resources held by the validator.
+// Close stops the key refresh and drops the key set. It is idempotent.
 func (v *tokenValidator) Close() {
-	// The new keyfunc v3 API doesn't require explicit cleanup
 	v.jwksMu.Lock()
 	defer v.jwksMu.Unlock()
+
+	if v.stopJWKS != nil {
+		v.stopJWKS()
+	}
 	v.jwks = nil
 }

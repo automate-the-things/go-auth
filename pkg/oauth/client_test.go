@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -330,19 +331,90 @@ func TestRoundTrip_ExhaustedRetries(t *testing.T) {
 		t.Fatalf("Failed to create request: %v", err)
 	}
 
-	// The retry transport returns the last response after exhausting retries
-	// It does not return an error in this case, just the final 503 response
+	// The caller gets the last response, not an error that hides its status.
 	resp, err := transport.RoundTrip(req)
-	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Errorf("Expected status 503, got %d", resp.StatusCode)
-		}
+	if err != nil {
+		t.Fatalf("RoundTrip() error = %v, want the last response", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("Expected status 503, got %d", resp.StatusCode)
+	}
+	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "service unavailable" {
+		t.Errorf("last response body = %q, %v, want it readable", body, err)
 	}
 
 	// Should try 3 times total
 	if attempts.Load() != 3 {
 		t.Errorf("Expected 3 attempts, got %d", attempts.Load())
+	}
+}
+
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// TestRoundTrip_CancelDuringBackoff cancels the context after the first 503.
+// The bubble's clock moves only while every goroutine waits, so any time spent
+// in the backoff shows as elapsed time.
+func TestRoundTrip_CancelDuringBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		attempts := 0
+		transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			attempts++
+			cancel()
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		})}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://provider.test", nil)
+		if err != nil {
+			t.Fatalf("Failed to create request: %v", err)
+		}
+
+		start := time.Now()
+		resp, err := transport.RoundTrip(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("RoundTrip() error = %v, want context.Canceled", err)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Errorf("RoundTrip() returned %v after the cancellation, want at once", elapsed)
+		}
+		if attempts != 1 {
+			t.Errorf("Expected 1 attempt, got %d", attempts)
+		}
+	})
+}
+
+// TestRoundTrip_NoRetryWithoutGetBody covers a body that cannot be sent again:
+// the first response is the answer, never a retry with a drained body.
+func TestRoundTrip_NoRetryWithoutGetBody(t *testing.T) {
+	attempts := 0
+	transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+	})}
+
+	req, err := http.NewRequest(http.MethodPost, "http://provider.test", io.NopCloser(strings.NewReader("data")))
+	if err != nil {
+		t.Fatalf("Failed to create request: %v", err)
+	}
+
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusServiceUnavailable || attempts != 1 {
+		t.Errorf("RoundTrip() = status %d after %d attempts, want 503 after 1", resp.StatusCode, attempts)
 	}
 }
 

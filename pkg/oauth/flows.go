@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -224,6 +225,9 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 		ExpiresIn    int64           `json:"expires_in"`
 		Scope        string          `json:"scope"`
 		IDToken      json.RawMessage `json:"id_token"`
+
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
 	}
 	defer func() {
 		enclave.Wipe(tokenResp.AccessToken)
@@ -233,6 +237,11 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 
 	if err := json.Unmarshal(respBody, &tokenResp); err != nil {
 		return nil, fmt.Errorf("%w: failed to parse response: %v", ErrTokenExchangeFailed, err)
+	}
+
+	// Some providers report a failed exchange with status 200.
+	if tokenResp.Error != "" {
+		return nil, fmt.Errorf("%w: %s", ErrTokenExchangeFailed, providerError(tokenResp.Error, tokenResp.ErrorDescription))
 	}
 
 	token := &Token{TokenType: tokenResp.TokenType}
@@ -275,6 +284,15 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	return token, nil
 }
 
+// providerError formats the error code of a provider's reply, with its
+// description when there is one.
+func providerError(code, description string) string {
+	if description == "" {
+		return code
+	}
+	return code + ": " + description
+}
+
 // newFormRequest builds a POST carrying body as an
 // application/x-www-form-urlencoded request body that the transport can read
 // only until the returned requestBody is released. The caller must release it
@@ -290,7 +308,7 @@ func newFormRequest(ctx context.Context, target string, body []byte) (*http.Requ
 
 	// NewRequestWithContext only infers these for the reader types it knows.
 	// Without them the request would be chunked, which token endpoints are not
-	// obliged to accept, and a 307/308 redirect could not be replayed.
+	// obliged to accept, and neither a retry nor a 307/308 redirect could replay it.
 	req.ContentLength = int64(len(body))
 	req.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(reader.rewind()), nil
@@ -338,7 +356,16 @@ func (f *flowHandler) buildAuthURL(state string, codeChallenge string, additiona
 		params.Set("code_challenge_method", "S256")
 	}
 
-	// Add any additional parameters
+	if oidc := f.config.OIDC; oidc != nil && oidc.Enabled {
+		if oidc.MaxAge > 0 {
+			params.Set("max_age", strconv.Itoa(oidc.MaxAge))
+		}
+		if len(oidc.ACRValues) > 0 {
+			params.Set("acr_values", strings.Join(oidc.ACRValues, " "))
+		}
+	}
+
+	// Add any additional parameters; they may override max_age and acr_values
 	for key, value := range additionalParams {
 		params.Set(key, value)
 	}
@@ -370,26 +397,41 @@ func (b *requestBody) Read(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	return b.readAt(p, &b.pos)
+}
+
+// readAt copies from *pos and advances it. The caller holds b.mu.
+func (b *requestBody) readAt(p []byte, pos *int) (int, error) {
 	if b.buf == nil {
 		return 0, ErrRequestBodyReleased
 	}
-	if b.pos >= len(b.buf) {
+	if *pos >= len(b.buf) {
 		return 0, io.EOF
 	}
 
-	n := copy(p, b.buf[b.pos:])
-	b.pos += n
+	n := copy(p, b.buf[*pos:])
+	*pos += n
 	return n, nil
 }
 
-// rewind restarts the body for a redirect replay. The replay cannot overlap the
-// first attempt, so the two share one cursor.
+// rewind returns a reader over the whole body for a retry or a redirect. It has
+// its own cursor, because the transport may still be reading an earlier attempt
+// when a server answers early. Reads fail once the body is released.
 func (b *requestBody) rewind() io.Reader {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	return &requestBodyReplay{body: b}
+}
 
-	b.pos = 0
-	return b
+// requestBodyReplay reads a requestBody from the start, under its lock.
+type requestBodyReplay struct {
+	body *requestBody
+	pos  int
+}
+
+func (r *requestBodyReplay) Read(p []byte) (int, error) {
+	r.body.mu.Lock()
+	defer r.body.mu.Unlock()
+
+	return r.body.readAt(p, &r.pos)
 }
 
 // release drops the reference to the borrowed bytes. It is idempotent.

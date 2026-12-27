@@ -3,8 +3,12 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -471,6 +475,101 @@ func TestExchangeToken_ServerError(t *testing.T) {
 	}
 }
 
+// TestExchangeToken_RetrySendsTheFullBody pins the retry of a token request: a
+// 503 followed by a 200 succeeds, and both attempts carry the same form.
+func TestExchangeToken_RetrySendsTheFullBody(t *testing.T) {
+	bodies := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading the request body: %v", err)
+		}
+		bodies <- string(body)
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_token":"test-access-token"}`))
+	}))
+	defer server.Close()
+
+	config := &Config{
+		Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+	}
+	handler := newFlowHandler(config, newDefaultHTTPClient(30*time.Second, nil, false))
+
+	token, err := handler.authenticateClientCredentials(context.Background())
+	if err != nil {
+		t.Fatalf("authenticateClientCredentials() failed: %v", err)
+	}
+	if err := token.Destroy(); err != nil {
+		t.Errorf("Destroy: %v", err)
+	}
+
+	if len(bodies) != 2 {
+		t.Fatalf("the token endpoint got %d requests, want 2", len(bodies))
+	}
+	first, second := <-bodies, <-bodies
+	if first != second {
+		t.Errorf("the retry sent %q, want %q", second, first)
+	}
+	if !strings.Contains(second, "client_secret=test-secret") {
+		t.Errorf("the retry sent %q, want the client secret in it", second)
+	}
+}
+
+// TestExchangeToken_ExhaustedRetriesReportTheStatus pins what the caller sees
+// when the provider never recovers.
+func TestExchangeToken_ExhaustedRetriesReportTheStatus(t *testing.T) {
+	for status, want := range map[int]string{
+		http.StatusServiceUnavailable: "status 503: try later",
+		http.StatusTooManyRequests:    "status 429: try later",
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				w.Write([]byte("try later"))
+			}))
+			defer server.Close()
+
+			config := &Config{
+				Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+			}
+			handler := newFlowHandler(config, newDefaultHTTPClient(30*time.Second, nil, false))
+
+			_, err := handler.authenticateClientCredentials(context.Background())
+			if !errors.Is(err, ErrTokenExchangeFailed) || !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %v, want ErrTokenExchangeFailed with %q", err, want)
+			}
+		})
+	}
+}
+
+// TestExchangeToken_ErrorInA200Reply covers a provider that reports a failure
+// with status 200, as GitHub does.
+func TestExchangeToken_ErrorInA200Reply(t *testing.T) {
+	for name, tt := range map[string]struct{ reply, want string }{
+		"code only":        {`{"error":"bad_verification_code"}`, "bad_verification_code"},
+		"with description": {`{"error":"invalid_grant","error_description":"code expired"}`, "invalid_grant: code expired"},
+		"beside a token":   {`{"error":"server_error","access_token":"a"}`, "server_error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			token, err := parseTokenResponse([]byte(tt.reply))
+			if token != nil {
+				t.Errorf("parseTokenResponse() token = %v, want nil", token)
+			}
+			if !errors.Is(err, ErrTokenExchangeFailed) || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want ErrTokenExchangeFailed with %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestExchangeToken_MalformedJSON(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -599,6 +698,42 @@ func TestBuildAuthURL_WithAdditionalParams(t *testing.T) {
 
 	if !contains(authURL, "include_granted_scopes=true") {
 		t.Error("Auth URL missing include_granted_scopes parameter")
+	}
+}
+
+// TestBuildAuthURL_MaxAgeAndACRValues pins the OIDC request parameters: they
+// are sent when OIDC is enabled and they are configured, and not otherwise.
+func TestBuildAuthURL_MaxAgeAndACRValues(t *testing.T) {
+	for name, tt := range map[string]struct {
+		oidc      *OIDCConfig
+		extra     map[string]string
+		maxAge    string
+		acrValues string
+	}{
+		"configured":    {oidc: &OIDCConfig{Enabled: true, MaxAge: 300, ACRValues: []string{"silver", "gold"}}, maxAge: "300", acrValues: "silver gold"},
+		"overridden":    {oidc: &OIDCConfig{Enabled: true, MaxAge: 300}, extra: map[string]string{"max_age": "0"}, maxAge: "0"},
+		"not set":       {oidc: &OIDCConfig{Enabled: true}},
+		"OIDC disabled": {oidc: &OIDCConfig{MaxAge: 300, ACRValues: []string{"gold"}}},
+		"no OIDC":       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := newFlowHandler(&Config{Provider: Google(), ClientID: "test-client", OIDC: tt.oidc}, nil)
+
+			authURL, err := handler.buildAuthURL("random-state", "", tt.extra)
+			if err != nil {
+				t.Fatalf("buildAuthURL() failed: %v", err)
+			}
+			parsed, err := url.Parse(authURL)
+			if err != nil {
+				t.Fatalf("url.Parse: %v", err)
+			}
+
+			for param, want := range map[string]string{"max_age": tt.maxAge, "acr_values": tt.acrValues} {
+				if got := parsed.Query().Get(param); got != want || parsed.Query().Has(param) != (want != "") {
+					t.Errorf("%s = %q, want %q", param, got, want)
+				}
+			}
+		})
 	}
 }
 

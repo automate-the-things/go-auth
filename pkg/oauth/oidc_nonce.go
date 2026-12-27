@@ -21,6 +21,7 @@ type nonceStore struct {
 	ttl     time.Duration
 	cleanup *time.Ticker
 	done    chan struct{}
+	closed  bool
 }
 
 // newNonceStore creates a new nonce store with the specified TTL.
@@ -43,7 +44,8 @@ func newNonceStore(ttl time.Duration) *nonceStore {
 }
 
 // Generate creates a new cryptographically random nonce and stores it.
-// Returns the nonce value which should be included in the authorization request.
+// Returns the nonce value which should be included in the authorization request,
+// or ErrOIDCNonceStoreClosed after Close.
 func (ns *nonceStore) Generate() (string, error) {
 	// Generate 32 random bytes
 	b := make([]byte, 32)
@@ -57,6 +59,10 @@ func (ns *nonceStore) Generate() (string, error) {
 	// Store the nonce
 	ns.mu.Lock()
 	defer ns.mu.Unlock()
+
+	if ns.closed {
+		return "", ErrOIDCNonceStoreClosed
+	}
 
 	ns.nonces[nonce] = &nonceEntry{
 		value:     nonce,
@@ -119,15 +125,20 @@ func (ns *nonceStore) cleanupExpired() {
 	}
 }
 
-// Close stops the cleanup goroutine and releases resources.
+// Close stops the cleanup goroutine and releases resources. It is idempotent.
 func (ns *nonceStore) Close() {
+	ns.mu.Lock()
+	defer ns.mu.Unlock()
+
+	if ns.closed {
+		return
+	}
+	ns.closed = true
+
 	if ns.cleanup != nil {
 		ns.cleanup.Stop()
 	}
 	close(ns.done)
-
-	ns.mu.Lock()
-	defer ns.mu.Unlock()
 	ns.nonces = nil
 }
 
