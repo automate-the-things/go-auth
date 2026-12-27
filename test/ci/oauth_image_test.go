@@ -95,6 +95,12 @@ func TestOAuthImage_HydraInstallStep(t *testing.T) {
 	archive := hydraArchive(t, binary)
 	good := fmt.Sprintf("%x", sha256.Sum256(archive))
 	bad := strings.Repeat("0", 64)
+	// The real tar, found before PATH puts the stubs first: the tar stub
+	// records each call and then runs it.
+	realTar, err := exec.LookPath("tar")
+	if err != nil {
+		t.Skipf("no tar: %v", err)
+	}
 
 	for _, tc := range []struct {
 		name, arch, amd64Sum, arm64Sum string
@@ -132,6 +138,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 `, 0o755)
+			write("stubs/tar", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_DIR/tar.calls\"\nexec '"+realTar+"' \"$@\"\n", 0o755)
 			bin := filepath.Join(dir, "bin")
 			if err := os.Mkdir(bin, 0o755); err != nil {
 				t.Fatal(err)
@@ -158,6 +165,16 @@ done
 						t.Errorf("curl arguments lack %q:\n%s", want, args)
 					}
 				}
+			}
+
+			// Nothing may be unpacked before the checksum matches, not even
+			// into a staging directory.
+			calls, callsErr := os.ReadFile(filepath.Join(dir, "tar.calls"))
+			switch {
+			case tc.wantOK && callsErr != nil:
+				t.Errorf("tar never ran: %v", callsErr)
+			case !tc.wantOK && !os.IsNotExist(callsErr):
+				t.Errorf("tar ran on an archive that was not verified: %q (%v)", calls, callsErr)
 			}
 
 			installed, err := os.ReadFile(filepath.Join(bin, "hydra"))
