@@ -15,10 +15,17 @@ package ci_test
 // interfaces, exported function types, and exported variables of function type,
 // declared or inferred. So are the exported methods a type promotes from an
 // unexported or internal embedded type, and those of an unexported type that an
-// exported signature takes or hands out. A string counts wherever it is in the
-// parameter's or result's type: a named string type, a slice, a map, a callback.
-// The fields of a struct do not. Packages under internal/ cannot be imported by
-// a consumer: their types are read, their API is not listed.
+// exported signature takes or hands out, and the methods of an instantiated
+// generic type with its type arguments substituted. A string counts wherever it
+// is in the parameter's or result's type: a named string type, a slice, a map, a
+// callback. The fields of a struct do not. Packages under internal/ cannot be
+// imported by a consumer: their types are read, their API is not listed.
+//
+// Each entry names its type: "path:function value type". A change of type, also
+// deep inside a map or a callback, is a new entry, and the reviewed one is stale:
+// both fail until a reviewer looks again. A named type of the module built from
+// string has its own entry, "path:Name type underlying", so a change behind the
+// name fails too.
 //
 // The packages are type-checked with go/types, from source, with the files a
 // build on this platform compiles, so names resolve as the compiler resolves
@@ -52,35 +59,36 @@ const stringSignatures = "testdata/string-signatures.allow"
 var stringCredentials = []struct {
 	function string // path:function
 	value    string // the parameter's name, or result<n>
+	typ      string // its type, as the scan writes it
 	residue  string // its row in the residue register
 	reason   string
 }{
 	{
-		"pkg/otp/seed.go:DecodeSeed", "encoded", "R7",
+		"pkg/otp/seed.go:DecodeSeed", "encoded", "string", "R7",
 		"a stored base32 seed reaches the consumer as text",
 	},
 	{
-		"pkg/otp/seed.go:EncodeSecret", "result1", "R8",
+		"pkg/otp/seed.go:EncodeSecret", "result1", "string", "R8",
 		"enrollment stores the seed as base32 text",
 	},
 	{
-		"pkg/otp/authenticator.go:Authenticator.Generate", "result1", "R8",
+		"pkg/otp/authenticator.go:Authenticator.Generate", "result1", "string", "R8",
 		"a one-time code is handed out to be typed or sent",
 	},
 	{
-		"pkg/otp/authenticator.go:Authenticator.ProvisioningURI", "result1", "R8",
+		"pkg/otp/authenticator.go:Authenticator.ProvisioningURI", "result1", "string", "R8",
 		"a QR code is rendered from an otpauth:// URI that holds the seed",
 	},
 	{
-		"pkg/ldap/authenticator.go:ldapConn.Bind", "password", "R1",
+		"pkg/ldap/authenticator.go:ldapConn.Bind", "password", "string", "R1",
 		"the string lent to go-ldap's Bind; WithDialContext takes the interface as a test seam",
 	},
 	{
-		"pkg/oauth/authenticator.go:Authenticator.ExchangeAuthorizationCode", "code", "R7",
+		"pkg/oauth/authenticator.go:Authenticator.ExchangeAuthorizationCode", "code", "string", "R7",
 		"net/http has already parsed the redirect's query into strings",
 	},
 	{
-		"pkg/oauth/pkce.go:Authenticator.ExchangeAuthorizationCodePKCE", "code", "R7",
+		"pkg/oauth/pkce.go:Authenticator.ExchangeAuthorizationCodePKCE", "code", "string", "R7",
 		"net/http has already parsed the redirect's query into strings",
 	},
 }
@@ -93,10 +101,10 @@ func TestStringCredentialList(t *testing.T) {
 
 	want := readStringSignatures(t, filepath.Join(repoRoot, "test", "ci", stringSignatures))
 	for _, c := range stringCredentials {
-		if c.reason == "" || !strings.HasPrefix(c.residue, "R") {
+		if c.reason == "" || c.typ == "" || !strings.HasPrefix(c.residue, "R") {
 			t.Errorf("%s %s: a string credential needs a reason and a residue ID", c.function, c.value)
 		}
-		key := c.function + " " + c.value
+		key := c.function + " " + c.value + " " + c.typ
 		if want[key] != 0 {
 			t.Errorf("%s is listed twice, or as a credential and in %s", key, stringSignatures)
 		}
@@ -228,31 +236,83 @@ func (i *impl) Unlock(code string) {}
 	}
 	want := map[string]int{}
 	for _, key := range []string{
-		"Login user", "Login password", "Reveal result1", "Named code", "Unnamed param2",
-		"T.Method s", "Other p", "Nested m", "Nested cb.param1", "Nested v", "Dial dial.network", "Dial dial.addr", "Register cb.otp",
-		"Iface.Do token", "Callback otp", "Hook pin", "Typed pin",
-		"Named2 otp", "Remote user", "Inferred user", "Inferred password", "Converted otp", "Imported pin",
+		"Callback otp string",
+		"Converted otp string",
+		"Dial dial.addr string",
+		"Dial dial.network string",
+		"Hook pin string",
+		"Iface.Do token string",
+		"Imported pin string",
+		"Inferred password string",
+		"Inferred user string",
+		"Login password string",
+		"Login user string",
+		"Named code string",
+		"Named2 otp string",
+		"Nested cb.param1 string",
+		"Nested m map[string]int",
+		"Nested v []string",
+		"Other p pkg/b.PIN",
+		"Register cb.otp string",
+		"Remote user string",
+		"Reveal result1 string",
+		"Secret type string",
+		"Secrets type []pkg/a.Secret",
+		"T.Method s pkg/a.Secrets",
+		"Typed pin string",
+		"Unnamed param2 string",
 	} {
 		want["pkg/a/a.go:"+key] = 1
 	}
 	for _, key := range []string{
-		"Aliased p", "AliasedCallback h.user", "Dotted t", "DottedCallback cb.secret", "SameBase k",
-		"AliasedInferred pin", "DottedInferred code", "DottedNamed secret", "Indirect secret",
+		"Fn pin string",
+		"Handler user string",
+		"PIN type string",
+	} {
+		want["pkg/b/b.go:"+key] = 1
+	}
+	for _, key := range []string{
+		"Aliased p pkg/b.PIN",
+		"AliasedCallback h.user string",
+		"AliasedInferred pin string",
+		"Dotted t pkg/d.Token",
+		"DottedCallback cb.secret string",
+		"DottedInferred code string",
+		"DottedNamed secret string",
+		"Indirect secret string",
+		"SameBase k pkg/x/b.Key",
 	} {
 		want["pkg/c/c.go:"+key] = 1
 	}
-	want["pkg/b/b.go:Handler user"] = 1
-	want["pkg/b/b.go:Fn pin"] = 1
-	want["pkg/d/d.go:Hook secret"] = 1
-	want["pkg/d/d.go:DFn code"] = 1
-	want["pkg/e/e.go:Session.Verify pin"] = 1
-	want["pkg/e/e.go:Client.Login password"] = 1
-	want["pkg/e/e.go:impl.Unlock code"] = 1
 	for _, key := range []string{
-		"Login user", "Login password", "LoginExpr user", "LoginExpr password",
-		"client.Login user", "client.Login password", "Register cb.param1",
+		"DFn code string",
+		"Hook secret string",
+		"Token type string",
+	} {
+		want["pkg/d/d.go:"+key] = 1
+	}
+	for _, key := range []string{
+		"Client.Login password string",
+		"Session.Verify pin string",
+		"impl.Unlock code string",
+	} {
+		want["pkg/e/e.go:"+key] = 1
+	}
+	for _, key := range []string{
+		"Login password string",
+		"Login user string",
+		"LoginExpr password string",
+		"LoginExpr user string",
+		"Register cb.param1 string",
+		"client.Login password string",
+		"client.Login user string",
 	} {
 		want["pkg/f/f.go:"+key] = 1
+	}
+	for _, key := range []string{
+		"Key type string",
+	} {
+		want["pkg/x/b/b.go:"+key] = 1
 	}
 	if diff := diffSiteCounts(want, got); diff != "" {
 		t.Fatalf("scanner found the wrong strings:\n%s", diff)
@@ -283,6 +343,84 @@ func TestStringCredentialScannerUnresolved(t *testing.T) {
 				t.Fatalf("want an error naming %q, got %v", tc.problem, err)
 			}
 		})
+	}
+}
+
+// TestStringCredentialScannerTypes holds that an entry follows its type: a
+// string added anywhere inside a reviewed parameter changes the entry, and the
+// type arguments of a reached generic type reach its methods.
+func TestStringCredentialScannerTypes(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	// A reviewed map of strings becomes a map of callbacks that take a password.
+	before := scan("package g\n\nfunc BuildAuthURL(additionalParams map[string]string) {}\n")
+	after := scan("package g\n\nfunc BuildAuthURL(additionalParams map[string]func(password string) string) {}\n")
+	if diffSiteCounts(before, after) == "" {
+		t.Errorf("a callback added inside a reviewed map left the entries unchanged: %v", after)
+	}
+
+	got := scan(`package g
+
+import "strings"
+
+type client[T any] struct{}
+
+func (c *client[T]) Set(value T) {}
+
+func New() *client[string] { return nil }
+
+type Box[T any] struct{}
+
+func (b *Box[T]) Put(value T) {}
+
+type Strings = Box[string]
+
+type Outer struct{ Box[[]string] }
+
+type Wrapped struct{ *strings.Builder }
+
+type Secret string
+
+func Keep(s Secret) {}
+`)
+	for _, want := range []string{
+		"pkg/g/g.go:client.Set value string",
+		"pkg/g/g.go:Strings.Put value string",
+		"pkg/g/g.go:Outer.Put value []string",
+		"pkg/g/g.go:Wrapped.WriteString s string",
+		"pkg/g/g.go:Wrapped.String result1 string",
+		"pkg/g/g.go:Keep s pkg/g.Secret",
+		"pkg/g/g.go:Secret type string",
+	} {
+		if got[want] != 1 {
+			t.Errorf("missing %q in %v", want, got)
+		}
+	}
+
+	// A named type of the module changes behind its name: its definition is
+	// an entry too.
+	if diffSiteCounts(scan("package g\n\ntype Secret string\n\nfunc Keep(s Secret) {}\n"),
+		scan("package g\n\ntype Secret map[string]func(password string)\n\nfunc Keep(s Secret) {}\n")) == "" {
+		t.Error("a named type whose definition changed left the entries unchanged")
+	}
+
+	// A generic type whose methods expand it without end still ends the scan.
+	root := writeModule(t, map[string]string{"h/h.go": `package h
+
+type List[T any] struct{}
+
+func (l *List[T]) Next() *List[List[T]] { return nil }
+
+func Start() *List[string] { return nil }
+`})
+	if _, err := collectStringSignatures(root); err == nil || !strings.Contains(err.Error(), "nest deeper") {
+		t.Errorf("want an error naming the nesting, got %v", err)
 	}
 }
 
@@ -335,7 +473,13 @@ func collectStringSignatures(root string) (map[string]int, error) {
 	}
 	sort.Strings(paths)
 
-	scan := &signatureScan{root: root, module: module, found: map[string]int{}, reached: map[*types.TypeName]bool{}, problems: map[string]bool{}}
+	scan := &signatureScan{
+		root: root, module: module, dirs: map[string]string{}, found: map[string]int{},
+		reached: map[string]*types.Named{}, defined: map[string]bool{}, problems: map[string]bool{},
+	}
+	for p, lp := range listed {
+		scan.dirs[p] = lp.Dir
+	}
 	var pkgs []*types.Package
 	for _, p := range paths {
 		pkg, err := loader.load(p)
@@ -354,24 +498,25 @@ func collectStringSignatures(root string) (map[string]int, error) {
 			scan.addPackage(pkg)
 		}
 	}
-	// The exported methods of unexported types an exported signature takes or
-	// hands out, until no new type is reached.
-	for done := map[*types.TypeName]bool{}; ; {
-		var next []*types.TypeName
-		for obj := range scan.reached {
-			if !done[obj] {
-				done[obj] = true
-				next = append(next, obj)
+	// The exported methods of the types an exported signature takes or hands
+	// out whose methods are not listed under their own name: unexported or
+	// internal types, and instantiated generic types, until no new type is
+	// reached. reach bounds the nesting of type arguments, so this ends.
+	for done := map[string]bool{}; ; {
+		var next []string
+		for key := range scan.reached {
+			if !done[key] {
+				done[key] = true
+				next = append(next, key)
 			}
 		}
 		if len(next) == 0 {
 			break
 		}
-		sort.Slice(next, func(i, j int) bool { return next[i].Pos() < next[j].Pos() })
-		for _, obj := range next {
-			if n, ok := obj.Type().(*types.Named); ok {
-				scan.members(scan.rel(obj.Pos()), obj.Name(), n, map[*types.TypeName]bool{}, true)
-			}
+		sort.Strings(next)
+		for _, key := range next {
+			n := scan.reached[key]
+			scan.methods(scan.rel(n.Obj().Pos()), n.Obj().Name(), n)
 		}
 	}
 
@@ -560,8 +705,10 @@ func isInternal(path string) bool {
 // signatureScan collects the strings of the exported API.
 type signatureScan struct {
 	root, module string
+	dirs         map[string]string // import path to directory
 	found        map[string]int
-	reached      map[*types.TypeName]bool
+	reached      map[string]*types.Named // by type string, so recursive generics end
+	defined      map[string]bool
 	problems     map[string]bool
 	at           string // what is being recorded, for a problem
 }
@@ -597,105 +744,142 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.reach(obj.Type())
 				s.record(s.at, sig)
 			}
-			n, ok := types.Unalias(obj.Type()).(*types.Named)
+			t := types.Unalias(obj.Type())
+			n, ok := t.(*types.Named)
 			switch {
-			case !ok:
-				s.literalMembers(rel, name, obj.Type().Underlying())
-			case !obj.IsAlias():
-				s.members(rel, name, n, map[*types.TypeName]bool{}, true)
-			case !s.covered(n.Origin().Obj()):
-				// An alias of a type that is not listed under its own name.
-				s.members(rel, name, n, map[*types.TypeName]bool{}, true)
+			case !ok, !obj.IsAlias():
+				s.methods(rel, name, t)
+			case !s.listed(n) && s.inRoot(n.Obj()):
+				// An alias of a type whose methods, with these type
+				// arguments, are not listed under its own name.
+				s.methods(rel, name, t)
 			}
 		}
 	}
 }
 
-// covered reports whether a type's methods are listed under its own name, or
-// are not this module's API: an exported type of a package a consumer can
-// import, or a type declared outside root.
-func (s *signatureScan) covered(obj *types.TypeName) bool {
-	if obj.Pkg() == nil || !within(s.root, typesFset.Position(obj.Pos()).Filename) {
-		return true
-	}
-	return obj.Exported() && !isInternal(obj.Pkg().Path())
+// inRoot reports whether a type is declared under root.
+func (s *signatureScan) inRoot(obj *types.TypeName) bool {
+	return obj.Pkg() != nil && within(s.root, typesFset.Position(obj.Pos()).Filename)
 }
 
-// reach notes a named type an exported signature uses: when its methods are
-// not listed under its own name, a consumer can still call them.
+// listed reports whether the methods of n are listed under its own name: an
+// exported type, not instantiated, of a package under root that a consumer can
+// import.
+func (s *signatureScan) listed(n *types.Named) bool {
+	obj := n.Obj()
+	return s.inRoot(obj) && obj.Exported() && !isInternal(obj.Pkg().Path()) && n.TypeArgs().Len() == 0
+}
+
+// reach notes a named type of root an exported signature uses: when its
+// methods, with these type arguments, are not listed under its own name, a
+// consumer can still call them. It is kept as a type, with its type arguments.
 func (s *signatureScan) reach(t types.Type) {
-	if n, ok := types.Unalias(t).(*types.Named); ok && !s.covered(n.Origin().Obj()) {
-		s.reached[n.Origin().Obj()] = true
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || !s.inRoot(n.Obj()) || s.listed(n) {
+		return
 	}
+	key := types.TypeString(n, nil)
+	if s.reached[key] != nil {
+		return
+	}
+	if argDepth(n, 0) > maxArgDepth {
+		// A generic type whose methods instantiate it deeper each time.
+		s.problems[fmt.Sprintf("%s: type arguments nest deeper than %d: %s", s.at, maxArgDepth, types.TypeString(n.Origin(), s.qualifier))] = true
+		return
+	}
+	s.reached[key] = n
 }
 
-// members records, under name, the methods a named type adds to the API: an
-// interface's, those promoted from an embedded type that is not listed under
-// its own name, and, when methods is set, the type's declared ones.
-func (s *signatureScan) members(rel, name string, n *types.Named, seen map[*types.TypeName]bool, methods bool) {
-	obj := n.Origin().Obj()
-	if seen[obj] {
-		return
+// maxArgDepth bounds how deeply a reached type's type arguments nest, so that a
+// generic type that expands itself ends the scan.
+const maxArgDepth = 8
+
+// argDepth returns how deeply the type arguments of t nest below depth.
+func argDepth(t types.Type, depth int) int {
+	if depth > maxArgDepth {
+		return depth
 	}
-	seen[obj] = true
-	s.at = rel + ":" + name
-	s.literalMembers(rel, name, n.Underlying())
-	switch u := n.Underlying().(type) {
-	case *types.Interface:
-		for i := range u.NumEmbeddeds() {
-			s.promote(rel, name, u.EmbeddedType(i), seen)
-		}
-	case *types.Struct:
-		for i := range u.NumFields() {
-			if f := u.Field(i); f.Embedded() {
-				s.promote(rel, name, f.Type(), seen)
-			}
+	deepest := depth
+	visit := func(ts ...types.Type) {
+		for _, x := range ts {
+			deepest = max(deepest, argDepth(x, depth+1))
 		}
 	}
-	if !methods {
-		return
+	switch t := types.Unalias(t).(type) {
+	case *types.Named:
+		for i := range t.TypeArgs().Len() {
+			visit(t.TypeArgs().At(i))
+		}
+	case *types.Pointer:
+		return argDepth(t.Elem(), depth)
+	case *types.Slice:
+		return argDepth(t.Elem(), depth)
+	case *types.Array:
+		return argDepth(t.Elem(), depth)
+	case *types.Chan:
+		return argDepth(t.Elem(), depth)
+	case *types.Map:
+		return max(argDepth(t.Key(), depth), argDepth(t.Elem(), depth))
 	}
-	own := name == obj.Name() && rel == s.rel(obj.Pos())
-	for i := range n.NumMethods() {
-		m := n.Method(i)
-		if !m.Exported() {
+	return deepest
+}
+
+// methods records, under name, the exported methods a consumer can call on a
+// value of t or a pointer to it, from its method set: so with the type's type
+// arguments substituted, and with the methods promoted from embedded types,
+// also those of another package. A method of an embedded type listed under its
+// own name is not repeated.
+func (s *signatureScan) methods(rel, name string, t types.Type) {
+	t = types.Unalias(t)
+	var set *types.MethodSet
+	_, isPointer := t.(*types.Pointer)
+	if types.IsInterface(t) || isPointer {
+		set = types.NewMethodSet(t)
+	} else {
+		set = types.NewMethodSet(types.NewPointer(t))
+	}
+	n, _ := t.(*types.Named)
+	own := n != nil && name == n.Obj().Name() && rel == s.rel(n.Obj().Pos())
+	for i := range set.Len() {
+		sel := set.At(i)
+		m, ok := sel.Obj().(*types.Func)
+		if !ok || !m.Exported() {
 			continue
 		}
 		key := rel + ":" + name + "." + m.Name()
-		if own {
-			key = s.rel(m.Pos()) + ":" + obj.Name() + "." + m.Name()
-		}
-		s.record(key, m.Signature())
-		s.at = rel + ":" + name
-	}
-}
-
-// literalMembers records the methods an interface declares itself.
-func (s *signatureScan) literalMembers(rel, name string, t types.Type) {
-	if iface, ok := t.(*types.Interface); ok {
-		for i := range iface.NumExplicitMethods() {
-			if m := iface.ExplicitMethod(i); m.Exported() {
-				s.record(rel+":"+name+"."+m.Name(), m.Signature())
+		from := receiver(m)
+		switch {
+		case n != nil && from != nil && from.Origin() == n.Origin():
+			if own {
+				key = s.rel(m.Pos()) + ":" + name + "." + m.Name()
 			}
+		case from != nil && s.listed(from):
+			continue // listed under the embedded type's own name
 		}
+		sig, ok := sel.Type().(*types.Signature)
+		if !ok {
+			s.problems[fmt.Sprintf("%s: a method the scan cannot classify: %v", key, sel)] = true
+			continue
+		}
+		s.at = rel + ":" + name
+		s.record(key, sig)
 	}
 }
 
-// promote records the methods an embedded type promotes into name. A type
-// listed under its own name, or declared outside the module, is not repeated.
-func (s *signatureScan) promote(rel, name string, t types.Type, seen map[*types.TypeName]bool) {
-	t = types.Unalias(t)
+// receiver returns the named type that declares m, with its type arguments, or
+// nil for a method of an interface literal.
+func receiver(m *types.Func) *types.Named {
+	recv := m.Signature().Recv()
+	if recv == nil {
+		return nil
+	}
+	t := types.Unalias(recv.Type())
 	if p, ok := t.(*types.Pointer); ok {
 		t = types.Unalias(p.Elem())
 	}
-	switch t := t.(type) {
-	case *types.Named:
-		if !s.covered(t.Origin().Obj()) {
-			s.members(rel, name, t, seen, true)
-		}
-	case *types.Interface: // an interface literal embedded in an interface
-		s.literalMembers(rel, name, t)
-	}
+	n, _ := t.(*types.Named)
+	return n
 }
 
 // record records the strings in sig's parameters and results under function.
@@ -729,7 +913,7 @@ func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple
 			continue
 		}
 		if s.hasString(v.Type(), map[types.Type]bool{}) {
-			s.found[function+" "+prefix+value]++
+			s.found[function+" "+prefix+value+" "+types.TypeString(v.Type(), s.qualifier)]++
 		}
 	}
 }
@@ -778,6 +962,7 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 		case *types.Struct, *types.Interface:
 			return found
 		}
+		s.define(t)
 		return some(t.Underlying()) || found
 	case *types.TypeParam:
 		if seen[t] {
@@ -827,6 +1012,33 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
+// define records the definition of a named type of root that a signature uses,
+// when it is built from string: "path:Name type underlying". An entry names
+// its type, so a change behind the name is a new entry too.
+func (s *signatureScan) define(n *types.Named) {
+	o := n.Origin()
+	if !s.inRoot(o.Obj()) {
+		return
+	}
+	key := s.rel(o.Obj().Pos()) + ":" + o.Obj().Name() + " type " + types.TypeString(o.Underlying(), s.qualifier)
+	if s.defined[key] {
+		return
+	}
+	s.defined[key] = true
+	if s.hasString(o.Underlying(), map[types.Type]bool{o: true}) {
+		s.found[key] = 1
+	}
+}
+
+// qualifier names a package in a type: by its path in the module, or by its
+// import path outside it.
+func (s *signatureScan) qualifier(p *types.Package) string {
+	if dir, ok := s.dirs[p.Path()]; ok && within(s.module, dir) {
+		return relTo(s.module, dir)
+	}
+	return p.Path()
+}
+
 // readStringSignatures parses the reviewed strings that are not credentials.
 func readStringSignatures(t *testing.T, file string) map[string]int {
 	t.Helper()
@@ -844,11 +1056,11 @@ func readStringSignatures(t *testing.T, file string) map[string]int {
 		if len(fields) == 0 {
 			continue
 		}
-		if len(fields) != 2 || !strings.Contains(fields[0], ":") {
-			t.Errorf("%s:%d: want \"path:function value\", got %q", stringSignatures, line, scanner.Text())
+		if len(fields) < 3 || !strings.Contains(fields[0], ":") {
+			t.Errorf("%s:%d: want \"path:function value type\", got %q", stringSignatures, line, scanner.Text())
 			continue
 		}
-		list[fields[0]+" "+fields[1]]++
+		list[strings.Join(fields, " ")]++
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("read the string list: %v", err)
