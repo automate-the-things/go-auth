@@ -12,7 +12,10 @@ import (
 // protects nothing: a real provider talks to the device at cfg.DevicePath and
 // lets the TPM check the password and the PCRs.
 type demoProvider struct {
-	password        enclave.ByteAccess // borrowed from main
+	// reference is the expected password, owned by the caller. It must not be
+	// the enclave given to Authenticate: Unseal reads it inside that enclave's
+	// WithBytes, and go-enclave forbids nesting calls on one enclave.
+	reference       enclave.ByteAccess
 	platformChanged bool
 }
 
@@ -35,7 +38,7 @@ func (s demoSession) Unseal(ctx context.Context, _ tpm2.Handle, password enclave
 	var match bool
 	err := password.WithBytes(func(b []byte) error {
 		var err error
-		match, err = s.provider.password.EqualTo(b)
+		match, err = s.provider.reference.EqualTo(b)
 		return err
 	})
 	if err != nil {

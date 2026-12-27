@@ -26,15 +26,18 @@ func sealed(t *testing.T, s string) enclave.ByteAccess {
 }
 
 func TestLogin(t *testing.T) {
+	// The provider's reference is a distinct enclave from the one passed to
+	// login, as demoProvider requires.
+	reference := sealed(t, "right")
 	right, wrong := sealed(t, "right"), sealed(t, "wrong")
 
-	if err := login(demoProvider{password: right}, right); err != nil {
+	if err := login(demoProvider{reference: reference}, right); err != nil {
 		t.Errorf("right password: %v", err)
 	}
-	if err := login(demoProvider{password: right}, wrong); !errors.Is(err, tpm2.ErrInvalidPassword) {
+	if err := login(demoProvider{reference: reference}, wrong); !errors.Is(err, tpm2.ErrInvalidPassword) {
 		t.Errorf("wrong password: err = %v, want ErrInvalidPassword", err)
 	}
-	if err := login(demoProvider{password: right, platformChanged: true}, right); !errors.Is(err, tpm2.ErrPCRMismatch) {
+	if err := login(demoProvider{reference: reference, platformChanged: true}, right); !errors.Is(err, tpm2.ErrPCRMismatch) {
 		t.Errorf("changed platform: err = %v, want ErrPCRMismatch", err)
 	}
 	tpm2.SetSystemTPMProvider(nil)

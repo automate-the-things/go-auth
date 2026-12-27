@@ -41,6 +41,15 @@ func main() {
 	// Authenticate borrows it; the caller destroys it.
 	defer password.Destroy()
 
+	// The stand-in TPM keeps its own copy of the expected password, in an
+	// enclave of its own.
+	reference, err := enclave.NewMemory([]byte("my-secret-password"))
+	if err != nil {
+		log.Printf("Failed to seal the password: %v", err)
+		return
+	}
+	defer reference.Destroy()
+
 	wrong, err := enclave.NewMemory([]byte("not-the-password"))
 	if err != nil {
 		log.Printf("Failed to seal the password: %v", err)
@@ -48,8 +57,8 @@ func main() {
 	}
 	defer wrong.Destroy()
 
-	healthy := demoProvider{password: password}
-	changed := demoProvider{password: password, platformChanged: true}
+	healthy := demoProvider{reference: reference}
+	changed := demoProvider{reference: reference, platformChanged: true}
 
 	fmt.Println("Right password:  ", describe(login(healthy, password)))
 	fmt.Println("Wrong password:  ", describe(login(healthy, wrong)))
