@@ -40,6 +40,7 @@ package ci_test
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -50,6 +51,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -309,6 +311,24 @@ func F(e enclaveLike) {
 			want: map[string]int{"two": 1, "table": 2},
 		},
 		{
+			name: "aliased import spelled with escapes",
+			src: `import cred "github.com/jeremyhahn/go-auth/pkg/internal/cred\x65ntial"
+func F(e enclaveLike) {
+	_ = cred.WithTransientString(e, nil)
+	_ = cred.WithBytes(e, nil)
+}`,
+			want: map[string]int{"F": 2},
+		},
+		{
+			name: "dot import spelled with escapes",
+			src: `import . "github.com/jeremyhahn/go-auth/pkg/internal/cred\u0065ntial"
+func F(e enclaveLike) {
+	lend := WithTransientString
+	_ = lend(e, nil)
+}`,
+			want: map[string]int{"F": 1},
+		},
+		{
 			name: "declaring the method is not a site",
 			src: `type borrower interface{ WithBytes(func([]byte) error) error }
 func (t T) WithBytes(fn func([]byte) error) error { return nil }`,
@@ -335,13 +355,27 @@ func (t T) WithBytes(fn func([]byte) error) error { return nil }`,
 	}
 }
 
+// TestCredentialResidueImportPathUndecodable holds that an import path the
+// scanner cannot decode fails the scan instead of being skipped.
+func TestCredentialResidueImportPathUndecodable(t *testing.T) {
+	file := &ast.File{Imports: []*ast.ImportSpec{{Path: &ast.BasicLit{Kind: token.STRING, Value: `"pkg/internal/cred\qntial"`}}}}
+	if _, err := helperNamesIn("pkg/x/x.go", file); err == nil {
+		t.Fatal("an undecodable import path was skipped")
+	}
+}
+
 // collectPlaintextSites returns path:function -> number of plaintext-exposing
 // uses, for every non-test .go file under root. Paths are relative to root's
 // parent, so a scan of <repo>/pkg yields "pkg/...".
 func collectPlaintextSites(root string) (map[string]int, error) {
 	sites := map[string]int{}
+	var importErr error
 	err := walkGoFiles(root, func(rel string, file *ast.File) {
-		helpers := helperNamesIn(rel, file)
+		helpers, err := helperNamesIn(rel, file)
+		if err != nil {
+			importErr = cmp.Or(importErr, err)
+			return
+		}
 		for _, decl := range file.Decls {
 			switch decl := decl.(type) {
 			case *ast.FuncDecl:
@@ -366,7 +400,7 @@ func collectPlaintextSites(root string) (map[string]int, error) {
 			}
 		}
 	})
-	return sites, err
+	return sites, cmp.Or(err, importErr)
 }
 
 // walkGoFiles parses every non-test .go file under root, whatever its build
@@ -410,10 +444,15 @@ type helperNames struct {
 
 // helperNamesIn reads file's imports. The helper package itself uses its
 // helpers unqualified, as a file that dot-imports it does.
-func helperNamesIn(rel string, file *ast.File) helperNames {
+func helperNamesIn(rel string, file *ast.File) (helperNames, error) {
 	names := helperNames{qualifiers: map[string]bool{}, bare: path.Dir(rel) == helperPackage}
 	for _, imp := range file.Imports {
-		if !strings.HasSuffix(strings.Trim(imp.Path.Value, "\"`"), "/"+helperPackage) {
+		// Decode the literal: an import path may be spelled with escapes.
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			return names, fmt.Errorf("%s: import path %s: %w", rel, imp.Path.Value, err)
+		}
+		if !strings.HasSuffix(importPath, "/"+helperPackage) {
 			continue
 		}
 		switch {
@@ -425,7 +464,7 @@ func helperNamesIn(rel string, file *ast.File) helperNames {
 			names.qualifiers[imp.Name.Name] = true
 		}
 	}
-	return names
+	return names, nil
 }
 
 // count adds to sites[site] each use of a plaintext method or helper in node.

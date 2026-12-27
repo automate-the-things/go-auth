@@ -33,8 +33,17 @@ package ci_test
 // build on this platform compiles, so names resolve as the compiler resolves
 // them: imports by path, aliases, instantiations, method values and method
 // expressions. A type error under pkg/, or a type the scan cannot classify,
-// fails it. Packages outside the module are checked too, so their named string
-// types are followed; their own API is not listed.
+// fails it.
+//
+// The scope is the API this module declares. A dependency's types are its own
+// API: the methods of a dependency's interface or named type, and the signature
+// of its named function type, are not listed. The dependency type is named in
+// the entry of the value that uses it, "path:function value dep.Type", whenever
+// it is built from string (its methods do not count), so a change of type is a
+// new entry; a function that only returns a dependency's interface has none.
+// The types this module declares, exported or not, that its API reaches are in
+// scope, also through a dependency's generic type, a named function type or an
+// alias.
 
 import (
 	"bufio"
@@ -470,6 +479,69 @@ func TestStringCredentialScannerAliases(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerDependencies holds the scan's boundary at a
+// dependency: the methods of a dependency's interface and the signature of its
+// named function type are its own API and are not listed, but the dependency
+// type is named in the entry of the value that uses it, so a change of type is
+// a new entry. A type of the module reached through a dependency's type is
+// still listed.
+func TestStringCredentialScannerDependencies(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"../dep/dep.go": `package dep
+
+type Store interface{ Get(key string) string }
+
+type Check func(user, password string) bool
+
+type Handler[T any] func(T)
+`,
+		"g/g.go": `package g
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"example.com/m/dep"
+)
+
+func Open() dep.Store { return nil }
+
+func Name() fmt.Stringer { return nil }
+
+func Opens() map[string]dep.Store { return nil }
+
+func Register(c dep.Check) {}
+
+func Walk(fn filepath.WalkFunc) {}
+
+func Hook(h dep.Handler[*conn]) {}
+
+type conn struct{}
+
+func (*conn) Set(value string) {}
+
+var Checker dep.Check
+
+type Alias = dep.Check
+`,
+	})
+	got, err := collectStringSignatures(root)
+	if err != nil {
+		t.Fatalf("scan fixture: %v", err)
+	}
+	want := map[string]int{
+		"pkg/g/g.go:Opens result1 map[string]dep.Store": 1,
+		"pkg/g/g.go:Register c dep.Check":               1,
+		"pkg/g/g.go:Walk fn path/filepath.WalkFunc":     1,
+		"pkg/g/g.go:conn.Set value string":              1,
+		"pkg/g/g.go:Checker value dep.Check":            1,
+		"pkg/g/g.go:Alias type dep.Check":               1,
+	}
+	if diff := diffSiteCounts(want, got); diff != "" {
+		t.Errorf("scanner crossed or missed the dependency boundary:\n%s", diff)
+	}
+}
+
 // writeModule writes files under pkg/ of a new module example.com/m and returns
 // the pkg directory.
 func writeModule(t *testing.T, files map[string]string) string {
@@ -779,14 +851,19 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 		case *types.Var:
 			// A variable of function type, whatever its initializer: a
 			// literal, a function, a method value or expression, a call.
-			if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
+			if s.foreign(obj.Type()) {
+				s.recordForeign(s.at+" value", obj.Type())
+			} else if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
 				s.reach(obj.Type())
 				s.record(s.at, sig)
 			} else {
 				s.hasString(obj.Type(), map[types.Type]bool{})
 			}
 		case *types.TypeName:
-			if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
+			if s.foreign(obj.Type()) {
+				// An alias of a dependency's type: its own entry names it.
+				s.hasString(obj.Type(), map[types.Type]bool{})
+			} else if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
 				s.reach(obj.Type())
 				s.record(s.at, sig)
 			}
@@ -933,6 +1010,24 @@ func (s *signatureScan) record(function string, sig *types.Signature) {
 	s.addSignature(function, "", sig, map[*types.Signature]bool{})
 }
 
+// foreign reports whether t names a type declared outside root, such as a
+// dependency's named function type. Its methods and its signature are that
+// dependency's API, not this module's.
+func (s *signatureScan) foreign(t types.Type) bool {
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && !s.inRoot(n.Obj())
+}
+
+// recordForeign records a value of a type declared outside root as a whole,
+// under the type's name, when the type is built from string: a change of type
+// is then a new entry. hasString still reaches the types of root among its
+// type arguments.
+func (s *signatureScan) recordForeign(key string, t types.Type) {
+	if s.hasString(t, map[types.Type]bool{}) {
+		s.found[key+" "+types.TypeString(t, s.qualifier)]++
+	}
+}
+
 func (s *signatureScan) addSignature(function, prefix string, sig *types.Signature, seen map[*types.Signature]bool) {
 	s.addVars(function, prefix, "param", sig.Params(), seen)
 	s.addVars(function, prefix, "result", sig.Results(), seen)
@@ -948,6 +1043,10 @@ func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple
 		value := v.Name()
 		if value == "" || value == "_" {
 			value = fmt.Sprintf("%s%d", kind, i+1)
+		}
+		if s.foreign(v.Type()) {
+			s.recordForeign(function+" "+prefix+value, v.Type())
+			continue
 		}
 		if cb, ok := v.Type().Underlying().(*types.Signature); ok {
 			s.reach(v.Type())
