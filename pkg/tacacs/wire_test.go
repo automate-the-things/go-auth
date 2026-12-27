@@ -160,12 +160,19 @@ func TestWireContextErrors(t *testing.T) {
 			return context.WithTimeout(context.Background(), 100*time.Millisecond)
 		}, context.DeadlineExceeded},
 		{"cancellation", func(started <-chan struct{}) (context.Context, context.CancelFunc) {
-			ctx, cancel := context.WithCancel(context.Background())
+			// The fallback deadline ends the test, and the goroutine, if
+			// the server never receives START; the result is then
+			// DeadlineExceeded and the test fails instead of hanging.
+			fallback, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithCancel(fallback)
 			go func() {
-				<-started
-				cancel()
+				select {
+				case <-started:
+					cancel()
+				case <-ctx.Done():
+				}
 			}()
-			return ctx, cancel
+			return ctx, func() { cancel(); stop() }
 		}, context.Canceled},
 	}
 

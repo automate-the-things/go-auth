@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,15 +76,16 @@ func TestValidateReplyChecks(t *testing.T) {
 		name        string
 		alter       func(url.Values)
 		alterSigned func(url.Values)
-		want        error
+		matches     []error // the sentinels the error must match; it must match no other
 	}{
 		{name: "valid"},
-		{name: "status is not OK", alter: set("status", "REPLAYED_OTP"), want: ErrInvalidOTP},
-		{name: "wrong nonce", alter: set("nonce", "another"), want: ErrResponseNonceMismatch},
-		{name: "wrong OTP", alter: set("otp", "another"), want: ErrResponseOTPMismatch},
-		{name: "missing signature", alterSigned: func(reply url.Values) { reply.Del("h") }, want: ErrResponseSignatureMissing},
-		{name: "empty signature", alterSigned: set("h", ""), want: ErrResponseSignatureMissing},
-		{name: "bad signature", alterSigned: set("h", otherSignature), want: ErrResponseSignatureInvalid},
+		{name: "status is not OK", alter: set("status", "REPLAYED_OTP"), matches: []error{ErrInvalidOTP}},
+		{name: "wrong nonce", alter: set("nonce", "another"), matches: []error{ErrResponseNonceMismatch}},
+		{name: "wrong OTP", alter: set("otp", "another"), matches: []error{ErrResponseOTPMismatch}},
+		// A missing signature is also an invalid one.
+		{name: "missing signature", alterSigned: func(reply url.Values) { reply.Del("h") }, matches: []error{ErrResponseSignatureMissing, ErrResponseSignatureInvalid}},
+		{name: "empty signature", alterSigned: set("h", ""), matches: []error{ErrResponseSignatureMissing, ErrResponseSignatureInvalid}},
+		{name: "bad signature", alterSigned: set("h", otherSignature), matches: []error{ErrResponseSignatureInvalid}},
 	}
 	sentinels := []error{
 		ErrInvalidOTP, ErrResponseNonceMismatch, ErrResponseOTPMismatch,
@@ -93,15 +95,14 @@ func TestValidateReplyChecks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateAgainst(t, "", nil, tc.alter, tc.alterSigned)
-			if tc.want == nil {
+			if tc.matches == nil {
 				if err != nil {
 					t.Fatalf("Validate: %v", err)
 				}
 				return
 			}
 			for _, sentinel := range sentinels {
-				// A missing signature is also an invalid one.
-				want := errors.Is(tc.want, sentinel)
+				want := slices.Contains(tc.matches, sentinel)
 				if got := errors.Is(err, sentinel); got != want {
 					t.Errorf("errors.Is(%v, %v) = %v, want %v", err, sentinel, got, want)
 				}
