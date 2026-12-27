@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -22,8 +23,12 @@ import (
 )
 
 const (
-	// TPM device path - can be either real device or Unix socket
-	tpmDevicePath = "/dev/tpmrm0"
+	// devicePathEnv names the environment variable that sets the TPM device
+	// path. The path is a character device or a Unix socket.
+	devicePathEnv = "TPM2_DEVICE_PATH"
+
+	// defaultDevicePath is used when devicePathEnv is unset or empty.
+	defaultDevicePath = "/dev/tpmrm0"
 
 	// Test handles for sealed objects created during Docker image build
 	validHandle     = tpm2auth.Handle(0x81000001) // Sealed with correct password
@@ -38,6 +43,18 @@ const (
 	// PCR configuration
 	testPCR = 7 // PCR 7 is typically used for secure boot
 )
+
+// tpmDevicePath is the TPM device path every test uses.
+var tpmDevicePath, tpmDevicePathSet = devicePathFromEnv()
+
+// devicePathFromEnv returns the TPM device path, and whether the environment
+// set it.
+func devicePathFromEnv() (path string, set bool) {
+	if p := os.Getenv(devicePathEnv); p != "" {
+		return p, true
+	}
+	return defaultDevicePath, false
+}
 
 // Global mutex to serialize all TPM access across all tests.
 // TPM is a single physical resource that cannot handle concurrent operations.
@@ -354,11 +371,30 @@ func testContext(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 10*time.Second)
 }
 
-// skipIfTPMUnavailable skips the test if the TPM device is not available.
-func skipIfTPMUnavailable(t *testing.T) {
-	t.Helper()
-	if _, err := os.Stat(tpmDevicePath); os.IsNotExist(err) {
-		t.Skipf("TPM device not available at %s", tpmDevicePath)
+// checkDevicePath reports whether a test must skip because the default device
+// is absent. A path the environment set must exist: its absence is an error.
+func checkDevicePath(path string, set bool) (skip bool, err error) {
+	_, err = os.Stat(path)
+	switch {
+	case err == nil:
+		return false, nil
+	case set:
+		return false, fmt.Errorf("%s is set, but its path cannot be used: %w", devicePathEnv, err)
+	default:
+		return os.IsNotExist(err), nil
+	}
+}
+
+// skipIfTPMUnavailable skips the test if the default TPM device is absent, and
+// fails it if the path set in the environment is.
+func skipIfTPMUnavailable(tb testing.TB) {
+	tb.Helper()
+	skip, err := checkDevicePath(tpmDevicePath, tpmDevicePathSet)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if skip {
+		tb.Skipf("TPM device not available at %s", tpmDevicePath)
 	}
 }
 
@@ -439,6 +475,56 @@ func TestMain(m *testing.M) {
 	// Set the real TPM provider for integration tests
 	tpm2auth.SetSystemTPMProvider(sharedProvider)
 	os.Exit(m.Run())
+}
+
+// TestDevicePathFromEnv verifies the default path and the override. It needs no TPM.
+func TestDevicePathFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, want string
+		set               bool
+	}{
+		{name: "empty", want: "/dev/tpmrm0"},
+		{name: "set", value: "/tmp/tpm.sock", want: "/tmp/tpm.sock", set: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(devicePathEnv, tc.value)
+			if got, set := devicePathFromEnv(); got != tc.want || set != tc.set {
+				t.Errorf("got %q, %t, want %q, %t", got, set, tc.want, tc.set)
+			}
+		})
+	}
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv(devicePathEnv, "") // restores the variable after the test
+		if err := os.Unsetenv(devicePathEnv); err != nil {
+			t.Fatal(err)
+		}
+		if got, set := devicePathFromEnv(); got != "/dev/tpmrm0" || set {
+			t.Errorf("got %q, %t, want /dev/tpmrm0, false", got, set)
+		}
+	})
+}
+
+// TestCheckDevicePath verifies that only an absent default path skips. It
+// needs no TPM.
+func TestCheckDevicePath(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	for _, tc := range []struct {
+		name, path         string
+		set, skip, wantErr bool
+	}{
+		{name: "default missing", path: missing, skip: true},
+		{name: "set but missing", path: missing, set: true, wantErr: true},
+		{name: "default present", path: dir},
+		{name: "set and present", path: dir, set: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skip, err := checkDevicePath(tc.path, tc.set)
+			if skip != tc.skip || (err != nil) != tc.wantErr {
+				t.Errorf("got skip %t, error %v, want skip %t, error %t", skip, err, tc.skip, tc.wantErr)
+			}
+		})
+	}
 }
 
 // TestAuthenticateSuccess verifies successful unsealing with correct password.
@@ -828,9 +914,7 @@ func TestConcurrentAuthentication(t *testing.T) {
 
 // BenchmarkAuthenticate measures TPM unsealing performance.
 func BenchmarkAuthenticate(b *testing.B) {
-	if _, err := os.Stat(tpmDevicePath); os.IsNotExist(err) {
-		b.Skipf("TPM device not available at %s", tpmDevicePath)
-	}
+	skipIfTPMUnavailable(b)
 
 	cfg := tpm2auth.Config{
 		DevicePath:    tpmDevicePath,
