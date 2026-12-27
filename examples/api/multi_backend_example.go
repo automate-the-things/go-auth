@@ -76,7 +76,8 @@ func otpExample(ctx context.Context) {
 	})
 
 	if err != nil {
-		log.Printf("Authentication failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("Authentication failed")
 		return
 	}
 
@@ -89,7 +90,8 @@ func otpExample(ctx context.Context) {
 	})
 
 	if err != nil {
-		log.Printf("Authentication with code in password field failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("Authentication with code in password field failed")
 		return
 	}
 
@@ -156,7 +158,8 @@ func multiBackendExample(ctx context.Context) {
 	})
 
 	if err != nil {
-		log.Printf("Authentication failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("Authentication failed")
 		return
 	}
 
@@ -223,7 +226,8 @@ func targetedBackendExample(ctx context.Context) {
 	})
 
 	if err != nil {
-		log.Printf("TOTP authentication failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("TOTP authentication failed")
 		return
 	}
 
@@ -246,7 +250,8 @@ func targetedBackendExample(ctx context.Context) {
 	})
 
 	if err != nil {
-		log.Printf("HOTP authentication failed: %v", err)
+		// Print a fixed message; the error detail belongs in a protected log.
+		log.Print("HOTP authentication failed")
 		return
 	}
 
