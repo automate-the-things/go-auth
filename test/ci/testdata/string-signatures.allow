@@ -3,7 +3,8 @@
 #
 # One line per string: "path:function value". The value is the parameter's or
 # result's name, or param<n> / result<n> when it has none. A string a callback
-# parameter takes or returns is "callback.value".
+# parameter takes or returns is "callback.value". A method of an unexported type
+# is listed when an exported signature hands the type out or takes it.
 #
 # Adding a line is a security review. A password, PIN, code, seed, token or
 # secret does not belong here: it goes in an enclave.ByteAccess, or, when it has
@@ -13,7 +14,9 @@
 pkg/api/api.go:Handler.Authenticate username
 pkg/api/api.go:HandlerFunc username
 pkg/api/api.go:HandlerFunc.Authenticate username
+pkg/api/api.go:passwordAuthenticator.Authenticate username
 pkg/ldap/authenticator.go:Authenticator.Authenticate username
+pkg/ldap/authenticator.go:ldapConn.Bind username
 pkg/ldap/authenticator.go:WithServiceAccount dn
 pkg/ldap/authenticator.go:WithUserDNTemplate template
 pkg/oauth/authenticator.go:Authenticator.Authenticate param2
@@ -42,6 +45,8 @@ pkg/pam/auth.go:NewAuthenticator service
 pkg/pam/auth.go:SessionOpener.Open service
 pkg/radius/authenticator.go:NewAuthenticator address
 pkg/radius/authenticator.go:WithNetwork network
+pkg/radius/authenticator.go:dialContext.DialContext addr
+pkg/radius/authenticator.go:dialContext.DialContext network
 pkg/tacacs/authenticator.go:NewAuthenticator addr
 pkg/tacacs/authenticator.go:WithDialContext dial.addr
 pkg/tacacs/authenticator.go:WithDialContext dial.network

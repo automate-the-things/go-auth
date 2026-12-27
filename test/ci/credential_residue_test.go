@@ -106,8 +106,12 @@ func TestCredentialResidueRegisterRowDeletion(t *testing.T) {
 	}
 	register := string(data)
 
+	rows, problems := parseRegister(register)
+	if len(problems) > 0 {
+		t.Fatalf("cannot read %s:\n%s", residueRegister, strings.Join(problems, "\n"))
+	}
 	deleted := 0
-	for _, row := range parseRegister(register) {
+	for _, row := range rows {
 		deleted++
 		if problems := checkRegister(strings.Replace(register, row.text+"\n", "", 1), want); len(problems) == 0 {
 			t.Errorf("deleting this row of %s goes unnoticed:\n%s", residueRegister, row.text)
@@ -126,12 +130,14 @@ func TestCredentialResidueRegisterCheck(t *testing.T) {
 		rowB = "| R1 | `pkg/b/b.go:B` | cause | bound | fix |\n"
 	)
 	const closedRow = "| R4 | `pkg/c` (closed) | cause | - | gone |\n"
+	const registerHeader = "Prose.\n\n| ID | file:function | Dependency / cause | Bound | Fix |\n|---|---|---|---|---|\n"
 	want := map[string]bool{"R1 pkg/a/a.go:A.Do": true, "R1 pkg/b/b.go:B": true, "R4 pkg/c": true}
 
 	for _, tc := range []struct {
 		name, register, problem string
 	}{
 		{"complete", rowA + rowB + closedRow, ""},
+		{"complete, then prose", rowA + rowB + closedRow + "\n## Next\n\nText.\n", ""},
 		{"reviewed closed row", rowA + rowB + closedRow, ""},
 		{"reviewed closed row deleted", rowA + rowB, "no R4 row names `pkg/c`"},
 		{"invented closed row", rowA + rowB + closedRow + "| R9 | `pkg/d` (closed) | cause | - | gone |\n", "not a reviewed closed row"},
@@ -143,9 +149,17 @@ func TestCredentialResidueRegisterCheck(t *testing.T) {
 		{"site named twice", rowA + rowB + rowB, "more than one"},
 		{"stale row", rowA + rowB + "| R1 | `pkg/c/c.go:C` | cause | bound | fix |\n", "not a listed site"},
 		{"row without a site", rowA + rowB + "| R1 | somewhere | cause | bound | fix |\n", "names no"},
+		{"duplicate with padded cells", rowA + rowB + closedRow + "|  R1  |  `pkg/b/b.go:B`  | cause | bound | fix |\n", "more than one"},
+		{"duplicate without the leading pipe", rowA + rowB + closedRow + "R1 | `pkg/b/b.go:B` | cause | bound | fix |\n", "more than one"},
+		{"duplicate without the outer pipes", rowA + rowB + closedRow + "R1 | `pkg/b/b.go:B` | cause | bound | fix\n", "more than one"},
+		{"malformed ID", rowA + rowB + closedRow + "| R1a | `pkg/b/b.go:B` | cause | bound | fix |\n", "is not a residue ID"},
+		{"lower-case ID", rowA + rowB + closedRow + "| r1 | `pkg/b/b.go:B` | cause | bound | fix |\n", "is not a residue ID"},
+		{"empty ID", rowA + rowB + closedRow + "| | `pkg/b/b.go:B` | cause | bound | fix |\n", "is not a residue ID"},
+		{"missing cell", rowA + rowB + closedRow + "| R1 | `pkg/b/b.go:B` | cause | bound |\n", "cells"},
+		{"row of a second table", rowA + rowB + closedRow + "\nText.\n\n| R1 | `pkg/b/b.go:B` | cause | bound | fix |\n", "outside the register table"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := strings.Join(checkRegister(tc.register, want), "\n")
+			got := strings.Join(checkRegister(registerHeader+tc.register, want), "\n")
 			if tc.problem == "" && got != "" {
 				t.Errorf("unexpected problems:\n%s", got)
 			}
@@ -153,6 +167,9 @@ func TestCredentialResidueRegisterCheck(t *testing.T) {
 				t.Errorf("want a problem containing %q, got:\n%s", tc.problem, got)
 			}
 		})
+	}
+	if got := strings.Join(checkRegister(rowA+rowB+closedRow, want), "\n"); !strings.Contains(got, "no register table") {
+		t.Errorf("a register without its table header passes: %q", got)
 	}
 }
 
@@ -437,25 +454,106 @@ type registerRow struct {
 }
 
 var (
-	registerRowPattern  = regexp.MustCompile(`(?m)^\| (R[0-9]+) \|([^|]*)\|.*$`)
-	registerSitePattern = regexp.MustCompile("`(pkg/[^`: ]+\\.go:[A-Za-z0-9_.]+)`")
-	registerNamePattern = regexp.MustCompile("`([^`]+)`")
+	registerIDPattern        = regexp.MustCompile(`^R[0-9]+$`)
+	registerDelimiterPattern = regexp.MustCompile(`^:?-+:?$`)
+	registerSitePattern      = regexp.MustCompile("`(pkg/[^`: ]+\\.go:[A-Za-z0-9_.]+)`")
+	registerNamePattern      = regexp.MustCompile("`([^`]+)`")
 )
 
-// parseRegister returns the rows of the register's table.
-func parseRegister(register string) []registerRow {
+// parseRegister returns the rows of the register's table, and a problem for
+// each line of it, or table row outside it, that it cannot read as a row.
+func parseRegister(register string) ([]registerRow, []string) {
+	lines := strings.Split(register, "\n")
+	header := -1
+	for i, line := range lines {
+		if cells := tableCells(line); len(cells) > 1 && cells[0] == "ID" {
+			header = i
+			break
+		}
+	}
+	if header < 0 || header+1 == len(lines) || !isDelimiterRow(lines[header+1]) {
+		return nil, []string{fmt.Sprintf("%s: no register table: want a header row \"| ID | file:function | ...\" and its delimiter row", residueRegister)}
+	}
+	width := len(tableCells(lines[header]))
+
+	// The table runs to the first blank line; every line in it is a row.
 	var rows []registerRow
-	for _, m := range registerRowPattern.FindAllStringSubmatch(register, -1) {
-		row := registerRow{id: m[1], text: m[0], closed: strings.Contains(m[2], "(closed)")}
-		if name := registerNamePattern.FindStringSubmatch(m[2]); name != nil {
+	var problems []string
+	end := len(lines)
+	for i := header + 2; i < len(lines); i++ {
+		line := lines[i]
+		if strings.TrimSpace(line) == "" {
+			end = i
+			break
+		}
+		cells := tableCells(line)
+		if len(cells) != width {
+			problems = append(problems, fmt.Sprintf("%s: this row has %d cells, the table %d:\n%s", residueRegister, len(cells), width, line))
+			continue
+		}
+		if !registerIDPattern.MatchString(cells[0]) {
+			problems = append(problems, fmt.Sprintf("%s: the first cell %q of this row is not a residue ID R<n>:\n%s", residueRegister, cells[0], line))
+			continue
+		}
+		row := registerRow{id: cells[0], text: line, closed: strings.Contains(cells[1], "(closed)")}
+		if name := registerNamePattern.FindStringSubmatch(cells[1]); name != nil {
 			row.name = name[1]
 		}
-		for _, site := range registerSitePattern.FindAllStringSubmatch(m[2], -1) {
+		for _, site := range registerSitePattern.FindAllStringSubmatch(cells[1], -1) {
 			row.sites = append(row.sites, site[1])
 		}
 		rows = append(rows, row)
 	}
-	return rows
+
+	// A row elsewhere would render, but in a table the gate does not read.
+	for i, line := range lines {
+		if i >= header && i < end {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(line), "|") || isDelimiterRow(line) {
+			problems = append(problems, fmt.Sprintf("%s: this table row is outside the register table:\n%s", residueRegister, line))
+		}
+	}
+	return rows, problems
+}
+
+// tableCells splits a table row into its trimmed cells. The outer pipes are
+// optional, as in GitHub's Markdown; an escaped pipe does not split.
+func tableCells(line string) []string {
+	line = strings.TrimSpace(line)
+	if !strings.Contains(strings.ReplaceAll(line, `\|`, ""), "|") {
+		return []string{line}
+	}
+	line = strings.TrimPrefix(line, "|")
+	if strings.HasSuffix(line, "|") && !strings.HasSuffix(line, `\|`) {
+		line = strings.TrimSuffix(line, "|")
+	}
+	var cells []string
+	start := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '|':
+			cells = append(cells, strings.TrimSpace(line[start:i]))
+			start = i + 1
+		}
+	}
+	return append(cells, strings.TrimSpace(line[start:]))
+}
+
+// isDelimiterRow reports whether line is a table's delimiter row, |---|---|.
+func isDelimiterRow(line string) bool {
+	cells := tableCells(line)
+	if len(cells) < 2 {
+		return false
+	}
+	for _, cell := range cells {
+		if !registerDelimiterPattern.MatchString(cell) {
+			return false
+		}
+	}
+	return true
 }
 
 // registeredSites returns the "ID name" pairs the register must name: the
@@ -487,9 +585,9 @@ func registeredSites(residues map[string]bool) map[string]bool {
 // it must name. Each pair needs exactly one row, so no row can be deleted
 // unnoticed, and a row may not name anything else.
 func checkRegister(register string, want map[string]bool) []string {
-	var problems []string
+	rows, problems := parseRegister(register)
 	named := map[string]int{}
-	for _, row := range parseRegister(register) {
+	for _, row := range rows {
 		if row.closed {
 			// A closed row names a site that is gone; it must be a reviewed one.
 			key := row.id + " " + row.name
