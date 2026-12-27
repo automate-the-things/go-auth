@@ -162,7 +162,7 @@ func (c *userInfoClient) getUserInfoEndpoint(ctx context.Context, issuer string)
 	if c.discoveryClient != nil {
 		discovery, err := c.discoveryClient.getDiscovery(ctx, issuer)
 		if err != nil {
-			return "", fmt.Errorf("%w: failed to get discovery document: %v", ErrOIDCUserInfoFailed, err)
+			return "", fmt.Errorf("%w: failed to get discovery document: %w", ErrOIDCUserInfoFailed, err)
 		}
 		return discovery.UserInfoEndpoint, nil
 	}

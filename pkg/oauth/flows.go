@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
@@ -339,20 +340,103 @@ var knownErrorCodes = func() map[string]string {
 	return codes
 }()
 
+// maxErrorCode bounds the decoded length of an error code; every one of the
+// knownErrorCodes is shorter.
+const maxErrorCode = 64
+
 // replyErrorCode looks at the raw "error" member of a reply. present reports
 // whether the reply carries an error at all: an absent member, null and "" do
-// not. code is set only when the member is a JSON string that is exactly one
-// of the knownErrorCodes, without escapes, and is then the list's own string,
-// so that nothing a provider sends can reach an error text.
+// not. code is set only when the member is a JSON string that decodes to one
+// of the knownErrorCodes, and is then the list's own string, so that nothing a
+// provider sends can reach an error text.
 func replyErrorCode(raw json.RawMessage) (code string, present bool) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte(`""`)) {
 		return "", false
 	}
-	if len(raw) < 3 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+	var buf [maxErrorCode]byte
+	defer clear(buf[:])
+	n, ok := decodeASCIIString(raw, buf[:])
+	if !ok {
 		return "", true
 	}
 	// The lookup does not copy the bytes; the code returned is the list's own.
-	return knownErrorCodes[string(raw[1:len(raw)-1])], true
+	return knownErrorCodes[string(buf[:n])], true
+}
+
+// decodeASCIIString decodes the JSON string raw into buf and returns its
+// length. It reports false when raw is not a JSON string, when it decodes to a
+// character outside ASCII and when it does not fit in buf: no known error code
+// is any of these.
+func decodeASCIIString(raw, buf []byte) (int, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return 0, false
+	}
+	in := raw[1 : len(raw)-1]
+	n := 0
+	for i := 0; i < len(in); i++ {
+		c := in[i]
+		switch {
+		case c >= utf8.RuneSelf:
+			return 0, false
+		case c == '\\':
+			if i+1 == len(in) {
+				return 0, false
+			}
+			i++
+			switch in[i] {
+			case '"', '\\', '/':
+				c = in[i]
+			case 'b':
+				c = '\b'
+			case 'f':
+				c = '\f'
+			case 'n':
+				c = '\n'
+			case 'r':
+				c = '\r'
+			case 't':
+				c = '\t'
+			case 'u':
+				if len(in)-i < 5 {
+					return 0, false
+				}
+				r := 0
+				for _, h := range in[i+1 : i+5] {
+					d, ok := hexDigit(h)
+					if !ok {
+						return 0, false
+					}
+					r = r<<4 | d
+				}
+				if r >= utf8.RuneSelf {
+					return 0, false
+				}
+				c = byte(r)
+				i += 4
+			default:
+				return 0, false
+			}
+		}
+		if n == len(buf) {
+			return 0, false
+		}
+		buf[n] = c
+		n++
+	}
+	return n, true
+}
+
+// hexDigit returns the value of the hexadecimal digit h.
+func hexDigit(h byte) (int, bool) {
+	switch {
+	case '0' <= h && h <= '9':
+		return int(h - '0'), true
+	case 'a' <= h && h <= 'f':
+		return int(h-'a') + 10, true
+	case 'A' <= h && h <= 'F':
+		return int(h-'A') + 10, true
+	}
+	return 0, false
 }
 
 // replyError is the error for a reply that carries an error member: the status
@@ -366,19 +450,33 @@ func replyError(sentinel error, status int, raw json.RawMessage) error {
 	return fmt.Errorf("%w: status %d: %w", sentinel, status, errUnrecognizedErrorCode)
 }
 
-// statusError is the error for a reply with status other than 200. It keeps
-// the status and, from a JSON body, only a known error code.
-func statusError(sentinel error, status int, body []byte) error {
+// knownReplyCode returns the error code of a JSON reply body when it is one of
+// the knownErrorCodes, otherwise "".
+func knownReplyCode(body []byte) string {
 	var reply struct {
 		Error json.RawMessage `json:"error"`
 	}
 	defer func() { enclave.Wipe(reply.Error) }()
-	if json.Unmarshal(body, &reply) == nil {
-		if code, _ := replyErrorCode(reply.Error); code != "" {
-			return fmt.Errorf("%w: status %d: %s", sentinel, status, code)
-		}
+	if json.Unmarshal(body, &reply) != nil {
+		return ""
 	}
-	return fmt.Errorf("%w: status %d", sentinel, status)
+	code, _ := replyErrorCode(reply.Error)
+	return code
+}
+
+// replyStatus describes a reply by its status and, from a JSON body, only a
+// known error code: "status 429: temporarily_unavailable" or "status 503".
+func replyStatus(status int, body []byte) string {
+	if code := knownReplyCode(body); code != "" {
+		return fmt.Sprintf("status %d: %s", status, code)
+	}
+	return fmt.Sprintf("status %d", status)
+}
+
+// statusError is the error for a reply with status other than 200. It keeps
+// the status and, from a JSON body, only a known error code.
+func statusError(sentinel error, status int, body []byte) error {
+	return fmt.Errorf("%w: %s", sentinel, replyStatus(status, body))
 }
 
 // readStatusError reads a reply with status other than 200 and returns its

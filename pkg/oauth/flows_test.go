@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -630,6 +631,7 @@ func TestExchangeToken_ErrorInA200Reply(t *testing.T) {
 		"unrecognized code":    {`{"error":"invalid grant"}`, "oauth: token exchange failed: status 200: the reply carries an unrecognized error code"},
 		"an echoed credential": {`{"error":"token-c94e01"}`, "oauth: token exchange failed: status 200: the reply carries an unrecognized error code"},
 		"code not a string":    {`{"error":7}`, "oauth: token exchange failed: status 200: the reply carries an unrecognized error code"},
+		"escaped code":         {`{"error":"invalid\u005fgrant"}`, "oauth: token exchange failed: status 200: invalid_grant"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token, err := parseTokenResponse([]byte(tt.reply))
@@ -641,6 +643,73 @@ func TestExchangeToken_ErrorInA200Reply(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExchangeToken_EscapedCodeInAnErrorStatus covers a provider that writes
+// its error code with JSON escapes: the code is reported as it decodes.
+func TestExchangeToken_EscapedCodeInAnErrorStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"\u0069nvalid\u005fgrant"}`))
+	}))
+	defer server.Close()
+
+	handler := newFlowHandler(&Config{
+		Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+	}, newDefaultHTTPClient(30*time.Second, nil, false))
+
+	_, err := handler.authenticateClientCredentials(context.Background())
+	const want = "oauth: token exchange failed: status 400: invalid_grant"
+	if !errors.Is(err, ErrTokenExchangeFailed) || err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+// TestExchangeToken_NetworkFailuresAfterA429 covers a token request whose
+// first reply is a 429 and whose retries fail in the network: the error keeps
+// the 429 and its code, and the network error stays reachable.
+func TestExchangeToken_NetworkFailuresAfterA429(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		netErr := errors.New("connection refused")
+		attempts := 0
+		httpClient := &defaultHTTPClient{client: &http.Client{Transport: &retryTransport{
+			base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				attempts++
+				if attempts > 1 {
+					return nil, netErr
+				}
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":"temporarily_unavailable","error_description":"slow down"}`)),
+					Request:    r,
+				}, nil
+			}),
+		}}}
+
+		handler := newFlowHandler(&Config{
+			Provider:     newTestProvider("http://provider.test/auth", "http://provider.test/token"),
+			ClientID:     "test-client",
+			ClientSecret: sealedForTest(t, "test-secret"),
+		}, httpClient)
+
+		_, err := handler.authenticateClientCredentials(context.Background())
+		if !errors.Is(err, ErrTokenExchangeFailed) || !errors.Is(err, netErr) {
+			t.Fatalf("error = %v, want ErrTokenExchangeFailed and the network error", err)
+		}
+		if !strings.Contains(err.Error(), "status 429: temporarily_unavailable") {
+			t.Errorf("error = %q, want the last status and code in it", err)
+		}
+		if strings.Contains(err.Error(), "slow down") {
+			t.Errorf("error = %q, carries the description", err)
+		}
+		if attempts != 3 {
+			t.Errorf("the request made %d attempts, want 3", attempts)
+		}
+	})
 }
 
 func TestExchangeToken_MalformedJSON(t *testing.T) {

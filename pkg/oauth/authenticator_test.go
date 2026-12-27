@@ -102,6 +102,97 @@ func TestNewAuthenticator_InvalidConfig(t *testing.T) {
 	}
 }
 
+// discoveryStallAuthenticator returns an Authenticator whose OIDC discovery
+// endpoint holds every request until its context ends, and a channel that
+// receives one value per discovery request. The server's URL is the issuer.
+func discoveryStallAuthenticator(t *testing.T) (*Authenticator, <-chan struct{}, string) {
+	t.Helper()
+	arrived := make(chan struct{}, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		arrived <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+
+	provider, err := CustomProvider(ProviderConfig{
+		ProviderName:          "stall",
+		TokenEndpoint:         server.URL + "/token",
+		IntrospectionEndpoint: server.URL + "/introspect",
+		IssuerURL:             server.URL,
+	})
+	if err != nil {
+		t.Fatalf("CustomProvider() failed: %v", err)
+	}
+	auth, err := NewAuthenticator(&Config{
+		Provider:     provider,
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+		Flow:         FlowTokenValidation,
+		Validation: TokenValidationConfig{
+			Method:           ValidationIntrospection,
+			IntrospectionURL: server.URL + "/introspect",
+			Issuer:           server.URL,
+		},
+		OIDC: &OIDCConfig{Enabled: true, UserInfo: UserInfoConfig{Enabled: true}},
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator() failed: %v", err)
+	}
+	t.Cleanup(func() { auth.Close() })
+	return auth, arrived, server.URL
+}
+
+// TestDiscoveryContextEnd covers a context that ends while the discovery
+// document is fetched: the public calls that need discovery keep the context
+// error and ErrOIDCDiscoveryFailed reachable.
+func TestDiscoveryContextEnd(t *testing.T) {
+	calls := map[string]struct {
+		call     func(ctx context.Context, auth *Authenticator, issuer string) error
+		sentinel error
+	}{
+		"GetUserInfo": {func(ctx context.Context, auth *Authenticator, _ string) error {
+			_, err := auth.GetUserInfo(ctx, sealedForTest(t, "access-token"))
+			return err
+		}, ErrOIDCUserInfoFailed},
+		"ValidateIDToken": {func(ctx context.Context, auth *Authenticator, issuer string) error {
+			idToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": issuer, "sub": "u"}).SignedString([]byte("test-key"))
+			if err != nil {
+				t.Fatalf("signing the ID token: %v", err)
+			}
+			_, err = auth.ValidateIDToken(ctx, sealedForTest(t, idToken), "", nil)
+			return err
+		}, ErrOIDCDiscoveryFailed},
+	}
+	for name, c := range calls {
+		t.Run(name+"/canceled", func(t *testing.T) {
+			auth, arrived, issuer := discoveryStallAuthenticator(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				<-arrived
+				cancel()
+			}()
+			err := c.call(ctx, auth, issuer)
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrOIDCDiscoveryFailed) || !errors.Is(err, c.sentinel) {
+				t.Errorf("%s() error = %v, want context.Canceled, ErrOIDCDiscoveryFailed and %v", name, err, c.sentinel)
+			}
+		})
+		t.Run(name+"/deadline", func(t *testing.T) {
+			auth, _, issuer := discoveryStallAuthenticator(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			err := c.call(ctx, auth, issuer)
+			if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrOIDCDiscoveryFailed) || !errors.Is(err, c.sentinel) {
+				t.Errorf("%s() error = %v, want context.DeadlineExceeded, ErrOIDCDiscoveryFailed and %v", name, err, c.sentinel)
+			}
+		})
+	}
+}
+
 func TestValidateToken_Success(t *testing.T) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
