@@ -166,14 +166,13 @@ func validateTOTP(key, code []byte, t time.Time, period, skew, digits uint, algo
 	counter := totpCounter(t, period)
 
 	// Guard the subtraction: a counter within skew of the epoch would wrap to
-	// the top of the uint64 range and check a window nobody asked for.
-	first := uint64(0)
-	if counter > window {
-		first = counter - window
-	}
+	// the top of the uint64 range and check a window nobody asked for. The
+	// steps below zero are dropped, not moved to the far end of the window.
+	before := min(counter, window)
+	first := counter - before
 
 	matched := false
-	for i := uint64(0); i <= 2*window; i++ {
+	for i := uint64(0); i <= before+window; i++ {
 		c := first + i
 		if c < first {
 			// Past the top of the counter range. Unreachable from a time.Time,

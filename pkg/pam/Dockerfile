@@ -13,7 +13,15 @@ RUN useradd -m -s /usr/sbin/nologin pamuser \
     && echo 'pamuser:secretpw' | chpasswd \
     && useradd -m -s /usr/sbin/nologin expireduser \
     && echo 'expireduser:secretpw' | chpasswd \
-    && chage -E 0 expireduser
+    && chage -E 0 expireduser \
+    && useradd -m -s /usr/sbin/nologin otheruser \
+    && echo 'otheruser:otherpw' | chpasswd \
+    && useradd -m -s /usr/sbin/nologin lockeduser \
+    && echo 'lockeduser:secretpw' | chpasswd \
+    && usermod -L lockeduser \
+    && useradd -m -s /usr/sbin/nologin changeuser \
+    && echo 'changeuser:secretpw' | chpasswd \
+    && chage -d 0 changeuser
 
 RUN printf 'auth    required    pam_unix.so\naccount required    pam_unix.so\n' > /etc/pam.d/go-auth-test
 

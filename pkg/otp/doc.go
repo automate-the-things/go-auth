@@ -62,7 +62,7 @@
 //
 //	uri, err := auth.ProvisioningURI()
 //	if err != nil {
-//	    log.Fatal(err) // the seed could not be read — never show a seed-less URI
+//	    log.Fatal(err) // a name has a colon, or the seed could not be read
 //	}
 //
 // # HOTP Example

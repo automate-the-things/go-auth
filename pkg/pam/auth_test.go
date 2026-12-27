@@ -1,8 +1,12 @@
 package pam
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -319,5 +323,142 @@ func TestAuthenticateRejectsDestroyedPassword(t *testing.T) {
 	}
 	if opener.openCallCount != 0 {
 		t.Fatal("a PAM transaction was started for a destroyed password")
+	}
+}
+
+// TestNewAuthenticatorReportsMissingSystemOpener covers the unavailable error
+// in every build; pam_default_nocgo_test.go checks that a build without cgo is
+// one that reports it.
+func TestNewAuthenticatorReportsMissingSystemOpener(t *testing.T) {
+	original := systemSessionOpener
+	defer func() { systemSessionOpener = original }()
+	systemSessionOpener = nil
+
+	auth, err := NewAuthenticator("login", nil)
+	if !errors.Is(err, errSystemOpenerUnavailable) || auth != nil {
+		t.Fatalf("NewAuthenticator = %v, %v; want nil and errSystemOpenerUnavailable", auth, err)
+	}
+	if _, err := NewAuthenticator("", nil); !errors.Is(err, ErrEmptyServiceName) {
+		t.Fatalf("empty service name = %v, want ErrEmptyServiceName", err)
+	}
+}
+
+// account is one entry of accountOpener's directory.
+type account struct {
+	password string
+	// state is what the account rules return once the password is right.
+	state error
+}
+
+// accountOpener is a SessionOpener over a fixed set of accounts. Like PAM, it
+// checks the password first and the account's state after it.
+type accountOpener struct {
+	accounts map[string]account
+	open     atomic.Int64
+}
+
+var errWrongPassword = errors.New("wrong password")
+
+func (o *accountOpener) Open(_ context.Context, _, username string) (Session, error) {
+	o.open.Add(1)
+	return &accountSession{opener: o, account: o.accounts[username]}, nil
+}
+
+type accountSession struct {
+	opener  *accountOpener
+	account account
+}
+
+func (s *accountSession) Authenticate(_ context.Context, password enclave.ByteAccess) error {
+	return password.WithBytes(func(b []byte) error {
+		if !bytes.Equal(b, []byte(s.account.password)) {
+			return errWrongPassword
+		}
+		return s.account.state
+	})
+}
+
+func (s *accountSession) Close() error {
+	s.opener.open.Add(-1)
+	return nil
+}
+
+// TestAuthenticateRefusesAccountState: the right password does not let in an
+// account that is locked or whose password must be changed, and the caller sees
+// which of the two it was.
+func TestAuthenticateRefusesAccountState(t *testing.T) {
+	errLocked := errors.New("account locked")
+	errChange := errors.New("password must be changed")
+	opener := &accountOpener{accounts: map[string]account{
+		"active": {password: "s3cret"},
+		"locked": {password: "s3cret", state: errLocked},
+		"change": {password: "s3cret", state: errChange},
+	}}
+	auth, err := NewAuthenticator("login", opener)
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+
+	for _, tc := range []struct {
+		username, password string
+		want               error
+	}{
+		{"active", "s3cret", nil},
+		{"locked", "s3cret", errLocked},
+		{"locked", "wrong", errWrongPassword},
+		{"change", "s3cret", errChange},
+		{"change", "wrong", errWrongPassword},
+	} {
+		t.Run(tc.username+"/"+tc.password, func(t *testing.T) {
+			err := auth.Authenticate(context.Background(), tc.username, sealed(t, tc.password))
+			if !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+			if n := opener.open.Load(); n != 0 {
+				t.Errorf("%d sessions left open", n)
+			}
+		})
+	}
+}
+
+// TestAuthenticateConcurrentLogins runs many logins through one Authenticator:
+// each gets the answer for its own user and password, and every session is
+// closed.
+func TestAuthenticateConcurrentLogins(t *testing.T) {
+	const users = 16
+	opener := &accountOpener{accounts: map[string]account{}}
+	for i := range users {
+		opener.accounts[fmt.Sprintf("user-%d", i)] = account{password: fmt.Sprintf("password-%d", i)}
+	}
+	auth, err := NewAuthenticator("login", opener)
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range users {
+		username := fmt.Sprintf("user-%d", i)
+		right := sealed(t, fmt.Sprintf("password-%d", i))
+		// Another user's password, so a mixed-up session shows as a success.
+		wrong := sealed(t, fmt.Sprintf("password-%d", (i+1)%users))
+		wg.Go(func() {
+			<-start
+			if err := auth.Authenticate(context.Background(), username, right); err != nil {
+				t.Errorf("%s with the right password: %v", username, err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if err := auth.Authenticate(context.Background(), username, wrong); !errors.Is(err, errWrongPassword) {
+				t.Errorf("%s with another user's password = %v, want errWrongPassword", username, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	if n := opener.open.Load(); n != 0 {
+		t.Errorf("%d sessions left open", n)
 	}
 }
