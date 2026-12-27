@@ -1,0 +1,145 @@
+package yubikey
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+const (
+	replyRawKey = "my-api-key-bytes"
+	replyOTP    = "ccccccbdefgh"
+)
+
+// validateAgainst runs one HTTPValidator exchange with a server that signs its
+// reply. alter changes the reply before it is signed, and alterSigned after.
+// suffix is appended to the server's URL to form the endpoint.
+func validateAgainst(t *testing.T, suffix string, check func(*http.Request), alter, alterSigned func(url.Values)) error {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if check != nil {
+			check(r)
+		}
+		reply := url.Values{}
+		reply.Set("status", "OK")
+		reply.Set("nonce", r.URL.Query().Get("nonce"))
+		reply.Set("otp", r.URL.Query().Get("otp"))
+		if alter != nil {
+			alter(reply)
+		}
+		reply.Set("h", referenceSignature(reply, []byte(replyRawKey)))
+		if alterSigned != nil {
+			alterSigned(reply)
+		}
+
+		var body strings.Builder
+		for name := range reply {
+			body.WriteString(name + "=" + reply.Get(name) + "\r\n")
+		}
+		if _, err := w.Write([]byte(body.String())); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	key := sealed(t, base64.StdEncoding.EncodeToString([]byte(replyRawKey)))
+	validator := NewHTTPValidator(server.Client(), server.URL+suffix)
+	return validator.Validate(context.Background(), "1234", key, sealed(t, replyOTP))
+}
+
+// TestValidateReplyChecks fails one check of the reply at a time. Every other
+// part of the reply is valid, so each error comes from its own check.
+func TestValidateReplyChecks(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	set := func(name, value string) func(url.Values) {
+		return func(reply url.Values) { reply.Set(name, value) }
+	}
+	otherSignature := base64.StdEncoding.EncodeToString(make([]byte, 20))
+
+	cases := []struct {
+		name        string
+		alter       func(url.Values)
+		alterSigned func(url.Values)
+		want        error
+	}{
+		{name: "valid"},
+		{name: "status is not OK", alter: set("status", "REPLAYED_OTP"), want: ErrInvalidOTP},
+		{name: "wrong nonce", alter: set("nonce", "another"), want: ErrResponseNonceMismatch},
+		{name: "wrong OTP", alter: set("otp", "another"), want: ErrResponseOTPMismatch},
+		{name: "missing signature", alterSigned: func(reply url.Values) { reply.Del("h") }, want: ErrResponseSignatureMissing},
+		{name: "empty signature", alterSigned: set("h", ""), want: ErrResponseSignatureMissing},
+		{name: "bad signature", alterSigned: set("h", otherSignature), want: ErrResponseSignatureInvalid},
+	}
+	sentinels := []error{
+		ErrInvalidOTP, ErrResponseNonceMismatch, ErrResponseOTPMismatch,
+		ErrResponseSignatureMissing, ErrResponseSignatureInvalid,
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateAgainst(t, "", nil, tc.alter, tc.alterSigned)
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				return
+			}
+			for _, sentinel := range sentinels {
+				// A missing signature is also an invalid one.
+				want := errors.Is(tc.want, sentinel)
+				if got := errors.Is(err, sentinel); got != want {
+					t.Errorf("errors.Is(%v, %v) = %v, want %v", err, sentinel, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestValidateEndpointWithQuery checks that the endpoint's own parameters are
+// kept and signed, and cannot replace a parameter of the protocol.
+func TestValidateEndpointWithQuery(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	for _, suffix := range []string{"/verify", "/verify?", "/verify?x=1", "/verify?x=1&id=9&h=stale"} {
+		t.Run(suffix, func(t *testing.T) {
+			check := func(r *http.Request) {
+				if r.URL.Path != "/verify" {
+					t.Errorf("path = %q, want /verify", r.URL.Path)
+				}
+				query, err := url.ParseQuery(r.URL.RawQuery)
+				if err != nil {
+					t.Errorf("query: %v", err)
+				}
+				want := map[string]string{"id": "1234", "otp": replyOTP, "h": referenceSignature(query, []byte(replyRawKey))}
+				if strings.Contains(suffix, "x=1") {
+					want["x"] = "1"
+				}
+				for name, value := range want {
+					if got := query[name]; len(got) != 1 || got[0] != value {
+						t.Errorf("%s = %q, want one value %q", name, got, value)
+					}
+				}
+			}
+			if err := validateAgainst(t, suffix, check, nil, nil); err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsMalformedEndpoint(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	for _, endpoint := range []string{"https://host/%zz", "https://host/verify?x=%zz"} {
+		err := NewHTTPValidator(nil, endpoint).Validate(context.Background(), "1234", sealed(t, "a2V5"), sealed(t, replyOTP))
+		if err == nil {
+			t.Fatalf("endpoint %q was accepted", endpoint)
+		}
+		if strings.Contains(err.Error(), replyOTP) {
+			t.Errorf("endpoint %q: the error contains the OTP", endpoint)
+		}
+	}
+}
