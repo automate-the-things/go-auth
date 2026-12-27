@@ -3,7 +3,7 @@
 // This example shows how to:
 // - Configure the TACACS+ authenticator
 // - Perform username/password authentication
-// - Handle privilege levels
+// - Send a privilege level with the login
 // - Handle errors properly
 //
 // Usage:
@@ -99,7 +99,8 @@ func basicExample() {
 func privilegeLevelExample() {
 	fmt.Println("--- Example 2: TACACS+ with Privilege Level ---")
 
-	// Create TACACS+ authenticator with custom privilege level
+	// Create TACACS+ authenticator with custom privilege level (default: 1).
+	// It is sent with the login request; the server decides what to do with it
 	// Privilege levels typically range from 0 (least privileged) to 15 (most privileged)
 	// Common levels: 1 (normal user), 15 (admin/enable)
 	sharedSecret, err := enclave.NewMemory([]byte("shared-secret"))
@@ -111,7 +112,7 @@ func privilegeLevelExample() {
 	auth, err := tacacs.NewAuthenticator(
 		"tacacs.example.com:49",
 		sharedSecret,
-		tacacs.WithPrivLevel(15), // Request admin privilege level
+		tacacs.WithPrivLevel(15), // Sent in the login request
 		tacacs.WithTimeout(5*time.Second),
 	)
 	if err != nil {
@@ -137,18 +138,19 @@ func privilegeLevelExample() {
 	err = auth.Authenticate(ctx, username, password)
 	if err != nil {
 		if errors.Is(err, tacacs.ErrAuthenticationFailed) {
-			log.Printf("Access denied - user may not have required privilege level")
+			log.Printf("Access denied by TACACS+ server")
 		} else {
 			log.Printf("Authentication failed: %v", err)
 		}
 		return
 	}
 
-	fmt.Println("✓ Authentication successful with admin privileges!")
+	fmt.Println("✓ Authentication successful!")
+	fmt.Println("This proves the login only. It does not show which privilege level the server grants.")
 	fmt.Println()
-	fmt.Println("TACACS+ features:")
+	fmt.Println("About TACACS+ (this package does authentication only):")
 	fmt.Println("  - Obfuscates the packet body; this is not encryption, so protect the network path")
 	fmt.Println("  - Separates Authentication, Authorization, and Accounting (AAA)")
-	fmt.Println("  - Granular command authorization")
+	fmt.Println("  - The protocol also has per-command authorization")
 	fmt.Println("  - Commonly used in enterprise network equipment")
 }

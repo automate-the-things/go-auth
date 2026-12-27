@@ -75,7 +75,7 @@ func TestConversationKeepsConcurrentRepliesApart(t *testing.T) {
 }
 
 // TestAuthenticateKeepsPAMErrors: a caller can tell a refused login from one
-// that PAM could not decide, because libpam's error reaches it unchanged.
+// that PAM could not decide, because libpam's error stays matchable.
 func TestAuthenticateKeepsPAMErrors(t *testing.T) {
 	pamErrs := []pam.Error{
 		pam.ErrAuth,            // refused: wrong password, or a locked one
@@ -103,5 +103,59 @@ func TestAuthenticateKeepsPAMErrors(t *testing.T) {
 				t.Error("the session was left open")
 			}
 		})
+	}
+}
+
+// fakeTransaction answers the two libpam calls of a login.
+type fakeTransaction struct {
+	authErr, acctErr error
+}
+
+func (f *fakeTransaction) Authenticate(pam.Flags) error { return f.authErr }
+func (f *fakeTransaction) AcctMgmt(pam.Flags) error     { return f.acctErr }
+func (f *fakeTransaction) End() error                   { return nil }
+
+// TestRefusal_MapsAnswerCodes: the libpam session marks the answers that refuse
+// the user or the credential with ErrRejected, whichever call gave them, and
+// returns every other error as it is.
+func TestRefusal_MapsAnswerCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		rejected bool
+	}{
+		{"PAM_AUTH_ERR", pam.ErrAuth, true},
+		{"PAM_USER_UNKNOWN", pam.ErrUserUnknown, true},
+		{"PAM_MAXTRIES", pam.ErrMaxtries, true},
+		{"PAM_ACCT_EXPIRED", pam.ErrAcctExpired, true},
+		{"PAM_NEW_AUTHTOK_REQD", pam.ErrNewAuthtokReqd, true},
+		{"PAM_PERM_DENIED", pam.ErrPermDenied, true},
+		{"PAM_AUTHINFO_UNAVAIL", pam.ErrAuthinfoUnavail, false},
+		{"PAM_CRED_INSUFFICIENT", pam.ErrCredInsufficient, false},
+		{"PAM_SYSTEM_ERR", pam.ErrSystem, false},
+		{"PAM_SERVICE_ERR", pam.ErrService, false},
+		{"PAM_CONV_ERR", pam.ErrConv, false},
+		{"PAM_ABORT", pam.ErrAbort, false},
+		{"PAM_MODULE_UNKNOWN", pam.ErrModuleUnknown, false},
+		{"not a PAM error", errors.New("boom"), false},
+		{"success", nil, false},
+	} {
+		for call, txn := range map[string]*fakeTransaction{
+			"authenticate": {authErr: tc.err},
+			"account":      {acctErr: tc.err},
+		} {
+			t.Run(tc.name+"/"+call, func(t *testing.T) {
+				err := (&pamSession{txn: txn}).Authenticate(context.Background(), sealed(t, "s3cret"))
+				if got := errors.Is(err, ErrRejected); got != tc.rejected {
+					t.Errorf("errors.Is(%v, ErrRejected) = %v, want %v", err, got, tc.rejected)
+				}
+				if !errors.Is(err, tc.err) {
+					t.Errorf("err = %v, want it to match %v", err, tc.err)
+				}
+				if !tc.rejected && err != tc.err {
+					t.Errorf("err = %v, want %v unchanged", err, tc.err)
+				}
+			})
+		}
 	}
 }

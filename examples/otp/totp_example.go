@@ -13,8 +13,8 @@ import (
 )
 
 func main() {
-	// Example 1: Generate a new seed straight into locked memory. It never
-	// exists as a Go string or an ordinary []byte.
+	// Example 1: Generate a new seed straight into locked memory. This step
+	// makes no Go string or ordinary []byte of it; ProvisioningURI below does.
 	seed, err := otp.GenerateProtectedSecret()
 	if err != nil {
 		log.Fatalf("Failed to generate seed: %v", err)
