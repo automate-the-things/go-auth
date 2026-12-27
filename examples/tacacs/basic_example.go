@@ -41,7 +41,8 @@ func basicExample() {
 
 	// Create TACACS+ authenticator
 	// The address must include both host and port (typically 49 for TACACS+)
-	// The shared secret is used to encrypt communication with the server
+	// The shared secret keys the MD5-based obfuscation of each packet body.
+	// That is not encryption: use TACACS+ only over a protected network path
 	sharedSecret, err := enclave.NewMemory([]byte("shared-secret"))
 	if err != nil {
 		log.Fatalf("Failed to seal the shared secret: %v", err)
@@ -146,7 +147,7 @@ func privilegeLevelExample() {
 	fmt.Println("✓ Authentication successful with admin privileges!")
 	fmt.Println()
 	fmt.Println("TACACS+ features:")
-	fmt.Println("  - Encrypted communication (entire packet)")
+	fmt.Println("  - Obfuscates the packet body; this is not encryption, so protect the network path")
 	fmt.Println("  - Separates Authentication, Authorization, and Accounting (AAA)")
 	fmt.Println("  - Granular command authorization")
 	fmt.Println("  - Commonly used in enterprise network equipment")

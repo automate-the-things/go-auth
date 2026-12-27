@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -89,8 +90,10 @@ type Config struct {
 	// over the same key therefore need two enclaves.
 	Seed enclave.ByteAccess
 	// Issuer is the name of the issuing organization (e.g., "MyApp").
+	// ProvisioningURI refuses one that contains a colon.
 	Issuer string
 	// AccountName is the account identifier (e.g., "user@example.com").
+	// ProvisioningURI refuses one that contains a colon.
 	AccountName string
 	// Digits specifies the number of digits in the OTP code (6, 7, or 8).
 	// Default: 6
@@ -375,27 +378,51 @@ func (a *Authenticator) authenticateHOTP(code enclave.ByteAccess, counter uint64
 //
 // It reports an error rather than a seed-less URI when the seed cannot be
 // read, because a URI without a usable seed still looks like an enrollment.
+//
+// A colon in Issuer or AccountName is refused with ErrInvalidConfig: the format
+// separates the two with one, so the label would be ambiguous. After Close that
+// error also matches enclave.ErrEnclaveDestroyed.
 func (a *Authenticator) ProvisioningURI() (string, error) {
 	if a == nil {
 		return "", ErrNilAuthenticator
 	}
 
-	encoded, err := EncodeSecret(a.seed)
-	if err != nil {
-		return "", err
+	// Checked here and not in NewAuthenticator: the names matter only to the
+	// label, and accounts already enrolled must still be able to log in.
+	var labelErr error
+	if strings.Contains(a.cfg.Issuer, ":") {
+		labelErr = fmt.Errorf("%w: issuer must not contain a colon", ErrInvalidConfig)
+	} else if strings.Contains(a.cfg.AccountName, ":") {
+		labelErr = fmt.Errorf("%w: account name must not contain a colon", ErrInvalidConfig)
+	}
+	if labelErr != nil {
+		// The liveness check reads no seed bytes; it keeps the Close contract.
+		if !credential.Alive(a.seed) {
+			return "", fmt.Errorf("%w: %w", labelErr, enclave.ErrEnclaveDestroyed)
+		}
+		return "", labelErr
 	}
 
 	v := url.Values{}
-	// Residue: the URI carries the seed as text, because enrollment is
-	// handing the seed to the user's authenticator app.
-	v.Set("secret", encoded)
 	v.Set("issuer", a.cfg.Issuer)
 	v.Set("algorithm", string(a.cfg.Algorithm))
 	v.Set("digits", strconv.FormatUint(uint64(a.cfg.Digits), 10))
 	provisioningCounter[a.cfg.Type](a.cfg, v)
 
+	// Encode writes a space as "+", which authenticator apps show as it is. A
+	// "+" in a value is already "%2B" here, so every one left is a space.
+	params := strings.ReplaceAll(v.Encode(), "+", "%20")
 	label := url.PathEscape(a.cfg.Issuer + ":" + a.cfg.AccountName)
-	return "otpauth://" + string(a.cfg.Type) + "/" + label + "?" + v.Encode(), nil
+
+	encoded, err := EncodeSecret(a.seed)
+	if err != nil {
+		return "", err
+	}
+	// Residue: the URI carries the seed as text, because enrollment is
+	// handing the seed to the user's authenticator app. It is added last so
+	// that encoding the other parameters makes no further copy of it; base32
+	// needs no escaping.
+	return "otpauth://" + string(a.cfg.Type) + "/" + label + "?" + params + "&secret=" + encoded, nil
 }
 
 // provisioningCounter sets the type-specific Key URI parameter: the time step

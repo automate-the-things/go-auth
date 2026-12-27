@@ -37,7 +37,7 @@ synchronized; call it during start-up.
 | `Config.ClientID` | Required |
 | `Config.APIKey` | Required; a live enclave |
 | `NewHTTPValidator` `client` | nil selects `http.DefaultClient`, which has no timeout |
-| `NewHTTPValidator` `endpoint` | empty selects `https://api.yubico.com/wsapi/2.0/verify` |
+| `NewHTTPValidator` `endpoint` | empty selects `https://api.yubico.com/wsapi/2.0/verify`. Its own query parameters are kept and signed; one named like a protocol parameter is replaced. An endpoint that does not parse, or whose query repeats any other key, makes `Validate` return `ErrInvalidEndpoint` before the OTP is used or a request is sent |
 
 The API key is expected in base64, as Yubico issues it. `HTTPValidator` uses a
 key that does not decode as raw bytes, without an error.
@@ -66,7 +66,7 @@ See [Credentials](../credential-memory/engineering.md#ownership-rules) for the o
 | Error | Returned when |
 |---|---|
 | `ErrFIPSUnsupported` | FIPS 140-only mode is active and the validator is an `HTTPValidator`. `NewAuthenticator` checks this first; `HTTPValidator.Validate` checks it before sending anything |
-| `ErrMissingClientID` | `NewAuthenticator`: no client ID |
+| `ErrMissingClientID` | `NewAuthenticator`: no client ID. `Authenticate` on a zero-value `Authenticator` |
 | `ErrMissingAPIKey` | `NewAuthenticator`: the key is nil or destroyed |
 | `ErrNilAuthenticator` | `Authenticate` on a nil receiver |
 | `ErrClosed` | `Authenticate` after `Close` |
@@ -74,7 +74,8 @@ See [Credentials](../credential-memory/engineering.md#ownership-rules) for the o
 | `ErrInvalidOTP` | `HTTPValidator`: the response status is anything but `OK` |
 | `ErrResponseNonceMismatch` | `HTTPValidator`: the response carries another nonce |
 | `ErrResponseOTPMismatch` | `HTTPValidator`: the response carries another OTP |
-| `ErrResponseSignatureInvalid` | `HTTPValidator`: the response signature does not verify |
+| `ErrResponseSignatureInvalid` | `HTTPValidator`: the response signature is missing or does not verify |
+| `ErrResponseSignatureMissing` | `HTTPValidator`: the response has no signature. Also matches `ErrResponseSignatureInvalid` |
 
 `Authenticate` returns `ctx.Err()` when the context has already ended, without
 calling the validator. Otherwise it returns the validator's error unchanged.
@@ -112,8 +113,9 @@ signed with your key.
   refusal.
 - `TestValidateRoundTrip` runs the whole `HTTPValidator` exchange against a
   local test server that checks and produces signatures. It also covers a server
-  that refuses the request. `ErrResponseNonceMismatch`, `ErrResponseOTPMismatch`
-  and `ErrResponseSignatureInvalid` have no test.
+  that refuses the request.
+- `TestValidateReplyChecks` fails each check of the response in turn, and
+  `TestValidateEndpointWithQuery` covers an endpoint with a query string.
 - `TestFIPSActivationRefusesYubiCloud` runs the test binary again with
   `GODEBUG=fips140=only`.
 - `make yubikey-integration-test` runs the same package tests with the
