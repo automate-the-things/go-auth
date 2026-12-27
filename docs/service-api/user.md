@@ -208,8 +208,11 @@ The service does not limit attempts or log them. Do both in your application.
 | Error | Cause and fix |
 |---|---|
 | `api: no authentication backends configured` | The backend list is empty. Register at least one. |
-| `api: duplicate backend name "..."` | Two backends share a name. Names are free-form, so give each its own. |
-| `api: backend at index N has no handler` | That entry's `Handler` is nil. |
+| `api: invalid backend at index N: no handler` | That entry's `Handler` is nil. |
+| `api: invalid backend at index N: nil handler function` | That entry's `Handler` is a nil `api.HandlerFunc`. |
+| `api: invalid backend at index N: ... adapter over a nil authenticator` | The authenticator given to the adapter is nil. Check the error of the backend's constructor before you use its result. |
+| `api: invalid backend at index N: empty name` | That entry has no `Name`. Set one. |
+| `api: invalid backend at index N: duplicate name "..."` | An earlier backend has the same name. Names are free-form, so give each its own. |
 | `api: requested backend not configured` | `Backend` does not match a registered name. |
 | `api: username and password are required` | One is missing, or the password was already used in an earlier `Login`. |
 | `api: otp required` | The YubiKey output belongs in `OTP`, not `Password`. |
