@@ -533,6 +533,7 @@ type launcherResult struct {
 	out     string
 	goArgs  string // "<CGO_ENABLED> <go arguments>", empty when go was not run
 	goTPM   string // the TPM2_DEVICE_PATH go was given
+	goReset string // "<TPM2TOOLS_TCTI> <TPM_LOCKOUT_RESET_SCRIPT>" go was given
 	started string // the fake daemons that were started, one per line
 }
 
@@ -554,7 +555,7 @@ func newLauncherSandbox(t *testing.T) *launcherSandbox {
 		}
 	}
 	fakes := map[string]string{
-		"go":     "#!/bin/sh\nprintf '%s %s\\n' \"$CGO_ENABLED\" \"$*\" >\"$FAKE_GO_ARGS\"\nprintf '%s\\n' \"$TPM2_DEVICE_PATH\" >\"$FAKE_GO_TPM\"\ncat \"$FAKE_GO_OUTPUT\"\nexit \"$FAKE_GO_STATUS\"\n",
+		"go":     "#!/bin/sh\nprintf '%s %s\\n' \"$CGO_ENABLED\" \"$*\" >\"$FAKE_GO_ARGS\"\nprintf '%s\\n' \"$TPM2_DEVICE_PATH\" >\"$FAKE_GO_TPM\"\nprintf '%s %s\\n' \"$TPM2TOOLS_TCTI\" \"$TPM_LOCKOUT_RESET_SCRIPT\" >\"$FAKE_GO_RESET\"\ncat \"$FAKE_GO_OUTPUT\"\nexit \"$FAKE_GO_STATUS\"\n",
 		"swtpm":  "#!/bin/sh\necho swtpm >>\"$FAKE_STARTED\"\nexec sleep 60\n",
 		"socat":  "#!/bin/sh\necho socat >>\"$FAKE_STARTED\"\nexec sleep 60\n",
 		"stdin0": "#!/bin/sh\ncat >/dev/null\n",
@@ -586,13 +587,14 @@ func (sb *launcherSandbox) listenTPM(t *testing.T) {
 func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env []string, args ...string) launcherResult {
 	t.Helper()
 	output, goArgs := filepath.Join(sb.dir, "go-output"), filepath.Join(sb.dir, "go-args")
-	goTPM := filepath.Join(sb.dir, "go-tpm")
+	goTPM, goReset := filepath.Join(sb.dir, "go-tpm"), filepath.Join(sb.dir, "go-reset")
 	if err := os.WriteFile(output, []byte(goOutput), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	started := filepath.Join(sb.dir, "started")
 	_ = os.Remove(goArgs)
 	_ = os.Remove(goTPM)
+	_ = os.Remove(goReset)
 	_ = os.Remove(started)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -604,6 +606,7 @@ func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env 
 		"RUN_SUITE_SOFTHSM_MODULE="+filepath.Join(sb.dir, "no-softhsm.so"),
 		"TPM2_DEVICE_PATH=", // the launcher must set it, not the caller
 		"FAKE_GO_TPM="+goTPM,
+		"FAKE_GO_RESET="+goReset,
 		"FAKE_GO_OUTPUT="+output,
 		"FAKE_GO_ARGS="+goArgs,
 		"FAKE_STARTED="+started,
@@ -625,6 +628,9 @@ func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env 
 	}
 	if b, err := os.ReadFile(goTPM); err == nil {
 		res.goTPM = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile(goReset); err == nil {
+		res.goReset = strings.TrimSpace(string(b))
 	}
 	if b, err := os.ReadFile(started); err == nil {
 		res.started = strings.TrimSpace(string(b))
@@ -674,9 +680,10 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 			env:    func(sb *launcherSandbox) []string { return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t)} },
 			status: 0, want: "run-suite: PASSED tpm2", goArgs: "1 test -count=1 -v -tags integration -timeout 120s ./test/integration/tpm2",
 			goTPM: "go-auth-suite/tpm-device.sock"},
-		{name: "tpm2 replaces the caller's device path", args: []string{"tpm2"}, goOutput: pass, tpm: true,
+		{name: "tpm2 replaces the caller's device path and reset transport", args: []string{"tpm2"}, goOutput: pass, tpm: true,
 			env: func(sb *launcherSandbox) []string {
-				return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t), "TPM2_DEVICE_PATH=/dev/tpmrm0"}
+				return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t), "TPM2_DEVICE_PATH=/dev/tpmrm0",
+					"TPM2TOOLS_TCTI=device:/dev/tpmrm0", "TPM_LOCKOUT_RESET_SCRIPT=/bin/false"}
 			},
 			status: 0, want: "run-suite: PASSED tpm2", goTPM: "go-auth-suite/tpm-device.sock"},
 		{name: "tpm2 with a skipped subtest", args: []string{"tpm2"}, goOutput: subtestSkip, tpm: true,
@@ -706,6 +713,10 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 			}
 			if want := filepath.Join(sb.tmp, tc.goTPM); tc.goTPM != "" && res.goTPM != want {
 				t.Errorf("go got TPM2_DEVICE_PATH=%q, want %q", res.goTPM, want)
+			}
+			// The reset must reach the simulator behind the relay, and no other.
+			if want := "swtpm:path=" + filepath.Join(sb.tmp, "swtpm-sock"); tc.goTPM != "" && res.goReset != want {
+				t.Errorf("go got the lockout reset settings %q, want %q", res.goReset, want)
 			}
 			switch tc.goArgs {
 			case "":
