@@ -278,6 +278,7 @@ type composeFileT struct {
 		ReadOnly    bool           `yaml:"read_only"`
 		NetworkMode string         `yaml:"network_mode"`
 		CapDrop     []string       `yaml:"cap_drop"`
+		SecurityOpt []string       `yaml:"security_opt"`
 		Ulimits     map[string]any `yaml:"ulimits"`
 		Build       map[string]any `yaml:"build"`
 	} `yaml:"services"`
@@ -303,15 +304,64 @@ func composeProblems(data []byte) []string {
 	if len(svc.CapDrop) != 1 || svc.CapDrop[0] != "ALL" {
 		problems = append(problems, fmt.Sprintf("integration: cap_drop %v, want [ALL]", svc.CapDrop))
 	}
-	for _, l := range []string{"memlock", "core"} {
-		if _, ok := svc.Ulimits[l]; !ok {
-			problems = append(problems, "integration: no "+l+" ulimit")
+	nnp := false
+	for _, o := range svc.SecurityOpt {
+		switch strings.ReplaceAll(o, "=", ":") {
+		case "no-new-privileges", "no-new-privileges:true":
+			nnp = true
+		}
+	}
+	if !nnp {
+		problems = append(problems, fmt.Sprintf("integration: security_opt %v lacks no-new-privileges:true", svc.SecurityOpt))
+	}
+	// memlock must be raised (go-enclave mlocks every credential page; -1 is
+	// unlimited) and core must be 0, in the soft and the hard limit alike.
+	for _, l := range []struct {
+		name string
+		ok   func(int) bool
+		want string
+	}{
+		{"memlock", func(v int) bool { return v > 0 || v == -1 }, "above 0"},
+		{"core", func(v int) bool { return v == 0 }, "0"},
+	} {
+		limits, err := ulimitValues(svc.Ulimits[l.name])
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("integration: %s ulimit: %v", l.name, err))
+			continue
+		}
+		for _, kind := range []string{"soft", "hard"} {
+			if v := limits[kind]; !l.ok(v) {
+				problems = append(problems, fmt.Sprintf("integration: %s ulimit %s is %d, want %s", l.name, kind, v, l.want))
+			}
 		}
 	}
 	if svc.Build["target"] != "integration" {
 		problems = append(problems, fmt.Sprintf("integration: build target %v, want integration", svc.Build["target"]))
 	}
 	return problems
+}
+
+// ulimitValues reads a compose ulimit, either one number for both limits or a
+// map with soft and hard.
+func ulimitValues(v any) (map[string]int, error) {
+	switch u := v.(type) {
+	case nil:
+		return nil, fmt.Errorf("not set")
+	case int:
+		return map[string]int{"soft": u, "hard": u}, nil
+	case map[string]any:
+		out := map[string]int{}
+		for _, kind := range []string{"soft", "hard"} {
+			n, ok := u[kind].(int)
+			if !ok {
+				return nil, fmt.Errorf("%s is %v, want a number", kind, u[kind])
+			}
+			out[kind] = n
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%v is neither a number nor soft/hard", v)
+	}
 }
 
 func readText(t *testing.T, path string) string {
@@ -332,6 +382,49 @@ func TestDevcontainer_DockerfileAndPins(t *testing.T) {
 func TestDevcontainer_ComposeIsHardened(t *testing.T) {
 	for _, p := range composeProblems([]byte(readText(t, composeFile))) {
 		t.Error(p)
+	}
+}
+
+// TestDevcontainer_LauncherRunsEverySuite: `compose run integration <suite>`
+// goes through run-suite.sh, which must know every suite under
+// test/integration, each with its own set-up function.
+func TestDevcontainer_LauncherRunsEverySuite(t *testing.T) {
+	launcher := readText(t, filepath.Join(devcontainerDir, "run-suite.sh"))
+	m := regexp.MustCompile(`(?m)^SUITES="([^"]*)"$`).FindStringSubmatch(launcher)
+	if m == nil {
+		t.Fatal(`run-suite.sh has no SUITES="..." line`)
+	}
+	listed := map[string]bool{}
+	for _, s := range strings.Fields(m[1]) {
+		listed[s] = true
+		if !strings.Contains(launcher, "\nsuite_"+s+"() {") {
+			t.Errorf("run-suite.sh lists %s but has no suite_%s function", s, s)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(repoRoot, "test", "integration"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() && !listed[e.Name()] {
+			t.Errorf("run-suite.sh does not list the suite test/integration/%s", e.Name())
+		}
+	}
+	entry := `ENTRYPOINT ["/src/build/docker/devcontainer/run-suite.sh"]`
+	stages, _ := dockerStages(parseDockerfile(readText(t, devcontainerFile)))
+	found := false
+	for _, st := range stages {
+		if st.name != "integration" {
+			continue
+		}
+		for _, in := range st.instrs {
+			if in.op+" "+in.args == entry {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("stage integration lacks %s", entry)
 	}
 }
 
@@ -378,6 +471,12 @@ func TestDevcontainerProblems_CatchMutations(t *testing.T) {
 		{"capabilities", "- ALL", "- NET_ADMIN", "cap_drop"},
 		{"memlock", "memlock:", "nofile:", "memlock"},
 		{"core", "core:", "nproc:", "core"},
+		{"no-new-privileges false", "no-new-privileges:true", "no-new-privileges:false", "no-new-privileges"},
+		{"no-new-privileges removed", "      - no-new-privileges:true\n", "", "no-new-privileges"},
+		{"memlock soft zero", "memlock:\n        soft: 67108864", "memlock:\n        soft: 0", "memlock ulimit soft is 0"},
+		{"memlock hard zero", "soft: 67108864\n        hard: 67108864", "soft: 67108864\n        hard: 0", "memlock ulimit hard is 0"},
+		{"core soft above zero", "core:\n        soft: 0", "core:\n        soft: 1", "core ulimit soft is 1"},
+		{"core hard above zero", "core:\n        soft: 0\n        hard: 0", "core:\n        soft: 0\n        hard: -1", "core ulimit hard is -1"},
 	} {
 		t.Run("compose "+tc.name, func(t *testing.T) {
 			mutated := strings.Replace(compose, tc.from, tc.to, 1)
