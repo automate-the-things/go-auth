@@ -724,9 +724,13 @@ func readErrorReply(sentinel error, status int, r io.Reader) (body []byte, cut b
 }
 
 // readStatusError reads a reply with status other than 200 and returns its
-// error.
+// error. A reply longer than maxReply is refused with errReplyTooLarge and
+// the status, and no code from it is named.
 func readStatusError(sentinel error, resp *http.Response) error {
-	body, cut, err := readErrorReply(sentinel, resp.StatusCode, resp.Body)
+	body, cut, tooLarge, err := readSizedErrorReply(sentinel, resp)
+	if tooLarge {
+		return fmt.Errorf("%w: status %d: %w", sentinel, resp.StatusCode, errReplyTooLarge)
+	}
 	if err != nil {
 		return err
 	}
@@ -734,21 +738,20 @@ func readStatusError(sentinel error, resp *http.Response) error {
 	return statusError(sentinel, resp.StatusCode, body, cut)
 }
 
-// readSizedErrorReply reads the error reply resp as readErrorReply does. With
-// measure it also decides whether the reply is longer than maxReply, which
-// refuses it at every status: a declared length above the limit decides
-// without reading, and a 5xx of unknown length (chunked, or decompressed by
-// the transport) is read on to maxReply+1 bytes, of which no more than the
-// first maxErrorReply are kept. A connection that breaks before the limit
-// leaves the reply as read so far. Without measure, as for a token,
-// introspection or userinfo call, at most maxErrorReply+1 bytes are read, so
-// that a retry is not slowed.
-func readSizedErrorReply(sentinel error, resp *http.Response, measure bool) (body []byte, cut, tooLarge bool, err error) {
-	if measure && resp.ContentLength > maxReply {
+// readSizedErrorReply reads the error reply resp, the final one or one about to
+// be retried, of any endpoint, as readErrorReply does, and also decides
+// whether the reply is longer than maxReply, which refuses it at every status:
+// a declared length above the limit decides without reading, and a reply of
+// unknown length (chunked, or decompressed by the transport) is read on to
+// maxReply+1 bytes, of which no more than the first maxErrorReply are kept.
+// A connection that breaks before the limit, the caller's context and the
+// client's timeout end the reading and leave the reply as read so far.
+func readSizedErrorReply(sentinel error, resp *http.Response) (body []byte, cut, tooLarge bool, err error) {
+	if resp.ContentLength > maxReply {
 		return nil, false, true, nil
 	}
 	body, cut, err = readErrorReply(sentinel, resp.StatusCode, resp.Body)
-	if err != nil || !cut || !measure || resp.ContentLength >= 0 || !serverError(resp.StatusCode) {
+	if err != nil || !cut || resp.ContentLength >= 0 {
 		return body, cut, false, err
 	}
 	// readErrorReply read maxErrorReply+1 bytes; the rest up to maxReply+1 is

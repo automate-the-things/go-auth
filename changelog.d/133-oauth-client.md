@@ -54,16 +54,20 @@
   length that breaks before 1 MiB, and so does a redirect to a valid target
   that cannot be reached, whatever the length of the redirect ([#133]).
 - `pkg/oauth`: a token, introspection, userinfo or discovery reply longer
-  than 1 MiB is refused without being parsed. The error matches the
-  endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
-  `ErrOIDCInvalidUserInfo` or `ErrOIDCDiscoveryFailed`), names the status and
-  says "the reply is too large", also when the read fails with the byte past
-  the limit. Of a reply with an error status, or one that
-  is retried, the first 64 KiB are kept; a discovery reply that declares
-  more than 1 MiB is refused without being read, and one with status 500 to
-  599 and no declared length is read on to 1 MiB to know its size, while a
-  token, introspection or userinfo reply that is retried is read to 64 KiB
-  at most. Of a redirect that is followed, the
+  than 1 MiB is refused without being parsed, at every status, as the final
+  reply and as one that is retried. The error matches the endpoint's error
+  (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
+  `ErrOIDCUserInfoFailed`, `ErrOIDCInvalidUserInfo` for a 200, or
+  `ErrOIDCDiscoveryFailed`), names the status and says "the reply is too
+  large", also when the read fails with the byte past the limit, and names no
+  code from the reply; when network failures follow a retried reply that is
+  too large, the error says so of the last reply (`last reply: status 503:
+  the reply is too large; then: ...`). A reply that declares more than 1 MiB
+  is refused without being read. Of a reply with an error status, or one
+  that is retried, the first 64 KiB are kept; without a declared length it is
+  read on to 1 MiB to know its size, and a broken connection, the caller's
+  context or the HTTP client's own timeout that ends the reading before the
+  limit leaves the reply as read so far. Of a redirect that is followed, the
   code comes from the first 2 KiB, which net/http reads before it follows
   the redirect, and only when the declared length is at most that ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,

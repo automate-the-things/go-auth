@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/jeremyhahn/go-enclave"
 )
 
 // discoveryClient handles OIDC discovery document fetching and caching.
@@ -108,7 +106,6 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	// uses this recorder for the call, so that the newest reply is known
 	// whatever error the HTTP client returns.
 	reqCtx, replies := withReplyRecorder(ctx)
-	replies.sized = true // a too large 5xx refuses the fetch, also before a retry
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, discoveryURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to create discovery request: %v", ErrOIDCDiscoveryFailed, err)
@@ -137,15 +134,8 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	// Check status code
 	if resp.StatusCode != http.StatusOK {
 		// An oversized reply is a refusal at every status, a 5xx included.
-		body, cut, tooLarge, err := readSizedErrorReply(ErrOIDCDiscoveryFailed, resp, true)
-		if tooLarge {
-			return nil, fmt.Errorf("%w: status %d: %w", ErrOIDCDiscoveryFailed, resp.StatusCode, errReplyTooLarge)
-		}
-		if err == nil {
-			err = statusError(ErrOIDCDiscoveryFailed, resp.StatusCode, body, cut)
-			enclave.Wipe(body)
-		}
-		if serverError(resp.StatusCode) {
+		err := readStatusError(ErrOIDCDiscoveryFailed, resp)
+		if serverError(resp.StatusCode) && !errors.Is(err, errReplyTooLarge) {
 			return nil, transientUnlessEnded(ctx, err, true)
 		}
 		return nil, err

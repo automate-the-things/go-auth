@@ -155,7 +155,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if resp != nil {
 			// The same reply, now with its known error code, or the fact
 			// that it is too large.
-			description, tooLarge := drainReply(resp, sizesReplies(ctx))
+			description, tooLarge := drainReply(resp)
 			recordReply(ctx, resp.StatusCode, description)
 			if tooLarge {
 				recordTooLarge(ctx)
@@ -254,13 +254,13 @@ func (b *prefixedBody) Close() error {
 
 // drainReply reads and closes a reply that is about to be retried and returns
 // its status and error code as replyStatus describes them; the rest of the
-// body is left out. At most maxErrorReply bytes are read, and a known code
-// before that cutoff is kept. With measure, the reply's size is decided as
-// readSizedErrorReply decides it, and a reply that is too large is described
-// as such.
-func drainReply(resp *http.Response, measure bool) (description string, tooLarge bool) {
+// body is left out. At most maxErrorReply bytes are kept, and a known code
+// before that cutoff is kept. The reply's size is decided as
+// readSizedErrorReply decides it for every endpoint, and a reply that is too
+// large is described as such, without its code.
+func drainReply(resp *http.Response) (description string, tooLarge bool) {
 	defer resp.Body.Close()
-	body, cut, tooLarge, err := readSizedErrorReply(errRetriedReply, resp, measure)
+	body, cut, tooLarge, err := readSizedErrorReply(errRetriedReply, resp)
 	if tooLarge {
 		return fmt.Sprintf("status %d: %v", resp.StatusCode, errReplyTooLarge), true
 	}
@@ -416,9 +416,6 @@ type replyRecorder struct {
 	unfollowed  bool // the newest reply is a redirect that led to no request
 	malformed   bool // the newest reply is not valid HTTP
 	tooLarge    bool // the newest reply is longer than maxReply
-	// sized makes a retried reply be read as readSizedErrorReply reads it
-	// with measure, so that tooLarge is known; set before the request starts.
-	sized bool
 }
 
 // replyRecorderKey is the context key of a replyRecorder.
@@ -550,18 +547,6 @@ func (r *replyRecorder) tooLargeReply() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.tooLarge
-}
-
-// sizesReplies reports whether the replyRecorder of ctx, if any, asks for the
-// size of a retried reply.
-func sizesReplies(ctx context.Context) bool {
-	rec, ok := ctx.Value(replyRecorderKey{}).(*replyRecorder)
-	if !ok {
-		return false
-	}
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	return rec.sized
 }
 
 // recordTooLarge notes in the replyRecorder of ctx, if any, that the newest
