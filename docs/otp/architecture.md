@@ -1,6 +1,6 @@
 # OTP: architecture
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 `pkg/otp` generates and validates one-time passwords: HOTP (RFC 4226) and TOTP
@@ -37,14 +37,14 @@ Seed memory protection comes from the enclave; see
   `DecodeSeed` accepts one. `Generate` returns the code as a string. These are
   R7 and R8 in the
   [credential residue register](../security/credential-residues.md).
-- **The HMAC implementation** keeps its own key-derived state while it runs,
-  outside the enclave.
+- **The HMAC implementation** keeps its own key-derived state outside the
+  enclave, until the garbage collector reclaims it.
 
 ## FIPS
 
 The package has one build shape and adapts at run time. When the Go
-Cryptographic Module enforces approved-only operation, the package refuses SHA-1 and
-short seeds with an error instead of letting `crypto/hmac` panic during a login.
+Cryptographic Module enforces approved-only operation, the package refuses SHA-1, an
+omitted algorithm and short seeds with an error instead of letting `crypto/hmac` panic during a login.
 The conditions are in [engineering.md](engineering.md#fips); the
 project-wide policy is in [FIPS 140-3](../fips/architecture.md).
 

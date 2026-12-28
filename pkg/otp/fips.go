@@ -55,6 +55,8 @@ import (
 // startup to say why. And FIPS 140-3 sets a 112-bit floor on HMAC keys, so a
 // seed shorter than 14 bytes — the widely copied 80-bit "JBSWY3DPEHPK3PXP"
 // example among them — needs re-enrollment. See docs/fips.md.
+//
+// NewAuthenticator returns it joined with ErrInvalidConfig.
 var ErrFIPSUnsupported = errors.New("otp: unavailable under FIPS 140-only mode")
 
 // fips140OnlyActive reports whether this process refuses HMAC-SHA-1, which is
@@ -97,8 +99,8 @@ func checkFIPSAlgorithmNamed(algo Algorithm) error {
 		"the RFC 6238 §1.2 default, SHA1, is not an approved FIPS 140-3 MAC", ErrFIPSUnsupported)
 }
 
-// approvedUnderFIPS is the set of digests crypto/hmac accepts under
-// fips140=only: SHA-2 and SHA-3, of which RFC 6238 §1.2 defines the first.
+// approvedUnderFIPS is the set of this package's algorithms that crypto/hmac
+// accepts under fips140=only.
 var approvedUnderFIPS = map[Algorithm]bool{
 	AlgorithmSHA256: true,
 	AlgorithmSHA512: true,
