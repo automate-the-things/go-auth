@@ -533,7 +533,7 @@ type launcherResult struct {
 	out     string
 	goArgs  string // "<CGO_ENABLED> <go arguments>", empty when go was not run
 	goTPM   string // the TPM2_DEVICE_PATH go was given
-	goReset string // "<TPM2TOOLS_TCTI> <TPM_LOCKOUT_RESET_SCRIPT>" go was given
+	goReset string // the TPM2TOOLS_TCTI go was given
 	started string // the fake daemons that were started, one per line
 }
 
@@ -555,7 +555,7 @@ func newLauncherSandbox(t *testing.T) *launcherSandbox {
 		}
 	}
 	fakes := map[string]string{
-		"go":     "#!/bin/sh\nprintf '%s %s\\n' \"$CGO_ENABLED\" \"$*\" >\"$FAKE_GO_ARGS\"\nprintf '%s\\n' \"$TPM2_DEVICE_PATH\" >\"$FAKE_GO_TPM\"\nprintf '%s %s\\n' \"$TPM2TOOLS_TCTI\" \"$TPM_LOCKOUT_RESET_SCRIPT\" >\"$FAKE_GO_RESET\"\ncat \"$FAKE_GO_OUTPUT\"\nexit \"$FAKE_GO_STATUS\"\n",
+		"go":     "#!/bin/sh\nprintf '%s %s\\n' \"$CGO_ENABLED\" \"$*\" >\"$FAKE_GO_ARGS\"\nprintf '%s\\n' \"$TPM2_DEVICE_PATH\" >\"$FAKE_GO_TPM\"\nprintf '%s\\n' \"$TPM2TOOLS_TCTI\" >\"$FAKE_GO_RESET\"\ncat \"$FAKE_GO_OUTPUT\"\nexit \"$FAKE_GO_STATUS\"\n",
 		"swtpm":  "#!/bin/sh\necho swtpm >>\"$FAKE_STARTED\"\nexec sleep 60\n",
 		"socat":  "#!/bin/sh\necho socat >>\"$FAKE_STARTED\"\nexec sleep 60\n",
 		"stdin0": "#!/bin/sh\ncat >/dev/null\n",
@@ -683,7 +683,7 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 		{name: "tpm2 replaces the caller's device path and reset transport", args: []string{"tpm2"}, goOutput: pass, tpm: true,
 			env: func(sb *launcherSandbox) []string {
 				return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t), "TPM2_DEVICE_PATH=/dev/tpmrm0",
-					"TPM2TOOLS_TCTI=device:/dev/tpmrm0", "TPM_LOCKOUT_RESET_SCRIPT=/bin/false"}
+					"TPM2TOOLS_TCTI=device:/dev/tpmrm0"}
 			},
 			status: 0, want: "run-suite: PASSED tpm2", goTPM: "go-auth-suite/tpm-device.sock"},
 		{name: "tpm2 with a skipped subtest", args: []string{"tpm2"}, goOutput: subtestSkip, tpm: true,
@@ -716,7 +716,7 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 			}
 			// The reset must reach the simulator behind the relay, and no other.
 			if want := "swtpm:path=" + filepath.Join(sb.tmp, "swtpm-sock"); tc.goTPM != "" && res.goReset != want {
-				t.Errorf("go got the lockout reset settings %q, want %q", res.goReset, want)
+				t.Errorf("go got TPM2TOOLS_TCTI=%q, want %q", res.goReset, want)
 			}
 			switch tc.goArgs {
 			case "":

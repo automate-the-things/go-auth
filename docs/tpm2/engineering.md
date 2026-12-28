@@ -170,13 +170,12 @@ command from the repository root.
 
 Some tests fail a login on purpose. Afterwards they reset the lockout counter,
 so that later logins are not refused. They first find the transport of the TPM
-under test: `device:` and the path for a character device, and `TPM2TOOLS_TCTI`
-for a Unix socket; the test fails when a socket has no `TPM2TOOLS_TCTI`. They
-run the script named in `TPM_LOCKOUT_RESET_SCRIPT`, with that transport in
-`TPM2TOOLS_TCTI`, if it is set, as it is in the Docker image, and the device is
-the image's relay or `TPM2_DEVICE_PATH` is unset. Otherwise they run
-`tpm2_dictionarylockout -c` with that transport. A failed reset does not fail the test: it
-only logs a warning, which `go test -v` shows.
+under test: `TPM2TOOLS_TCTI` for a Unix socket, and `device:` and the path for
+any other path, such as a character device; the test fails when a socket has no `TPM2TOOLS_TCTI`. They
+then run `tpm2_dictionarylockout -c` with that transport. They never run
+`TPM_LOCKOUT_RESET_SCRIPT`, which the Docker image sets: its script resets the
+simulator at a fixed socket, whatever the TPM under test. A failed reset does
+not fail the test: it only logs a warning, which `go test -v` shows.
 
 ### Test objects
 
