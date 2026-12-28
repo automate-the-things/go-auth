@@ -303,14 +303,14 @@ func LDAP(auth passwordAuthenticator) Handler {
 
 // OAuth creates a Handler that delegates to an OAuth authenticator.
 // The token should be passed as the password or OTP field.
-// Username is ignored for OAuth token validation.
+// The username is forwarded like every other field; oauth.Authenticator ignores
+// it, so a valid token does not prove that it belongs to that user.
 func OAuth(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("OAuth")
 	}
-	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
-		// Username is ignored for OAuth - token is validated directly
-		return auth.Authenticate(ctx, "", firstLive(password, otp))
+	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
+		return auth.Authenticate(ctx, username, firstLive(password, otp))
 	})
 }
 
