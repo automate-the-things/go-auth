@@ -130,7 +130,7 @@ func TestRedirectCode_TargetRefused(t *testing.T) {
 							t.Fatalf("NewAuthenticator() failed: %v", err)
 						}
 						t.Cleanup(func() { auth.Close() })
-						connectInMemory(auth.flows.httpClient, redirectServer(t, func(<-chan struct{}) http.HandlerFunc { return tt.reply(status) }, func(<-chan struct{}) http.HandlerFunc { return notSentAgain(t) }))
+						connectInMemory(t, auth.flows.httpClient, redirectServer(t, func(<-chan struct{}) http.HandlerFunc { return tt.reply(status) }, func(<-chan struct{}) http.HandlerFunc { return notSentAgain(t) }))
 						refuseTarget(auth.flows.httpClient)
 
 						_, err = auth.AuthenticateClientCredentials(context.Background())
@@ -143,7 +143,7 @@ func TestRedirectCode_TargetRefused(t *testing.T) {
 				t.Run("discovery", func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
 						client := newDefaultHTTPClient(bubbleTimeout, nil, false)
-						connectInMemory(client, redirectServer(t, func(<-chan struct{}) http.HandlerFunc { return tt.reply(status) }, func(<-chan struct{}) http.HandlerFunc { return notSentAgain(t) }))
+						connectInMemory(t, client, redirectServer(t, func(<-chan struct{}) http.HandlerFunc { return tt.reply(status) }, func(<-chan struct{}) http.HandlerFunc { return notSentAgain(t) }))
 						refuseTarget(client)
 						dc := newDiscoveryClient(client, &OIDCConfig{Enabled: true, DiscoveryURL: redirectBase + "/start"})
 
@@ -168,7 +168,7 @@ func TestRedirectCode_FollowedRedirectWorks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				client := newDefaultHTTPClient(bubbleTimeout, nil, false)
-				connectInMemory(client, redirectServer(t, func(<-chan struct{}) http.HandlerFunc {
+				connectInMemory(t, client, redirectServer(t, func(<-chan struct{}) http.HandlerFunc {
 					return redirectWithBody(http.StatusFound, "/target", `{"error":"temporarily_unavailable","pad":"`+pad+`"}`, declare)
 				}, func(<-chan struct{}) http.HandlerFunc {
 					return statusReply(http.StatusOK, `{"ok":true}`)

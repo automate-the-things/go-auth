@@ -145,7 +145,7 @@ func discoveredUserInfoError(t *testing.T, endpoint string, fail func(n int, add
 	})
 	server := httptest.NewTestServer(t, mux)
 	auth := authenticatorFor(t, issuer, bubbleTimeout)
-	connectInMemory(auth.discoveryClient.httpClient, server)
+	connectInMemory(t, auth.discoveryClient.httpClient, server)
 	inMemory := server.Client().Transport.(*http.Transport).DialContext
 	var mu sync.Mutex
 	dials := 0
