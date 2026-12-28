@@ -13,7 +13,9 @@ longer examples. Credentials need locked memory; see the
 
 Build each authenticator with its own package, wrap it in the matching adapter
 and give it a name. You keep ownership of the authenticators. At shutdown, close
-those that have a `Close` method: all except PAM, PKCS #11 and TPM 2.0.
+those that have a `Close` method: all except PAM, PKCS #11 and TPM 2.0. The LDAP
+`Close` waits for logins in flight, and a login that starts later fails with
+`ldapauth.ErrClosed`.
 
 ```go
 import (
@@ -191,8 +193,9 @@ switch {
 case err == nil:
 	// Authenticated.
 case errors.Is(err, context.DeadlineExceeded):
-	// The deadline passed. Some backends, such as LDAP, PAM and OAuth, can
-	// report another error, or none, when it passes during a call.
+	// The deadline passed. Some backends, such as PAM and OAuth, can report
+	// another error, or none, when it passes during a call. LDAP reports
+	// this one, unless the directory had already refused the login.
 case errors.Is(err, radius.ErrRejected):
 	// The RADIUS server refused the credentials.
 default:
