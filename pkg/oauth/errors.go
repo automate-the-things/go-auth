@@ -9,9 +9,10 @@ var (
 	// ErrInvalidToken indicates the token was refused: it is malformed or not yet
 	// valid, its signature is not accepted, its issuer or audience is wrong, or
 	// an introspection reply with status 200 has active false, also beside an
-	// error member, or has neither active nor an error member. Any other reply
-	// with an error member, and one that cannot be decoded, is a failed
-	// introspection: ErrIntrospectionFailed.
+	// error member, or has neither active nor an error member. An active of
+	// null, and an error of null or "", count as absent. Any other reply with an
+	// error member, and one that cannot be decoded, is a failed introspection:
+	// ErrIntrospectionFailed.
 	ErrInvalidToken = errors.New("oauth: invalid token")
 
 	// ErrExpiredToken indicates the token has expired, by the exp of the JWT or
