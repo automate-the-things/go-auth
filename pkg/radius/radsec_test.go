@@ -120,11 +120,20 @@ func TestRadSecSendsLargeRequestInOneRecord(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := auth.Authenticate(ctx, "user", sealed(t, "")); err == nil {
+	loginErr := auth.Authenticate(ctx, "user", sealed(t, ""))
+	if loginErr == nil {
 		t.Error("login succeeded against a server that never answers")
 	}
 
-	got := <-reads
+	// A client that fails before it connects leaves the server in Accept.
+	// Closing the listener ends that goroutine; its send is buffered.
+	var got firstRead
+	select {
+	case got = <-reads:
+	case <-time.After(radSecConnTimeout):
+		_ = listener.Close()
+		t.Fatalf("the server read no request within %v; the login returned %v", radSecConnTimeout, loginErr)
+	}
 	if got.err != nil {
 		t.Fatalf("server read: %v", got.err)
 	}
