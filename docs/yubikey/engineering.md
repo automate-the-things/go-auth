@@ -55,7 +55,8 @@ key that does not decode as raw bytes, without an error.
 - `Authenticate` accepts a nil context and uses `context.Background()`.
 - `HTTPValidator` never turns the API key into a string. It decodes the key into
   a locked scratch enclave, which it destroys after each signature.
-- FIPS 140-only mode is detected by computing one HMAC-SHA-1, once per process.
+- FIPS 140-only mode is detected by computing one HMAC-SHA-1, once, at package
+  initialization. A caller inside `fips140.WithoutEnforcement` is refused as well.
   `GODEBUG=fips140=only` triggers the refusal; `fips140=on` does not.
 - The package does not check the OTP's length or alphabet.
 

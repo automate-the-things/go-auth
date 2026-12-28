@@ -18,7 +18,6 @@ package tacacs
 import (
 	"crypto/md5" // #nosec G501 -- probes the primitive RFC 8907 §4.5 mandates; never used to protect anything
 	"errors"
-	"sync"
 )
 
 // ErrFIPSUnsupported reports that the process is running under Go's FIPS
@@ -32,11 +31,23 @@ var ErrFIPSUnsupported = errors.New("tacacs: unavailable under FIPS 140-only mod
 	"RFC 8907 §4.5 obfuscates every packet body with an MD5 keystream, " +
 	"which is not an approved primitive")
 
-// fips140OnlyActive reports whether this process refuses MD5.
+// fips140Only is this process's FIPS 140-only setting: whether the runtime
+// refuses MD5. It is taken once, at package initialization, before any
+// caller can enter crypto/fips140.WithoutEnforcement. The gate reads this value
+// and does not follow a goroutine's enforcement state, so a caller inside
+// WithoutEnforcement is refused as well.
+//
+// A probe on first use would cache what that caller's goroutine saw, and a
+// first call inside WithoutEnforcement would switch the refusal off for the
+// whole process. Probing in a new goroutine would not help, because goroutines
+// started inside WithoutEnforcement inherit it.
+var fips140Only = md5Unavailable()
+
+// fips140OnlyActive reports fips140Only.
 //
 // It is a variable so that the tests can drive both branches without a second
 // process; production code never assigns it.
-var fips140OnlyActive = sync.OnceValue(md5Unavailable)
+var fips140OnlyActive = func() bool { return fips140Only }
 
 // md5Unavailable computes one MD5 over a fixed non-secret input and reports
 // whether the runtime refused.

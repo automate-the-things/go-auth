@@ -92,6 +92,7 @@
 //   - ErrNilAuthenticator: Nil authenticator used
 //   - ErrEmptyPassword: Nil or destroyed password enclave provided
 //   - ErrSystemProviderUnavailable: No provider given and none installed
+//   - ErrFIPSUnsupported: SHA1 PCR bank configured under FIPS 140-only mode
 //
 // # Testing
 //

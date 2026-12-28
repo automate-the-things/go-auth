@@ -32,6 +32,8 @@ With `fips140=only`:
 | YubiKey with the default YubiCloud validator | Refused at startup | [Supply your own validator](#use-a-yubikey-without-yubicloud) |
 | One-time passwords with SHA-1, or with no algorithm set | Refused when the authenticator is created | [Move users to SHA-256 or SHA-512](#prepare-one-time-passwords) |
 | One-time passwords with SHA-256 or SHA-512 | Works with seeds of at least 14 bytes | Nothing |
+| TPM 2.0 with `HashAlgorithm: "SHA1"` | Refused when the authenticator is created | Seal the object to a SHA-256, SHA-384 or SHA-512 bank and configure it. See the [TPM guide](../tpm2/user.md#seal-an-object) |
+| TPM 2.0 with another `HashAlgorithm`, or none | Not refused | Check that your provider reads an empty value as SHA-256 |
 
 The other backends have no FIPS-specific refusal. Test the ones you use, with
 your own configuration, before you depend on them.
@@ -59,7 +61,7 @@ GOFIPS140=latest GODEBUG=fips140=only go test -count=1 ./...
 
 ## Handle a refusal at startup
 
-A blocked backend returns `ErrFIPSUnsupported` from its constructor. Create
+A blocked backend or configuration returns `ErrFIPSUnsupported` from its constructor. Create
 your backends at startup so that you see the error then. An OTP authenticator
 holds one user's seed, so you see its error when you create it for that user.
 
@@ -75,9 +77,9 @@ defer auth.Close()
 ```
 
 Each package has its own value: `radius.ErrFIPSUnsupported`,
-`tacacs.ErrFIPSUnsupported`, `yubikey.ErrFIPSUnsupported` and
-`otp.ErrFIPSUnsupported`. The constructor has already destroyed the credential
-you passed, so do not use it again.
+`tacacs.ErrFIPSUnsupported`, `yubikey.ErrFIPSUnsupported`,
+`otp.ErrFIPSUnsupported` and `tpm2.ErrFIPSUnsupported`. The constructor has
+already destroyed any credential you passed, so do not use it again.
 
 ## Prepare one-time passwords
 
@@ -136,6 +138,7 @@ the package default is used, which is YubiCloud unless you replaced it. See the
 | An error matching `radius.ErrFIPSUnsupported` or `tacacs.ErrFIPSUnsupported` | FIPS is activated. These backends cannot run; use another one |
 | An error matching `yubikey.ErrFIPSUnsupported` | The authenticator uses the built-in `HTTPValidator`, which is the default. Supply your own |
 | An error matching `otp.ErrFIPSUnsupported` | Read the message: the algorithm is SHA-1 or not set, or the seed is too short |
+| An error matching `tpm2.ErrFIPSUnsupported` | `HashAlgorithm` is `SHA1`. Seal the object to another bank and configure that one |
 | Refusals, but `GODEBUG` is not set in the environment | The main package may contain a `//go:debug fips140=only` directive, or the main module's `go.mod` a `godebug fips140=only` line |
 | No refusal although the binary was built with `GOFIPS140=latest` | That build setting alone gives `fips140=on`, which still permits MD5 and SHA-1 |
 | A TLS handshake fails under `fips140=on` or `fips140=only`, but works without them | The server offers no approved TLS version, cipher suite, signature algorithm or key exchange. Change the server's TLS settings |

@@ -83,7 +83,8 @@ type Config struct {
 	// HashAlgorithm specifies the hash algorithm for PCR banks.
 	// Supported values: "SHA1", "SHA256", "SHA384", "SHA512", in that case.
 	// An empty value reaches the provider as it is; the provider must read it
-	// as "SHA256".
+	// as "SHA256". Under FIPS 140-only mode "SHA1" is refused with
+	// ErrFIPSUnsupported.
 	HashAlgorithm string
 }
 
@@ -109,7 +110,10 @@ func (c Config) validate() error {
 	// Validate hash algorithm if specified
 	if c.HashAlgorithm != "" {
 		switch c.HashAlgorithm {
-		case "SHA1", "SHA256", "SHA384", "SHA512":
+		case "SHA1":
+			// Valid, except under FIPS 140-only mode
+			return checkFIPSSHA1Bank()
+		case "SHA256", "SHA384", "SHA512":
 			// Valid algorithms
 		default:
 			return fmt.Errorf("tpm2: unsupported hash algorithm: %s", c.HashAlgorithm)
@@ -144,6 +148,8 @@ type Authenticator struct {
 // NewAuthenticator constructs a TPM 2.0 authenticator using the supplied configuration.
 // If provider is nil, the provider installed with SetSystemTPMProvider is used; if there
 // is none, it returns ErrSystemProviderUnavailable.
+//
+// Under FIPS 140-only mode a HashAlgorithm of "SHA1" returns ErrFIPSUnsupported.
 //
 // It checks only the form of the configuration, and does so before the provider. It does
 // not open the device or look at the sealed object. It copies cfg.PCRSelection.

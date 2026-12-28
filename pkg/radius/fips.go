@@ -21,7 +21,6 @@ import (
 	"crypto/hmac"
 	"crypto/md5" // #nosec G501 -- probes the primitive RFC 2869 §5.14 mandates; never used to protect anything
 	"errors"
-	"sync"
 )
 
 // ErrFIPSUnsupported reports that the process is running under Go's FIPS
@@ -36,11 +35,23 @@ var ErrFIPSUnsupported = errors.New("radius: unavailable under FIPS 140-only mod
 	"RFC 2865 §3 authenticates every packet with MD5 and RFC 2869 §5.14 signs it with HMAC-MD5, " +
 	"neither of which is an approved primitive")
 
-// fips140OnlyActive reports whether this process refuses HMAC-MD5.
+// fips140Only is this process's FIPS 140-only setting: whether the runtime
+// refuses HMAC-MD5. It is taken once, at package initialization, before any
+// caller can enter crypto/fips140.WithoutEnforcement. The gate reads this value
+// and does not follow a goroutine's enforcement state, so a caller inside
+// WithoutEnforcement is refused as well.
+//
+// A probe on first use would cache what that caller's goroutine saw, and a
+// first call inside WithoutEnforcement would switch the refusal off for the
+// whole process. Probing in a new goroutine would not help, because goroutines
+// started inside WithoutEnforcement inherit it.
+var fips140Only = hmacMD5Unavailable()
+
+// fips140OnlyActive reports fips140Only.
 //
 // It is a variable so that the tests can drive both branches without a second
 // process; production code never assigns it.
-var fips140OnlyActive = sync.OnceValue(hmacMD5Unavailable)
+var fips140OnlyActive = func() bool { return fips140Only }
 
 // hmacMD5Unavailable computes one HMAC-MD5 over a fixed non-secret input and
 // reports whether the runtime refused.

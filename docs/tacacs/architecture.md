@@ -67,7 +67,8 @@ only body encoding the protocol defines for production use, so no option makes
 it compliant. The constructor returns a typed error, because otherwise the
 process would start normally and panic on the first login. See [FIPS 140-3](../fips/engineering.md#tacacs).
 
-The backend finds out by probing MD5 itself, once per process. The standard library's "enabled"
+The backend finds out by probing MD5 itself, once, at package initialization. A caller inside
+`fips140.WithoutEnforcement` is refused as well. The standard library's "enabled"
 flag also reports true in FIPS-capable processes where MD5 still works.
 
 **The protocol library borrows the shared secret's locked pages directly.** It
