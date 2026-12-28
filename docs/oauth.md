@@ -819,11 +819,11 @@ A reply longer than 1 MiB is refused with the error of the operation, such as
 | Error | When it comes |
 |---|---|
 | `ErrMissingToken` | The token to validate is nil, destroyed or blank, or `GetIdentityClaims` got a nil `Token` |
-| `ErrInvalidToken` | The JWT is malformed or its signature or key is not accepted, the JWT or the introspection reply is not yet valid or has the wrong issuer or audience, or the reply does not say that the token is active. An ID token refused for one of the JWT reasons can match it beside `ErrOIDCInvalidIDToken` |
+| `ErrInvalidToken` | The JWT is malformed or its signature or key is not accepted, the JWT or the introspection reply is not yet valid or has the wrong issuer or audience, or an introspection reply with status 200 has `active: false`, also beside an `error` member, or has neither `active` nor an `error` member. An ID token refused for one of the JWT reasons can match it beside `ErrOIDCInvalidIDToken` |
 | `ErrExpiredToken` | The JWT or the introspection reply has expired. An expired ID token matches it beside `ErrOIDCInvalidIDToken` |
 | `ErrInvalidClaims` | A claim named in `Validation.RequiredClaims` is missing. For an ID token it comes with `ErrOIDCInvalidIDToken` |
-| `ErrIntrospectionFailed` | The introspection request failed, or its reply is an error or cannot be used |
-| `ErrJWKSFetchFailed` | `NewAuthenticator` could not set up the key set, because `Validation.JWKSURL` is empty or not a valid URL, or a JWT was validated after `Close`. For an ID token it comes with `ErrOIDCInvalidIDToken`, also when the method is `ValidationIntrospection` |
+| `ErrIntrospectionFailed` | The introspection request failed, or its reply has a status other than 200, has an `error` member without `active: false`, or cannot be read or decoded. This says nothing about the token. An `error` of `null` or `""` counts as absent |
+| `ErrJWKSFetchFailed` | `NewAuthenticator` could not set up the key set, or a JWT was validated after `Close`. The key set is set up only for `ValidationJWT` and `ValidationHybrid`. It fails in every flow when `Validation.JWKSURL` cannot be parsed as a URL, and in every flow other than `FlowTokenValidation` when it is empty, with or without `OIDC.Enabled`. With `FlowTokenValidation` an empty or blank URL returns `ErrInvalidConfiguration` instead. For an ID token it comes with `ErrOIDCInvalidIDToken`, also when the method is `ValidationIntrospection` |
 | `ErrTokenExchangeFailed` | A client credentials, password, authorization code or refresh request failed, a required argument is missing, or the reply is an error, cannot be used or has no access token |
 | `ErrMalformedTokenResponse` | A token in the token endpoint's reply is not a JSON string; comes with `ErrTokenExchangeFailed` |
 | `ErrVerifierConsumed` | The PKCE verifier is nil, already used or destroyed; comes with `ErrTokenExchangeFailed` |
@@ -921,12 +921,15 @@ if err != nil {
 defer auth.Close() // Releases JWKS and cache resources; destroys the client secret
 ```
 
-An authenticator cannot be used again after `Close`:
+Do not use an authenticator after `Close`; create a new one. These calls fail:
 
 - A request that needs the client secret fails with `ErrCredentialUnavailable`.
 - `ValidateToken` with `ValidationJWT` fails with `ErrJWKSFetchFailed`.
 - `GenerateNonce` fails with `ErrOIDCNonceStoreClosed` when `OIDC.ValidateNonce`
   is on.
+
+Not every call fails. Without a configured client secret, code exchanges and
+refreshes are still sent after `Close`. Do not rely on this.
 
 `Close` does not destroy a `Token`, a `Verifier` or an enclave the caller lent.
 Destroy those yourself.
