@@ -5,11 +5,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -330,19 +333,331 @@ func TestRoundTrip_ExhaustedRetries(t *testing.T) {
 		t.Fatalf("Failed to create request: %v", err)
 	}
 
-	// The retry transport returns the last response after exhausting retries
-	// It does not return an error in this case, just the final 503 response
+	// The caller gets the last response, not an error that hides its status.
 	resp, err := transport.RoundTrip(req)
-	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Errorf("Expected status 503, got %d", resp.StatusCode)
-		}
+	if err != nil {
+		t.Fatalf("RoundTrip() error = %v, want the last response", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("Expected status 503, got %d", resp.StatusCode)
+	}
+	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "service unavailable" {
+		t.Errorf("last response body = %q, %v, want it readable", body, err)
 	}
 
 	// Should try 3 times total
 	if attempts.Load() != 3 {
 		t.Errorf("Expected 3 attempts, got %d", attempts.Load())
+	}
+}
+
+// closeRecorder is a reply body that records whether it was closed.
+type closeRecorder struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed = true
+	return nil
+}
+
+// getProvider is how http.Client's error names a GET of http://provider.test.
+const getProvider = `Get "http://provider.test": `
+
+// stubClient is the default client with base below its retry transport.
+func stubClient(base http.RoundTripper) *defaultHTTPClient {
+	return &defaultHTTPClient{client: &http.Client{Transport: &retryTransport{base: base}}}
+}
+
+// TestRoundTrip_NetworkFailuresAfterAReply covers attempts that end in network
+// failures after the provider has replied: the client's error keeps the newest
+// reply's status and known code, never its description, beside the network
+// error.
+func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
+	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	type step struct {
+		status int
+		body   string
+	}
+	failure := step{}
+	for _, tt := range []struct {
+		name     string
+		steps    []step
+		want     string
+		notWants []string
+	}{
+		{
+			name: "429 then network failures",
+			steps: []step{
+				{http.StatusTooManyRequests, `{"error":"temporarily_unavailable","error_description":"client-secret-7f3a9c"}`},
+				failure, failure,
+			},
+			want:     "last reply: status 429: temporarily_unavailable; then: " + getProvider + netErr.Error(),
+			notWants: []string{"client-secret-7f3a9c", "error_description"},
+		},
+		{
+			name: "429, then 503, then a network failure",
+			steps: []step{
+				{http.StatusTooManyRequests, `{"error":"temporarily_unavailable"}`},
+				{http.StatusServiceUnavailable, `{"error":"server_error"}`},
+				failure,
+			},
+			want: "last reply: status 503: server_error; then: " + getProvider + netErr.Error(),
+		},
+		{
+			name: "an unrecognized code",
+			steps: []step{
+				{http.StatusServiceUnavailable, `{"error":"token-c94e01"}`},
+				failure, failure,
+			},
+			want:     "last reply: status 503: the reply carries an unrecognized error code; then: " + getProvider + netErr.Error(),
+			notWants: []string{"token-c94e01"},
+		},
+		{
+			name:  "network failures only",
+			steps: []step{failure, failure, failure},
+			want:  getProvider + netErr.Error(),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var bodies []*closeRecorder
+				attempt := 0
+				client := stubClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+					s := tt.steps[attempt]
+					attempt++
+					if s.status == 0 {
+						return nil, netErr
+					}
+					body := &closeRecorder{Reader: strings.NewReader(s.body)}
+					bodies = append(bodies, body)
+					return &http.Response{StatusCode: s.status, Body: body}, nil
+				}))
+
+				req, err := http.NewRequest(http.MethodGet, "http://provider.test", nil)
+				if err != nil {
+					t.Fatalf("Failed to create request: %v", err)
+				}
+
+				resp, err := client.Do(req)
+				if err == nil {
+					resp.Body.Close()
+					t.Fatal("Do() succeeded, want the network error")
+				}
+				if !errors.Is(err, netErr) {
+					t.Errorf("Do() error = %v, want the network error reachable", err)
+				}
+				if err.Error() != tt.want {
+					t.Errorf("Do() error = %q, want %q", err, tt.want)
+				}
+				for _, notWant := range tt.notWants {
+					if strings.Contains(err.Error(), notWant) {
+						t.Errorf("Do() error = %q, carries %q", err, notWant)
+					}
+				}
+				if attempt != len(tt.steps) {
+					t.Errorf("Do() made %d attempts, want %d", attempt, len(tt.steps))
+				}
+				for i, body := range bodies {
+					if !body.closed {
+						t.Errorf("reply body %d was not closed", i+1)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestRoundTrip_RecordsNewestStatus checks that the retry transport stores
+// every reply in the request's replyRecorder, so that the newest one is known
+// behind the *url.Error of http.Client, also across a redirect, and that the
+// client's error names it once, before that *url.Error.
+func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
+	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	for name, tt := range map[string]struct {
+		statuses   []int // http.StatusFound redirects to the same URL
+		wantStatus int
+		wantText   string
+	}{
+		"429":                {[]int{http.StatusTooManyRequests}, http.StatusTooManyRequests, "last reply: status 429; then: "},
+		"429, 503":           {[]int{http.StatusTooManyRequests, http.StatusServiceUnavailable}, http.StatusServiceUnavailable, "last reply: status 503; then: "},
+		"503, 429":           {[]int{http.StatusServiceUnavailable, http.StatusTooManyRequests}, http.StatusTooManyRequests, "last reply: status 429; then: "},
+		"503, redirect, 429": {[]int{http.StatusServiceUnavailable, http.StatusFound, http.StatusTooManyRequests}, http.StatusTooManyRequests, "last reply: status 429; then: "},
+		"429, redirect, 503": {[]int{http.StatusTooManyRequests, http.StatusFound, http.StatusServiceUnavailable}, http.StatusServiceUnavailable, "last reply: status 503; then: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempt := 0
+				client := stubClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+					attempt++
+					if attempt > len(tt.statuses) {
+						return nil, netErr
+					}
+					resp := &http.Response{StatusCode: tt.statuses[attempt-1], Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}
+					if resp.StatusCode == http.StatusFound {
+						resp.Header.Set("Location", "http://provider.test/moved")
+					}
+					return resp, nil
+				}))
+				ctx, replies := withReplyRecorder(context.Background())
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://provider.test", nil)
+				if err != nil {
+					t.Fatalf("NewRequestWithContext() failed: %v", err)
+				}
+				resp, err := client.Do(req)
+				if err == nil {
+					resp.Body.Close()
+					t.Fatal("Do() succeeded, want the network error")
+				}
+				var urlErr *url.Error
+				if !errors.As(err, &urlErr) || !errors.Is(err, netErr) {
+					t.Fatalf("Do() error = %v (%T), want a *url.Error with the network error reachable", err, err)
+				}
+				if got := replies.newest(); got != tt.wantStatus {
+					t.Errorf("newest recorded status = %d, want %d", got, tt.wantStatus)
+				}
+				if urlErr.Err != netErr {
+					t.Errorf("transport error = %v, want the network error itself", urlErr.Err)
+				}
+				if want := tt.wantText + urlErr.Error(); err.Error() != want {
+					t.Errorf("Do() error = %q, want %q", err, want)
+				}
+			})
+		})
+	}
+}
+
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// TestRoundTrip_ContextEndsDuringBackoff ends the context 20 ms after the
+// first 503, while the 100 ms backoff runs. The bubble's clock moves only
+// while every goroutine waits, so RoundTrip must return at 20 ms exactly,
+// without a second attempt.
+func TestRoundTrip_ContextEndsDuringBackoff(t *testing.T) {
+	const after = 20 * time.Millisecond
+	for name, tt := range map[string]struct {
+		context func(parent context.Context, replied <-chan struct{}) (context.Context, context.CancelFunc)
+		want    error
+	}{
+		"canceled": {func(parent context.Context, replied <-chan struct{}) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(parent)
+			go func() {
+				<-replied
+				time.Sleep(after)
+				cancel()
+			}()
+			return ctx, cancel
+		}, context.Canceled},
+		"deadline": {func(parent context.Context, _ <-chan struct{}) (context.Context, context.CancelFunc) {
+			// The first reply comes at once, so the deadline falls in the
+			// backoff.
+			return context.WithTimeout(parent, after)
+		}, context.DeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				replied := make(chan struct{})
+				ctx, cancel := tt.context(t.Context(), replied)
+				defer cancel()
+
+				attempts := 0
+				transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					attempts++
+					if attempts == 1 {
+						close(replied)
+					}
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+				})}
+
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://provider.test", nil)
+				if err != nil {
+					t.Fatalf("Failed to create request: %v", err)
+				}
+
+				start := time.Now()
+				resp, err := transport.RoundTrip(req)
+				elapsed := time.Since(start)
+				if err == nil {
+					resp.Body.Close()
+				}
+				if !errors.Is(err, tt.want) {
+					t.Errorf("RoundTrip() error = %v, want %v", err, tt.want)
+				}
+				if elapsed != after {
+					t.Errorf("RoundTrip() returned after %v, want %v, before the 100ms backoff ends", elapsed, after)
+				}
+				if attempts != 1 {
+					t.Errorf("RoundTrip() made %d attempts, want 1", attempts)
+				}
+			})
+		})
+	}
+}
+
+// TestRoundTrip_NoRetryWithoutGetBody covers a body that cannot be sent again:
+// the first response is the answer, never a retry with a drained body.
+func TestRoundTrip_NoRetryWithoutGetBody(t *testing.T) {
+	attempts := 0
+	transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+	})}
+
+	req, err := http.NewRequest(http.MethodPost, "http://provider.test", io.NopCloser(strings.NewReader("data")))
+	if err != nil {
+		t.Fatalf("Failed to create request: %v", err)
+	}
+
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusServiceUnavailable || attempts != 1 {
+		t.Errorf("RoundTrip() = status %d after %d attempts, want 503 after 1", resp.StatusCode, attempts)
+	}
+}
+
+// TestRoundTrip_NetworkErrorReplaysTheForm covers a network error after the
+// transport has read and closed the form body: the retry must send the whole
+// form again.
+func TestRoundTrip_NetworkErrorReplaysTheForm(t *testing.T) {
+	const form = "grant_type=client_credentials&client_id=test-client&client_secret=test-secret"
+	var sent []string
+	transport := &retryTransport{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil {
+			t.Errorf("attempt %d: reading the body: %v", len(sent)+1, err)
+		}
+		sent = append(sent, string(body))
+		if len(sent) == 1 {
+			return nil, &net.OpError{Op: "write", Net: "tcp", Err: errors.New("connection reset by peer")}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})}
+
+	req, reader, err := newFormRequest(context.Background(), "http://provider.test/token", []byte(form))
+	if err != nil {
+		t.Fatalf("newFormRequest() failed: %v", err)
+	}
+	defer reader.release()
+
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() failed: %v", err)
+	}
+	resp.Body.Close()
+
+	if len(sent) != 2 || sent[1] != form {
+		t.Errorf("the attempts sent %q, want the whole form twice", sent)
 	}
 }
 

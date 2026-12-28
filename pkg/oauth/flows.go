@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-auth/pkg/internal/credential"
 	"github.com/jeremyhahn/go-enclave"
@@ -191,20 +194,20 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 
 	resp, err := f.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrTokenExchangeFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrTokenExchangeFailed, err)
 	}
 	defer resp.Body.Close()
 
-	// Residue R5: the transport's response copies are not ours; this one is wiped.
-	respBody, err := io.ReadAll(resp.Body)
-	defer enclave.Wipe(respBody)
-	if err != nil {
-		return nil, fmt.Errorf("%w: failed to read response: %v", ErrTokenExchangeFailed, err)
+	if resp.StatusCode != http.StatusOK {
+		return nil, readStatusError(ErrTokenExchangeFailed, resp)
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: status %d: %s", ErrTokenExchangeFailed, resp.StatusCode, string(respBody))
+	// Residue R5: the transport's response copies are not ours; this one is wiped.
+	respBody, err := readReply(ErrTokenExchangeFailed, resp.StatusCode, resp.Body)
+	if err != nil {
+		return nil, err
 	}
+	defer enclave.Wipe(respBody)
 
 	return parseTokenResponse(respBody)
 }
@@ -215,8 +218,15 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 // The credentials are decoded as raw JSON and unquoted directly into locked
 // pages, so none of them is ever a Go string; the raw copies encoding/json
 // makes are wiped before this returns. On any error every enclave already
-// created is destroyed.
+// created is destroyed. respBody is a reply with status 200, and every error
+// names that status.
 func parseTokenResponse(respBody []byte) (*Token, error) {
+	// Some providers report a failed exchange with status 200. The error
+	// member is read on its own, so that a malformed field cannot hide it.
+	if err := errorInReply(ErrTokenExchangeFailed, http.StatusOK, respBody); err != nil {
+		return nil, err
+	}
+
 	var tokenResp struct {
 		AccessToken  json.RawMessage `json:"access_token"`
 		TokenType    string          `json:"token_type"`
@@ -232,7 +242,7 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	}()
 
 	if err := json.Unmarshal(respBody, &tokenResp); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse response: %v", ErrTokenExchangeFailed, err)
+		return nil, undecodableError(ErrTokenExchangeFailed, http.StatusOK)
 	}
 
 	token := &Token{TokenType: tokenResp.TokenType}
@@ -248,14 +258,14 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	for _, field := range fields {
 		sealed, err := sealJSONString(field.raw)
 		if err != nil {
-			return nil, errors.Join(ErrTokenExchangeFailed, err, token.Destroy())
+			return nil, fmt.Errorf("%w: status %d: %w", ErrTokenExchangeFailed, http.StatusOK, errors.Join(err, token.Destroy()))
 		}
 		*field.dest = sealed
 	}
 
 	if token.accessToken == nil {
 		return nil, errors.Join(
-			fmt.Errorf("%w: no access token in response", ErrTokenExchangeFailed),
+			fmt.Errorf("%w: status %d: no access token in response", ErrTokenExchangeFailed, http.StatusOK),
 			token.Destroy(),
 		)
 	}
@@ -275,6 +285,454 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	return token, nil
 }
 
+// maxReply bounds every provider reply this package reads. A token,
+// introspection, userinfo or discovery reply is a few kilobytes; a provider
+// that sends more than 1 MiB is refused, so that it cannot exhaust memory.
+const maxReply = 1 << 20
+
+// maxErrorReply bounds how much of a reply with an error status, or of one
+// about to be retried, is read: its error member comes first in practice, and
+// the rest is not reported.
+const maxErrorReply = 64 << 10
+
+// errReplyTooLarge stands for a reply longer than maxReply.
+var errReplyTooLarge = errors.New("the reply is too large")
+
+// errUndecodableReply stands for any reply that cannot be decoded. The decoder's
+// own text is left out because it can quote the reply.
+var errUndecodableReply = errors.New("the reply could not be decoded")
+
+// errUnrecognizedErrorCode stands for an error member that is not one of the
+// knownErrorCodes.
+var errUnrecognizedErrorCode = errors.New("the reply carries an unrecognized error code")
+
+// knownErrorCodes are the error codes an error text of this package may carry:
+// the registered OAuth and OpenID Connect codes and those of the providers this
+// package has presets for. Any other value, however well formed, can be a
+// credential that the provider repeats, so it never reaches an error text.
+var knownErrorCodes = func() map[string]string {
+	codes := map[string]string{}
+	for _, code := range []string{
+		// RFC 6749 sections 4.1.2.1 and 5.2.
+		"invalid_request", "unauthorized_client", "access_denied",
+		"unsupported_response_type", "invalid_scope", "server_error",
+		"temporarily_unavailable", "invalid_client", "invalid_grant",
+		"unsupported_grant_type",
+		// RFC 6750 section 3.1.
+		"invalid_token", "insufficient_scope",
+		// RFC 7009 section 2.2.1.
+		"unsupported_token_type",
+		// RFC 8628 section 3.5.
+		"authorization_pending", "slow_down", "expired_token",
+		// RFC 8707 section 2.
+		"invalid_target",
+		// RFC 9449 sections 5 and 8.
+		"invalid_dpop_proof", "use_dpop_nonce",
+		// OpenID Connect Core 1.0 section 3.1.2.6.
+		"interaction_required", "login_required", "account_selection_required",
+		"consent_required", "invalid_request_uri", "invalid_request_object",
+		"request_not_supported", "request_uri_not_supported",
+		"registration_not_supported",
+		// GitHub.
+		"bad_verification_code", "incorrect_client_credentials",
+		"redirect_uri_mismatch", "unverified_user_email",
+		"incorrect_device_code", "device_flow_disabled",
+		// Microsoft.
+		"invalid_resource",
+		// Google.
+		"admin_policy_enforced", "org_internal", "deleted_client",
+		// Auth0.
+		"mfa_required", "too_many_attempts",
+	} {
+		codes[code] = code
+	}
+	return codes
+}()
+
+// maxErrorCode bounds the decoded length of an error code; every one of the
+// knownErrorCodes is shorter.
+const maxErrorCode = 64
+
+// replyErrorCode looks at the raw "error" member of a reply. present reports
+// whether the reply carries an error at all: an absent member, null and "" do
+// not. code is set only when the member is a JSON string that decodes to one
+// of the knownErrorCodes, and is then the list's own string, so that nothing a
+// provider sends can reach an error text.
+func replyErrorCode(raw json.RawMessage) (code string, present bool) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte(`""`)) {
+		return "", false
+	}
+	var buf [maxErrorCode]byte
+	defer clear(buf[:])
+	n, ok := decodeASCIIString(raw, buf[:])
+	if !ok {
+		return "", true
+	}
+	// The lookup does not copy the bytes; the code returned is the list's own.
+	return knownErrorCodes[string(buf[:n])], true
+}
+
+// decodeASCIIString decodes the JSON string raw into buf and returns its
+// length. It reports false when raw is not a JSON string, when it decodes to a
+// character outside ASCII and when it does not fit in buf: no known error code
+// is any of these.
+func decodeASCIIString(raw, buf []byte) (int, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return 0, false
+	}
+	in := raw[1 : len(raw)-1]
+	n := 0
+	for i := 0; i < len(in); i++ {
+		c := in[i]
+		switch {
+		case c >= utf8.RuneSelf:
+			return 0, false
+		case c == '\\':
+			if i+1 == len(in) {
+				return 0, false
+			}
+			i++
+			switch in[i] {
+			case '"', '\\', '/':
+				c = in[i]
+			case 'b':
+				c = '\b'
+			case 'f':
+				c = '\f'
+			case 'n':
+				c = '\n'
+			case 'r':
+				c = '\r'
+			case 't':
+				c = '\t'
+			case 'u':
+				if len(in)-i < 5 {
+					return 0, false
+				}
+				r := 0
+				for _, h := range in[i+1 : i+5] {
+					d, ok := hexDigit(h)
+					if !ok {
+						return 0, false
+					}
+					r = r<<4 | d
+				}
+				if r >= utf8.RuneSelf {
+					return 0, false
+				}
+				c = byte(r)
+				i += 4
+			default:
+				return 0, false
+			}
+		}
+		if n == len(buf) {
+			return 0, false
+		}
+		buf[n] = c
+		n++
+	}
+	return n, true
+}
+
+// hexDigit returns the value of the hexadecimal digit h.
+func hexDigit(h byte) (int, bool) {
+	switch {
+	case '0' <= h && h <= '9':
+		return int(h - '0'), true
+	case 'a' <= h && h <= 'f':
+		return int(h-'a') + 10, true
+	case 'A' <= h && h <= 'F':
+		return int(h-'A') + 10, true
+	}
+	return 0, false
+}
+
+// replyError is the error for a reply that carries an error member: the status
+// and the code when it is known, otherwise errUnrecognizedErrorCode.
+// error_description and every other member are left out, since a provider can
+// echo input there.
+func replyError(sentinel error, status int, raw json.RawMessage) error {
+	if code, _ := replyErrorCode(raw); code != "" {
+		return fmt.Errorf("%w: status %d: %s", sentinel, status, code)
+	}
+	return fmt.Errorf("%w: status %d: %w", sentinel, status, errUnrecognizedErrorCode)
+}
+
+// replyErrorMember returns the raw "error" member of a JSON reply body. It is
+// decoded apart from every other member, so that a member of the wrong type
+// beside it cannot hide it. cut reports that body is only the start of the
+// reply, cut at maxErrorReply; cutErrorMember then reads it. The caller wipes
+// the result.
+func replyErrorMember(body []byte, cut bool) json.RawMessage {
+	if cut {
+		return cutErrorMember(body)
+	}
+	var reply struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(body, &reply) != nil {
+		enclave.Wipe(reply.Error)
+		return nil
+	}
+	return reply.Error
+}
+
+// cutErrorMember finds the top-level "error" member in body, the start of a
+// reply cut at maxErrorReply, which json.Unmarshal would refuse as a whole. It
+// walks the members of the top-level object up to the cut and checks each
+// complete key and value with json.Valid; a value is skipped, so an "error"
+// key nested in another member or written inside a string does not count. A
+// member that the cut ends in the middle is not used, and nor is one after the
+// cut. When the object holds the key more than once before the cut, the last
+// complete member counts, as it does for json.Unmarshal; when the text before
+// the cut is not well formed, there is no member. Keys match "error" without
+// regard to case, as json.Unmarshal matches them. body is scanned in place:
+// no decoder buffer holds a copy. The caller wipes the result, a copy.
+func cutErrorMember(body []byte) json.RawMessage {
+	i := skipJSONSpace(body, 0)
+	if i == len(body) || body[i] != '{' {
+		return nil
+	}
+	var found []byte
+	for i++; ; {
+		i = skipJSONSpace(body, i)
+		keyEnd := jsonValueEnd(body, i)
+		if keyEnd == scanShort {
+			break
+		}
+		if keyEnd == scanBad || body[i] != '"' {
+			return nil
+		}
+		key := body[i:keyEnd]
+		i = skipJSONSpace(body, keyEnd)
+		if i == len(body) {
+			break
+		}
+		if body[i] != ':' {
+			return nil
+		}
+		i = skipJSONSpace(body, i+1)
+		valueEnd := jsonValueEnd(body, i)
+		if valueEnd == scanShort {
+			break
+		}
+		if valueEnd == scanBad {
+			return nil
+		}
+		if isErrorKey(key) {
+			found = body[i:valueEnd]
+		}
+		i = skipJSONSpace(body, valueEnd)
+		if i == len(body) {
+			break
+		}
+		switch body[i] {
+		case ',':
+			i++
+		case '}':
+			// The object ends before the cut: only space may follow it.
+			if skipJSONSpace(body, i+1) != len(body) {
+				return nil
+			}
+			return bytes.Clone(found)
+		default:
+			return nil
+		}
+	}
+	return bytes.Clone(found)
+}
+
+// Results of jsonValueEnd besides an index.
+const (
+	scanBad   = -1 // the text is not well formed
+	scanShort = -2 // the text ends before the value does
+)
+
+// jsonValueEnd returns the index just after the JSON value that starts at
+// body[i], scanBad or scanShort. Brackets are matched outside strings only, and
+// the complete value is then checked with json.Valid.
+func jsonValueEnd(body []byte, i int) int {
+	if i >= len(body) {
+		return scanShort
+	}
+	end := scanShort
+	switch body[i] {
+	case '"':
+		end = jsonStringEnd(body, i)
+	case '{', '[':
+		depth := 0
+		for j := i; j < len(body); j++ {
+			switch body[j] {
+			case '"':
+				j = jsonStringEnd(body, j)
+				if j < 0 {
+					return j
+				}
+				j-- // the loop steps past the closing quote
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+			if depth == 0 {
+				end = j + 1
+				break
+			}
+		}
+	default:
+		// A number or a literal: it ends at the first byte that cannot
+		// continue it; when the text ends first, the cut may be inside it.
+		j := i
+		for j < len(body) && (body[j] == '-' || body[j] == '+' || body[j] == '.' ||
+			'0' <= body[j] && body[j] <= '9' || 'a' <= body[j] && body[j] <= 'z' || 'A' <= body[j] && body[j] <= 'Z') {
+			j++
+		}
+		if j < len(body) {
+			end = j
+		}
+	}
+	if end < 0 {
+		return end
+	}
+	if !json.Valid(body[i:end]) {
+		return scanBad
+	}
+	return end
+}
+
+// jsonStringEnd returns the index just after the JSON string that starts at
+// body[i], scanBad or scanShort. Escapes are checked later by json.Valid.
+func jsonStringEnd(body []byte, i int) int {
+	for j := i + 1; j < len(body); j++ {
+		switch c := body[j]; {
+		case c == '\\':
+			j++
+		case c == '"':
+			return j + 1
+		case c < 0x20:
+			return scanBad
+		}
+	}
+	return scanShort
+}
+
+// skipJSONSpace returns the index of the first byte at or after i that is not
+// JSON white space.
+func skipJSONSpace(body []byte, i int) int {
+	for i < len(body) && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// isErrorKey reports whether the JSON string key decodes to "error" without
+// regard to case.
+func isErrorKey(key []byte) bool {
+	var buf [len("error")]byte
+	n, ok := decodeASCIIString(key, buf[:])
+	return ok && bytes.EqualFold(buf[:n], []byte("error"))
+}
+
+// errorInReply returns the error for a complete reply whose JSON body carries
+// an error member, or nil when it carries none.
+func errorInReply(sentinel error, status int, body []byte) error {
+	return errorInBody(sentinel, status, body, false)
+}
+
+// errorInBody is errorInReply for a body that may be cut, as replyErrorMember
+// describes.
+func errorInBody(sentinel error, status int, body []byte, cut bool) error {
+	raw := replyErrorMember(body, cut)
+	defer enclave.Wipe(raw)
+	if _, present := replyErrorCode(raw); !present {
+		return nil
+	}
+	return replyError(sentinel, status, raw)
+}
+
+// undecodableError is the error for a reply whose body cannot be decoded.
+func undecodableError(sentinel error, status int) error {
+	return fmt.Errorf("%w: status %d: %w", sentinel, status, errUndecodableReply)
+}
+
+// replyStatus describes a reply by its status and, from a JSON body that
+// carries an error, the known code or errUnrecognizedErrorCode:
+// "status 429: temporarily_unavailable", "status 503: the reply carries an
+// unrecognized error code" or "status 503". cut is as replyErrorMember
+// describes.
+func replyStatus(status int, body []byte, cut bool) string {
+	raw := replyErrorMember(body, cut)
+	defer enclave.Wipe(raw)
+	code, present := replyErrorCode(raw)
+	switch {
+	case code != "":
+		return fmt.Sprintf("status %d: %s", status, code)
+	case present:
+		return fmt.Sprintf("status %d: %s", status, errUnrecognizedErrorCode)
+	}
+	return fmt.Sprintf("status %d", status)
+}
+
+// statusError is the error for a reply with status other than 200. It keeps
+// the status and, from a JSON body, the known error code or
+// errUnrecognizedErrorCode. cut is as replyErrorMember describes.
+func statusError(sentinel error, status int, body []byte, cut bool) error {
+	if err := errorInBody(sentinel, status, body, cut); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: status %d", sentinel, status)
+}
+
+// readReply reads the body r of a reply with status, at most maxReply bytes.
+// It reads one byte more to tell a longer reply apart: that reply is refused
+// with errReplyTooLarge and never parsed in part. The size is checked first,
+// so a read that brings the extra byte together with an error still counts
+// as too large; the error then matches errReplyTooLarge and the read's cause.
+// A failed read keeps the status and its cause, so errors.Is finds a context
+// error. What was read is wiped on every error. The caller wipes the result.
+func readReply(sentinel error, status int, r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxReply+1))
+	if len(body) > maxReply {
+		enclave.Wipe(body)
+		if err != nil {
+			return nil, fmt.Errorf("%w: status %d: %w; reading the reply: %w", sentinel, status, errReplyTooLarge, err)
+		}
+		return nil, fmt.Errorf("%w: status %d: %w", sentinel, status, errReplyTooLarge)
+	}
+	if err != nil {
+		enclave.Wipe(body)
+		return nil, fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, status, err)
+	}
+	return body, nil
+}
+
+// readErrorReply reads the start of a reply with an error status, or of one
+// about to be retried: at most maxErrorReply bytes, and one more to report
+// whether the reply was cut. The caller wipes the result.
+func readErrorReply(sentinel error, status int, r io.Reader) (body []byte, cut bool, err error) {
+	body, err = readReply(sentinel, status, io.LimitReader(r, maxErrorReply+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(body) > maxErrorReply {
+		enclave.Wipe(body[maxErrorReply:])
+		return body[:maxErrorReply], true, nil
+	}
+	return body, false, nil
+}
+
+// readStatusError reads a reply with status other than 200 and returns its
+// error.
+func readStatusError(sentinel error, resp *http.Response) error {
+	body, cut, err := readErrorReply(sentinel, resp.StatusCode, resp.Body)
+	if err != nil {
+		return err
+	}
+	defer enclave.Wipe(body)
+	return statusError(sentinel, resp.StatusCode, body, cut)
+}
+
 // newFormRequest builds a POST carrying body as an
 // application/x-www-form-urlencoded request body that the transport can read
 // only until the returned requestBody is released. The caller must release it
@@ -290,7 +748,7 @@ func newFormRequest(ctx context.Context, target string, body []byte) (*http.Requ
 
 	// NewRequestWithContext only infers these for the reader types it knows.
 	// Without them the request would be chunked, which token endpoints are not
-	// obliged to accept, and a 307/308 redirect could not be replayed.
+	// obliged to accept, and neither a retry nor a 307/308 redirect could replay it.
 	req.ContentLength = int64(len(body))
 	req.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(reader.rewind()), nil
@@ -338,7 +796,16 @@ func (f *flowHandler) buildAuthURL(state string, codeChallenge string, additiona
 		params.Set("code_challenge_method", "S256")
 	}
 
-	// Add any additional parameters
+	if oidc := f.config.OIDC; oidc != nil && oidc.Enabled {
+		if oidc.MaxAge > 0 {
+			params.Set("max_age", strconv.Itoa(oidc.MaxAge))
+		}
+		if len(oidc.ACRValues) > 0 {
+			params.Set("acr_values", strings.Join(oidc.ACRValues, " "))
+		}
+	}
+
+	// Add any additional parameters; they may override max_age and acr_values
 	for key, value := range additionalParams {
 		params.Set(key, value)
 	}
@@ -370,26 +837,41 @@ func (b *requestBody) Read(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	return b.readAt(p, &b.pos)
+}
+
+// readAt copies from *pos and advances it. The caller holds b.mu.
+func (b *requestBody) readAt(p []byte, pos *int) (int, error) {
 	if b.buf == nil {
 		return 0, ErrRequestBodyReleased
 	}
-	if b.pos >= len(b.buf) {
+	if *pos >= len(b.buf) {
 		return 0, io.EOF
 	}
 
-	n := copy(p, b.buf[b.pos:])
-	b.pos += n
+	n := copy(p, b.buf[*pos:])
+	*pos += n
 	return n, nil
 }
 
-// rewind restarts the body for a redirect replay. The replay cannot overlap the
-// first attempt, so the two share one cursor.
+// rewind returns a reader over the whole body for a retry or a redirect. It has
+// its own cursor, because the transport may still be reading an earlier attempt
+// when a server answers early. Reads fail once the body is released.
 func (b *requestBody) rewind() io.Reader {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	return &requestBodyReplay{body: b}
+}
 
-	b.pos = 0
-	return b
+// requestBodyReplay reads a requestBody from the start, under its lock.
+type requestBodyReplay struct {
+	body *requestBody
+	pos  int
+}
+
+func (r *requestBodyReplay) Read(p []byte) (int, error) {
+	r.body.mu.Lock()
+	defer r.body.mu.Unlock()
+
+	return r.body.readAt(p, &r.pos)
 }
 
 // release drops the reference to the borrowed bytes. It is idempotent.

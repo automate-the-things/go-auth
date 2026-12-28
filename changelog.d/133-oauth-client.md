@@ -1,0 +1,103 @@
+### Changed
+
+- `pkg/oauth`: `OIDC.MaxAge` and `OIDC.ACRValues` are sent as `max_age` and
+  `acr_values` in the authorization URL when OIDC is enabled. A value in
+  `additionalParams` overrides them ([#133]).
+- `pkg/oauth`: `GenerateNonce` returns the new `ErrOIDCNonceStoreClosed` after
+  `Close` when `OIDC.ValidateNonce` is on, instead of panicking ([#133]).
+- `pkg/oauth`: token introspection, alone or as the fallback of hybrid
+  validation, now applies the configured `Validation.Audience`: a reply whose
+  `aud` does not contain it returns `ErrInvalidToken`, and so does a supplied
+  empty `aud` (`[]`, `""`, `[""]` or `null`). When `aud` is repeated, the
+  last occurrence decides. A reply without `aud` is still accepted; add `aud`
+  to `RequiredClaims` to refuse it ([#133]).
+- `pkg/oauth`: token introspection, alone or as the fallback of hybrid
+  validation, now applies the configured `Validation.Issuer` in the same way:
+  a reply whose `iss` is another issuer, `""` or `null` returns
+  `ErrInvalidToken`, so hybrid validation no longer accepts a JWT it refused
+  for its issuer when introspection vouches for it with another `iss`. A reply
+  without `iss` is still accepted; add `iss` to `RequiredClaims` to refuse it
+  ([#133]).
+- `pkg/oauth`: a required `email_verified` (in `RequiredClaims`) that a JWT
+  or an introspection reply leaves out or sets to `null`, or that a JWT gives
+  as a non-bool, now returns `ErrInvalidClaims`; it used to count as present.
+  An explicit `false` is still accepted. When the member is repeated in an
+  introspection reply, the last occurrence decides. Callers that require
+  `email_verified` from a provider that omits it now see the token refused
+  ([#133]).
+- `pkg/oauth`: when the cached discovery document has expired, it stands in
+  for a failed fetch only after a network failure or a 5xx. A 4xx, also one
+  followed by network failures on the retries or by the HTTP client's own
+  timeout (`Config.Timeout`) while a retry or the 4xx reply itself is read
+  (the newest reply decides, across redirects too), a 200 reply that carries
+  an `error`, an invalid, undecodable or oversized document (also one whose
+  connection breaks after more than 1 MiB, or that declares a longer length
+  and breaks off before it), a 200 reply whose
+  gzip data cannot be decoded (a bad header or checksum, corrupt deflate data,
+  or a gzip stream that ends early, which cannot be told apart from a broken
+  connection), and a context that was canceled or ran out of time now reach
+  the callers of `GetUserInfo` and `ValidateIDToken`. A plain reply whose
+  connection breaks still counts as a network failure ([#133]).
+- `pkg/oauth`: a token, introspection, userinfo or discovery reply longer
+  than 1 MiB is refused without being parsed. The error matches the
+  endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
+  `ErrOIDCInvalidUserInfo` or `ErrOIDCDiscoveryFailed`), names the status and
+  says "the reply is too large", also when the read fails with the byte past
+  the limit. Of a reply with an error status, or one that
+  is retried, the first 64 KiB are read ([#133]).
+- `pkg/oauth`: an error built from a provider's reply (token exchange,
+  introspection, userinfo, discovery) names the status, 200 included, also
+  when the reply cannot be read or decoded or lacks its access token or `sub`,
+  and when a 200 introspection reply is refused for its issuer, its audience
+  or a missing required claim (`oauth: invalid token: status 200: invalid
+  issuer`). The same refusals of a JWT keep their text without a status.
+  From a JSON reply it keeps the `error` code only when it is a registered
+  OAuth or OpenID Connect code or one of a preset provider, JSON escapes
+  decoded. Any other code, at any status, gives "the reply carries an
+  unrecognized error code". The `error` member is read apart from the other
+  fields, so a field of the wrong type does not hide it. When an error reply
+  is cut at 64 KiB, a complete top-level `error` member before the cut is
+  still reported. `error_description`,
+  any other reply text and the JSON decoder's text are left out, since a
+  provider or gateway can repeat the submitted secret, password or token
+  there ([#133]).
+
+### Fixed
+
+- `pkg/oauth`: a request that is retried after a network error, a 5xx or a 429
+  is sent with its full body, and a context that ends during the wait ends the
+  call at once ([#133]).
+- `pkg/oauth`: when the retries run out, the error carries the provider's last
+  status instead of `http: Handler timeout`. When the last attempts fail in
+  the network or by the HTTP client's own timeout after a provider reply, the
+  error names the newest reply once, by its status and code as above (`last
+  reply: status 429: temporarily_unavailable; then:`), beside the network
+  error, also when that reply was a redirect and the failure came at its
+  target ([#133]).
+- `pkg/oauth`: a token exchange, introspection, userinfo or discovery request
+  that fails because its context was canceled or ran out of time, also while
+  the reply is read, returns an error that matches `context.Canceled` or
+  `context.DeadlineExceeded` beside its `ErrTokenExchangeFailed`,
+  `ErrIntrospectionFailed`, `ErrOIDCUserInfoFailed`, `ErrOIDCInvalidUserInfo`
+  or `ErrOIDCDiscoveryFailed`. `GetUserInfo` and `ValidateIDToken` keep both
+  the context error and `ErrOIDCDiscoveryFailed` when discovery fails
+  ([#133]).
+- `pkg/oauth`: `Close` stops the background refresh of the signing keys, and a
+  second `Close` no longer panics with `OIDC.ValidateNonce` on ([#133]).
+- `pkg/oauth`: an `error` in a token reply with status 200 fails the exchange,
+  and the returned error carries the status and its code ([#133]).
+- `pkg/oauth`: token introspection accepts a string `aud`, and a 200 reply that
+  carries an `error` and does not say `"active": false` returns
+  `ErrIntrospectionFailed` with the status and the code ([#133]).
+- `pkg/oauth`: a userinfo or discovery reply with status 200 that carries an
+  `error` returns `ErrOIDCUserInfoFailed` or `ErrOIDCDiscoveryFailed` with the
+  status and the code instead of being read as a success ([#133]).
+- `pkg/oauth`: an introspection reply that says the token is not active returns
+  `ErrInvalidToken` with the status, and with the reply's `error` code when it
+  carries one, also when another member of the reply has the wrong type
+  ([#133]).
+- `pkg/oauth`: a discovery document that lacks a required member returns
+  `ErrOIDCInvalidDiscovery` with the status, also through `GetUserInfo` and
+  `ValidateIDToken` ([#133]).
+
+[#133]: https://github.com/jeremyhahn/go-auth/issues/133

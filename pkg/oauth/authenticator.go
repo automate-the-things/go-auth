@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -79,15 +78,9 @@ func NewAuthenticator(config *Config) (auth *Authenticator, err error) {
 
 	// Initialize OIDC components if enabled
 	if config.OIDC != nil && config.OIDC.Enabled {
-		// Get underlying *http.Client from HTTPClient interface
-		var stdHTTPClient *http.Client
-		if dhc, ok := httpClient.(*defaultHTTPClient); ok {
-			stdHTTPClient = dhc.client
-		}
-
-		auth.discoveryClient = newDiscoveryClient(stdHTTPClient, config.OIDC)
+		auth.discoveryClient = newDiscoveryClient(httpClient, config.OIDC)
 		auth.oidcValidator = newOIDCValidator(config, auth.validator, auth.discoveryClient)
-		auth.userInfoClient = newUserInfoClient(stdHTTPClient, config, auth.discoveryClient)
+		auth.userInfoClient = newUserInfoClient(httpClient, config, auth.discoveryClient)
 	}
 
 	return auth, nil
