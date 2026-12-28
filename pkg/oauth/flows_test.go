@@ -582,7 +582,7 @@ func unavailableClient(t *testing.T) (HTTPClient, <-chan struct{}, *atomic.Int32
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	client := newDefaultHTTPClient(30*time.Second, nil, false)
-	connectInMemory(client, server)
+	connectInMemory(t, client, server)
 	return client, replied, &requests
 }
 

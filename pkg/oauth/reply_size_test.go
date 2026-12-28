@@ -66,12 +66,13 @@ func replyEndpoints() map[string]replyEndpoint {
 // memoryClient is the default client with timeout, whose connections go to
 // server in memory, one connection to each request. After the first dial,
 // dials are refused when refuseAfterFirst is set.
-func memoryClient(server *httptest.Server, timeout time.Duration, refuseAfterFirst bool) HTTPClient {
+func memoryClient(t *testing.T, server *httptest.Server, timeout time.Duration, refuseAfterFirst bool) HTTPClient {
+	t.Helper()
 	client := newDefaultHTTPClient(timeout, nil, false)
+	connectInMemory(t, client, server)
 	transport := baseTransport(client)
 	transport.DisableKeepAlives = true
-	transport.Proxy = nil // the dial must get the request's host
-	dial := server.Client().Transport.(*http.Transport).DialContext
+	dial := transport.DialContext
 	var dials atomic.Int32
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if refuseAfterFirst && dials.Add(1) > 1 {
@@ -126,7 +127,7 @@ func TestErrorReplySize(t *testing.T) {
 						w.Write([]byte(body))
 					}))
 
-					err := e.call(t, context.Background(), memoryClient(server, bubbleTimeout, c.earlier), "http://provider.test")
+					err := e.call(t, context.Background(), memoryClient(t, server, bubbleTimeout, c.earlier), "http://provider.test")
 					status := "status " + strconv.Itoa(c.status)
 					if err == nil || !errors.Is(err, e.sentinel) {
 						t.Fatalf("error = %v, want %v", err, e.sentinel)
@@ -293,7 +294,7 @@ func TestReadReply_Endings(t *testing.T) {
 								}
 							}()
 
-							err := e.call(t, ctx, memoryClient(server, timeout, false), "http://provider.test")
+							err := e.call(t, ctx, memoryClient(t, server, timeout, false), "http://provider.test")
 							elapsed := time.Since(start)
 							sentinel := e.sentinel
 							if status == http.StatusOK {
@@ -371,7 +372,7 @@ func TestReadReply_EndsWhileRetriedReplyIsRead(t *testing.T) {
 						}
 					}()
 
-					err := e.call(t, ctx, memoryClient(server, timeout, false), "http://provider.test")
+					err := e.call(t, ctx, memoryClient(t, server, timeout, false), "http://provider.test")
 					elapsed := time.Since(start)
 					if err == nil || !errors.Is(err, e.sentinel) || errors.Is(err, errReplyTooLarge) {
 						t.Fatalf("error = %v, want %v and not too large", err, e.sentinel)

@@ -774,7 +774,7 @@ func TestRetryTransport_CancellationErrors(t *testing.T) {
 				server := httptest.NewTestServer(t, stallUntil(done))
 				t.Cleanup(func() { close(done) }) // runs before the server's Close
 				client := newDefaultHTTPClient(time.Second, nil, false).(*defaultHTTPClient)
-				connectInMemory(client, server)
+				connectInMemory(t, client, server)
 				transport := baseTransport(client)
 				transport.ResponseHeaderTimeout = 0 // it would end the request first
 				if tt.stallDial {
@@ -856,7 +856,7 @@ func TestRefreshToken_SubmissionsAfterAFailedReply(t *testing.T) {
 					reply(w, r)
 				}))
 				client := newDefaultHTTPClient(bubbleTimeout, nil, false)
-				connectInMemory(client, server)
+				connectInMemory(t, client, server)
 				baseTransport(client).MaxResponseHeaderBytes = maxHeaders
 				handler := newFlowHandler(&Config{
 					Provider:     newTestProvider("http://127.0.0.1/auth", "http://127.0.0.1/token"),
