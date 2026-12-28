@@ -128,9 +128,9 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			// Recorded before the reply is drained or returned, so that a
 			// timeout while its body is read does not lose its status.
 			recordReply(ctx, resp.StatusCode, fmt.Sprintf("status %d", resp.StatusCode))
-		} else if err != nil && ctx.Err() == nil && !transportFailure(err) {
-			// Not a failure of the connection: the provider sent bytes that
-			// are not a valid HTTP reply.
+		} else if err != nil && !requestEnded(req) && !transportFailure(err) {
+			// Not a failure of the connection, nor the end of the request:
+			// the provider sent bytes that are not a valid HTTP reply.
 			recordMalformed(ctx)
 		}
 		if err == nil && !shouldRetry(resp) {
@@ -352,6 +352,25 @@ func recordMalformed(ctx context.Context) {
 		rec.mu.Lock()
 		rec.malformed = true
 		rec.mu.Unlock()
+	}
+}
+
+// requestEnded reports whether req was canceled or ran out of time. The HTTP
+// client's own timeout can end the request through req.Cancel just before its
+// context reports the same deadline, with an error that names neither.
+func requestEnded(req *http.Request) bool {
+	ctx := req.Context()
+	if ctx.Err() != nil {
+		return true
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return true
+	}
+	select {
+	case <-req.Cancel: // a nil channel never ends the select
+		return true
+	default:
+		return false
 	}
 }
 
