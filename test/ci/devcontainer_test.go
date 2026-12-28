@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -36,6 +37,11 @@ type dockerInstr struct {
 	op, args string
 }
 
+// lineContinuation matches the end of a line that Docker joins to the next: a
+// backslash and any blanks after it. Like Docker, it does not look at what
+// comes before the backslash, so a line ending in \\ is continued too.
+var lineContinuation = regexp.MustCompile(`\\[ \t]*$`)
+
 func parseDockerfile(text string) []dockerInstr {
 	var out []dockerInstr
 	var cur strings.Builder
@@ -45,19 +51,27 @@ func parseDockerfile(text string) []dockerInstr {
 		if line == "" {
 			return
 		}
-		op, args, _ := strings.Cut(line, " ")
+		// Docker ends the opcode at any whitespace, a tab as well as a space.
+		op, args := line, ""
+		if i := strings.IndexFunc(line, unicode.IsSpace); i >= 0 {
+			op, args = line[:i], line[i:]
+		}
 		out = append(out, dockerInstr{op: strings.ToUpper(op), args: strings.TrimSpace(args)})
 	}
 	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "#") {
+		// Docker skips comment lines anywhere, and blank lines inside a
+		// continued instruction, without ending it.
+		if strings.HasPrefix(line, "#") || (line == "" && cur.Len() > 0) {
 			continue
 		}
-		if cont, ok := strings.CutSuffix(line, "\\"); ok {
-			cur.WriteString(cont + " ")
+		// Docker joins the lines with nothing between them and keeps their own
+		// whitespace, so a word can be split across two lines.
+		if lineContinuation.MatchString(raw) {
+			cur.WriteString(lineContinuation.ReplaceAllString(raw, ""))
 			continue
 		}
-		cur.WriteString(line)
+		cur.WriteString(raw)
 		flush()
 	}
 	flush()
