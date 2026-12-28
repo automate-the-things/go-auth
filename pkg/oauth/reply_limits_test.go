@@ -179,6 +179,12 @@ func cutReplies() map[string]struct{ body, want string } {
 		"malformed before the cutoff": {
 			body: `{"error":"invalid_request",]"pad":"` + pad(big) + `"}`,
 		},
+		"a bad escape before the cutoff": {
+			body: `{"error":"invalid_request","x":"\q","pad":"` + pad(big) + `"}`,
+		},
+		"a bad literal before the cutoff": {
+			body: `{"error":"invalid_request","x":tru,"pad":"` + pad(big) + `"}`,
+		},
 		"not an object": {
 			body: `["error","invalid_request","` + pad(big) + `"]`,
 		},
