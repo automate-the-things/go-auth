@@ -41,6 +41,17 @@ func unwipedMembers(held [][]byte) []string {
 	return dirty
 }
 
+// heldValue reports whether a buffer of n bytes was handed out, the earlier
+// value's among them: without it, no unwiped buffer could show.
+func heldValue(held [][]byte, n int) bool {
+	for _, buf := range held {
+		if len(buf) == n {
+			return true
+		}
+	}
+	return false
+}
+
 // repeats are the lengths of a second value against the first: shorter,
 // equal and longer. first is a value with len(second)+longerBy bytes.
 var repeats = map[string]int{
@@ -133,6 +144,9 @@ func TestReplyErrorMember_RepeatedMember(t *testing.T) {
 					held := heldMembers(t)
 					body := []byte(`{"error":"` + secret + `","` + key + `":"` + code + `","x":1}`)
 					text := readBody(body)
+					if readName != "errorInBody cut" && (len(*held) < 2 || !heldValue(*held, len(secret)+2)) {
+						t.Errorf("the earlier value was not held: %d buffers", len(*held))
+					}
 					if !strings.Contains(text, "status 400: "+code) || strings.Contains(text, secret) {
 						t.Errorf("error = %q, want the last code %q and not the earlier value", text, code)
 					}
@@ -174,6 +188,9 @@ func TestParseTokenResponse_RepeatedMember(t *testing.T) {
 						}
 						body := `{"` + member + `":"` + first + `",` + base + `,"` + key + `":"` + second + `"` + ending + `}`
 						token, err := parseTokenResponse([]byte(body))
+						if len(*held) < 2 || !heldValue(*held, len(first)+2) {
+							t.Errorf("the earlier value was not held: %d buffers", len(*held))
+						}
 						if ending == "" {
 							if err != nil {
 								t.Fatalf("parseTokenResponse() failed: %v", err)
@@ -203,6 +220,9 @@ func TestParseTokenResponse_RepeatedMember(t *testing.T) {
 				body := `{"access_token":"access","token_type":"Bearer","` + member + `":"` + first + `","` + otherCase(member) + `":42}`
 				if _, err := parseTokenResponse([]byte(body)); !errors.Is(err, ErrTokenExchangeFailed) {
 					t.Fatalf("error = %v, want %v", err, ErrTokenExchangeFailed)
+				}
+				if len(*held) < 2 || !heldValue(*held, len(first)+2) {
+					t.Errorf("the earlier value was not held: %d buffers", len(*held))
 				}
 				if dirty := unwipedMembers(*held); dirty != nil {
 					t.Errorf("unwiped: %v", dirty)
