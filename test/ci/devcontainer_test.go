@@ -37,6 +37,10 @@ type dockerInstr struct {
 	op, args string
 }
 
+// lineContinuation matches the end of a line that Docker joins to the next: a
+// backslash, not itself after a backslash, and any blanks that follow it.
+var lineContinuation = regexp.MustCompile(`(^|[^\\])\\[ \t]*$`)
+
 func parseDockerfile(text string) []dockerInstr {
 	var out []dockerInstr
 	var cur strings.Builder
@@ -60,11 +64,13 @@ func parseDockerfile(text string) []dockerInstr {
 		if strings.HasPrefix(line, "#") || (line == "" && cur.Len() > 0) {
 			continue
 		}
-		if cont, ok := strings.CutSuffix(line, "\\"); ok {
-			cur.WriteString(cont + " ")
+		// Docker joins the lines with nothing between them and keeps their own
+		// whitespace, so a word can be split across two lines.
+		if lineContinuation.MatchString(raw) {
+			cur.WriteString(lineContinuation.ReplaceAllString(raw, "$1"))
 			continue
 		}
-		cur.WriteString(line)
+		cur.WriteString(raw)
 		flush()
 	}
 	flush()

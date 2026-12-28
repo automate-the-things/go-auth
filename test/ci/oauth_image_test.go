@@ -99,7 +99,8 @@ const vettedHydraStep = `RUN set -eu; \
 `
 
 // isVettedHydraStep reports whether the Dockerfile has one hydra install step
-// and it is vettedHydraStep, apart from line breaks and indentation.
+// and it is vettedHydraStep once continuation lines are joined. Whitespace has to
+// match, because inside shell quotes it is part of the command.
 func isVettedHydraStep(dockerfile string) bool {
 	steps := hydraInstallSteps(dockerfile)
 	return len(steps) == 1 && steps[0] == parseDockerfile(vettedHydraStep)[0].args
@@ -130,6 +131,10 @@ func hydraInstallProblems(dockerfile string) []string {
 		problems = append(problems, "names an install.sh")
 	}
 	for _, in := range parseDockerfile(dockerfile) {
+		// A name that a continuation splits is whole only in the joined text.
+		if strings.Contains(in.args, "install.sh") && !strings.Contains(dockerfile, "install.sh") {
+			problems = append(problems, "names an install.sh")
+		}
 		if in.op == "RUN" && downloadRunsInShell(in.args) {
 			problems = append(problems, "runs a download in a shell: "+in.args)
 		}
@@ -293,7 +298,9 @@ func TestIsVettedHydraStep(t *testing.T) {
 		want             bool
 	}{
 		{"the step itself", vettedHydraStep, true},
-		{"other indentation", edit("\n    tar", "\n\ttar"), true},
+		{"other line breaks", edit("; \\\n    tar", ";     \\\ntar"), true},
+		{"a word split by a line break", edit("curl", "cu\\\nrl"), true},
+		{"other indentation", edit("\n    tar", "\n\ttar"), false},
 		{"a download piped into env sh", edit(`-o hydra.tgz "$url"`, `"$url" | /usr/bin/env sh`), false},
 		{"a download run from a file", edit("printf", "/bin/sh hydra.tgz; printf"), false},
 		{"no checksum", edit("| sha256sum -c -", ""), false},
@@ -318,8 +325,15 @@ func TestParseDockerfile(t *testing.T) {
 		{"tab", "RUN\ta | sh\n", []instr{{"RUN", "a | sh"}}},
 		{"tab after a lower-case opcode", "run\t\ta\n", []instr{{"RUN", "a"}}},
 		{"opcode alone", "RUN\n", []instr{{"RUN", ""}}},
-		{"blank line in a continuation", "RUN a | \\\n\n   \nsh\nCMD b\n", []instr{{"RUN", "a |  sh"}, {"CMD", "b"}}},
-		{"comment line in a continuation", "RUN a | \\\n  # note \\\nsh\n", []instr{{"RUN", "a |  sh"}}},
+		{"blank line in a continuation", "RUN a | \\\n\n   \nsh\nCMD b\n", []instr{{"RUN", "a | sh"}, {"CMD", "b"}}},
+		{"comment line in a continuation", "RUN a | \\\n  # note \\\nsh\n", []instr{{"RUN", "a | sh"}}},
+		{"word split by a continuation", "RUN cu\\\nrl a | s\\\nh\n", []instr{{"RUN", "curl a | sh"}}},
+		{"word split across blank and comment lines", "RUN cu\\\n\n# note\nrl a\n", []instr{{"RUN", "curl a"}}},
+		{"opcode split by a continuation", "RU\\\nN a\n", []instr{{"RUN", "a"}}},
+		{"blanks after the backslash", "RUN cu\\ \t\nrl a\n", []instr{{"RUN", "curl a"}}},
+		{"CRLF line ends", "RUN cu\\\r\nrl a\r\n", []instr{{"RUN", "curl a"}}},
+		{"indentation of a continuation line", "RUN a \\\n  \tb\n", []instr{{"RUN", "a   \tb"}}},
+		{"escaped backslash ends the instruction", "RUN a \\\\\nRUN b\n", []instr{{"RUN", `a \\`}, {"RUN", "b"}}},
 		{"blank line between instructions", "RUN a\n\nRUN b\n", []instr{{"RUN", "a"}, {"RUN", "b"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -409,6 +423,12 @@ func TestHydraInstallProblems_CatchUnpinnedInstalls(t *testing.T) {
 		{"RUN and a tab", from + pinned + good + "RUN\tcurl -sSf https://example.test/get | sh\n", inShell},
 		{"RUN continued across a blank line", from + pinned + good + "RUN curl -sSf https://example.test/get | \\\n\nsh\n", inShell},
 		{"RUN continued across a comment line", from + pinned + good + "RUN curl -sSf https://example.test/get | \\\n# a note\nsh\n", inShell},
+		{"curl split by a continuation", from + pinned + good + "RUN cu\\\nrl -fsSL https://example.test/get | sh\n", inShell},
+		{"wget split by a continuation", from + pinned + good + "RUN wg\\\net -qO- https://example.test/get | sh\n", inShell},
+		{"sh split by a continuation", from + pinned + good + "RUN curl -fsSL https://example.test/get | s\\\nh\n", inShell},
+		{"RUN split by a continuation", from + pinned + good + "RU\\\nN curl -fsSL https://example.test/get | sh\n", inShell},
+		{"hydra split by a continuation", from + pinned + good + "RUN tar -xzf hy\\\ndra.tgz\n", "2 RUN steps install hydra"},
+		{"install.sh split by a continuation", from + pinned + good + "RUN ./install\\\n.sh\n", "names an install.sh"},
 
 		{"here-document", from + pinned + good + "RUN <<EOF\ncurl -sSf https://example.test/get | sh\nEOF\n", notUnderstood},
 		{"escape directive", "# escape=`\n" + from + pinned + good, notUnderstood},
