@@ -1,12 +1,14 @@
 # Using credential memory
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
-go-auth takes passwords, PINs, codes, shared secrets and tokens in a locked
-memory enclave, not in a `string`. This guide shows how to build an enclave,
-pass it to go-auth, and give the process enough locked memory. For what an
-enclave is, see [architecture.md](architecture.md#what-a-memory-enclave-is).
+go-auth takes passwords, PINs, one-time passwords, shared secrets and tokens in
+a locked memory enclave, not in a `string`. The few values that cross the API as
+text are listed in [architecture.md](architecture.md). This guide shows
+how to build an enclave, pass it to go-auth, and give the process enough locked
+memory. For what an enclave is, see
+[architecture.md](architecture.md#what-a-memory-enclave-is).
 
 ## Before you start
 
