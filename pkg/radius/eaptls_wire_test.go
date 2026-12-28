@@ -194,8 +194,8 @@ func loginEAPTLSOverWire(t *testing.T, srv *fakeEAPTLSServer, clientCfg *tls.Con
 // TestServeEAPTLSEndsWhenClientFlightNeverComes tests the harness itself. A
 // client answers the EAP-TLS Start with an empty acknowledgement in place of
 // its ClientHello, so the fake server waits for a TLS flight that never comes.
-// serve must end soon after the login's deadline, with a failure that says
-// what the server was waiting for.
+// Once the server reports that wait, the login ends, and serve must end with
+// a failure that says what the server was waiting for.
 func TestServeEAPTLSEndsWhenClientFlightNeverComes(t *testing.T) {
 	skipUnderFIPSActivation(t)
 	secret := []byte("sharedsecret")
@@ -203,22 +203,24 @@ func TestServeEAPTLSEndsWhenClientFlightNeverComes(t *testing.T) {
 	recorder := &fatalRecorder{TB: t}
 	srv := newFakeEAPTLSServer(recorder, secret, serverCfg, decisionAccept)
 	t.Cleanup(srv.Close)
+	waiting := make(chan struct{}, 1)
+	srv.flightWaits = waiting
 	handler, serve := serveEAPTLS(srv)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	// The login ends only once the server waits for the client flight, so
+	// the outcome does not depend on how fast the goroutines are scheduled.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// limit only bounds the test when the harness is wrong.
+	limit := time.After(30 * time.Second)
 
 	// The client stands in for Authenticate: it sends its requests the way a
-	// socket would deliver them, and its result arrives when the deadline
-	// passes.
+	// socket would deliver them, and answers the EAP-TLS Start with an empty
+	// acknowledgement where its first TLS flight belongs.
 	login := make(chan error, 1)
 	clientDone := make(chan struct{})
 	go func() {
 		defer close(clientDone)
-		defer func() {
-			<-ctx.Done()
-			login <- ctx.Err()
-		}()
 		start, state := exchangeEAPOverHandler(t, handler, secret, nil,
 			&eapMessage{Code: eapCodeResponse, Type: eapTypeIdentity, Data: []byte("user@example")})
 		if start == nil {
@@ -240,9 +242,23 @@ func TestServeEAPTLSEndsWhenClientFlightNeverComes(t *testing.T) {
 	}()
 
 	select {
+	case <-waiting:
 	case <-served:
-	case <-time.After(5 * time.Second):
-		t.Fatal("serve still blocked 5s after the login's deadline")
+		<-clientDone
+		t.Fatalf("serve ended before the server waited for the client flight (recorded failure: %q)", recorder.fatal())
+	case <-clientDone:
+		t.Fatal("the client stopped before the server waited for the client flight")
+	case <-limit:
+		t.Fatal("the server never reported waiting for the client flight")
+	}
+
+	cancel()
+	login <- ctx.Err()
+
+	select {
+	case <-served:
+	case <-limit:
+		t.Fatal("serve still blocked after the login ended")
 	}
 	<-clientDone
 
