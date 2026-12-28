@@ -2,7 +2,11 @@
 
 - `pkg/oauth`: `OIDC.MaxAge` and `OIDC.ACRValues` are sent as `max_age` and
   `acr_values` in the authorization URL when OIDC is enabled. A value in
-  `additionalParams` overrides them ([#133]).
+  `additionalParams` overrides them. The authorization endpoint's own query
+  is kept, but a parameter that this package, the configuration or
+  `additionalParams` sets replaces every occurrence of its name there, so
+  each one appears once; an endpoint with a fragment returns
+  `ErrInvalidConfiguration` ([#133]).
 - `pkg/oauth`: `GenerateNonce` returns the new `ErrOIDCNonceStoreClosed` after
   `Close` when `OIDC.ValidateNonce` is on, instead of panicking ([#133]).
 - `pkg/oauth`: token introspection, alone or as the fallback of hybrid

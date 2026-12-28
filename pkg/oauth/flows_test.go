@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -962,6 +963,102 @@ func TestBuildAuthURL_MaxAgeAndACRValues(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestBuildAuthURL_EndpointQuery covers an authorization endpoint with its own
+// query: a parameter that this package, the configuration or additionalParams
+// sets replaces every occurrence of the same decoded name there, and every
+// other part stays byte for byte, before the added parameters. want holds the
+// endpoint's parameters that remain; the full parsed query must be them plus
+// what the same call gives for an endpoint without a query. keptRaw, when set,
+// must start the raw query.
+func TestBuildAuthURL_EndpointQuery(t *testing.T) {
+	const base = "https://idp.test/authorize"
+	maxAge := &OIDCConfig{Enabled: true, MaxAge: 300}
+	acr := &OIDCConfig{Enabled: true, ACRValues: []string{"gold"}}
+	for name, tt := range map[string]struct {
+		query     string
+		oidc      *OIDCConfig
+		extra     map[string]string
+		challenge string
+		scopes    []string
+		want      url.Values
+		keptRaw   string
+	}{
+		"max_age in the endpoint and the configuration":    {query: "?max_age=3600", oidc: maxAge},
+		"max_age in the endpoint and additionalParams":     {query: "?max_age=3600", oidc: maxAge, extra: map[string]string{"max_age": "0"}},
+		"max_age in the endpoint only":                     {query: "?max_age=3600", oidc: &OIDCConfig{Enabled: true}, want: url.Values{"max_age": {"3600"}}},
+		"acr_values in the endpoint and the configuration": {query: "?acr_values=silver", oidc: acr},
+		"acr_values in the endpoint and additionalParams":  {query: "?acr_values=silver", oidc: acr, extra: map[string]string{"acr_values": "platinum"}},
+		"acr_values in the endpoint only":                  {query: "?acr_values=silver", want: url.Values{"acr_values": {"silver"}}},
+		"reserved parameters in the endpoint": {query: "?client_id=other&redirect_uri=https%3A%2F%2Fevil.test&response_type=token&state=x&scope=admin&code_challenge=c&code_challenge_method=plain",
+			challenge: "test-challenge", scopes: []string{"openid"}},
+		"a reserved parameter that nobody sets": {query: "?scope=admin", want: url.Values{"scope": {"admin"}}, keptRaw: "scope=admin&"},
+		"a repeated name":                       {query: "?max_age=1&max_age=2", oidc: maxAge},
+		"an encoded name":                       {query: "?max%5Fage=1&client%5Fid=other&acr+values=x", oidc: maxAge, want: url.Values{"acr values": {"x"}}, keptRaw: "acr+values=x&"},
+		"an additionalParams name":              {query: "?prompt=none", extra: map[string]string{"prompt": "login"}},
+		"an unrelated parameter": {query: "?tenant=a%2Fb&x=1&max_age=9", oidc: maxAge,
+			want: url.Values{"tenant": {"a/b"}, "x": {"1"}}, keptRaw: "tenant=a%2Fb&x=1&"},
+		"an endpoint that ends in ?":    {query: "?"},
+		"an endpoint that ends in &":    {query: "?x=1&", want: url.Values{"x": {"1"}}, keptRaw: "x=1&"},
+		"a name that cannot be decoded": {query: "?%zz=1&state=x", keptRaw: "%zz=1&"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			build := func(endpoint string) *url.URL {
+				t.Helper()
+				handler := newFlowHandler(&Config{
+					Provider:    newTestProvider(endpoint, "https://idp.test/token"),
+					ClientID:    "test-client",
+					RedirectURL: "http://localhost:8080/callback",
+					Scopes:      tt.scopes,
+					OIDC:        tt.oidc,
+				}, nil)
+				authURL, err := handler.buildAuthURL("random-state", tt.challenge, tt.extra)
+				if err != nil {
+					t.Fatalf("buildAuthURL() failed: %v", err)
+				}
+				parsed, err := url.Parse(authURL)
+				if err != nil {
+					t.Fatalf("buildAuthURL() = %q, not a valid URL: %v", authURL, err)
+				}
+				return parsed
+			}
+			got, plain := build(base+tt.query), build(base)
+			want := plain.Query()
+			for key, values := range tt.want {
+				want[key] = values
+			}
+			gotQuery, _ := url.ParseQuery(got.RawQuery) // the undecodable part is dropped here
+			if !reflect.DeepEqual(gotQuery, want) {
+				t.Errorf("query = %v, want %v", gotQuery, want)
+			}
+			if !strings.HasPrefix(got.RawQuery, tt.keptRaw) {
+				t.Errorf("raw query = %q, want it to start with %q", got.RawQuery, tt.keptRaw)
+			}
+			if got.Scheme+"://"+got.Host+got.Path != base {
+				t.Errorf("URL = %q, want it at %q", got, base)
+			}
+		})
+	}
+}
+
+// TestBuildAuthURL_EndpointWithAFragment covers an authorization endpoint with
+// a fragment, behind which the parameters would land: the configuration
+// check and buildAuthURL refuse it.
+func TestBuildAuthURL_EndpointWithAFragment(t *testing.T) {
+	config := &Config{
+		Provider:     newTestProvider("https://idp.test/authorize#x", "https://idp.test/token"),
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+		RedirectURL:  "http://localhost:8080/callback",
+		Flow:         FlowAuthorizationCode,
+	}
+	if err := config.validateAuthorizationCode(); !errors.Is(err, ErrInvalidConfiguration) {
+		t.Errorf("validateAuthorizationCode() error = %v, want ErrInvalidConfiguration", err)
+	}
+	if _, err := newFlowHandler(config, nil).buildAuthURL("random-state", "", nil); !errors.Is(err, ErrInvalidConfiguration) {
+		t.Errorf("buildAuthURL() error = %v, want ErrInvalidConfiguration", err)
 	}
 }
 

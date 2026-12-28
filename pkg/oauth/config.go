@@ -259,6 +259,10 @@ func (c *Config) validateAuthorizationCode() error {
 	if c.Provider.AuthURL() == "" {
 		return fmt.Errorf("%w: auth_url required for authorization code flow", ErrInvalidConfiguration)
 	}
+	if strings.Contains(c.Provider.AuthURL(), "#") {
+		// RFC 6749 section 3.1: the parameters would land behind the "#".
+		return fmt.Errorf("%w: auth_url must not have a fragment", ErrInvalidConfiguration)
+	}
 	if c.Provider.TokenURL() == "" {
 		return fmt.Errorf("%w: token_url required for authorization code flow", ErrInvalidConfiguration)
 	}

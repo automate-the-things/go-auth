@@ -847,11 +847,40 @@ func (f *flowHandler) buildAuthURL(state string, codeChallenge string, additiona
 		params.Set(key, value)
 	}
 
-	authURL := f.config.Provider.AuthURL()
-	if strings.Contains(authURL, "?") {
-		return authURL + "&" + params.Encode(), nil
+	return mergeAuthQuery(f.config.Provider.AuthURL(), params)
+}
+
+// mergeAuthQuery adds params to endpoint, the authorization endpoint, whose own
+// query RFC 6749 section 3.1 says must be kept, and in which no parameter may
+// appear twice. A parameter of params replaces every part of the endpoint's
+// query whose name, once decoded (max%5Fage is max_age), is the same; every
+// other part stays byte for byte and in its order, also one whose name cannot
+// be decoded, and empty parts (an endpoint ending in ? or &) are left out. An
+// endpoint with a fragment, which RFC 6749 forbids and behind which the
+// parameters would land, is refused.
+func mergeAuthQuery(endpoint string, params url.Values) (string, error) {
+	if strings.Contains(endpoint, "#") {
+		return "", fmt.Errorf("%w: auth_url must not have a fragment", ErrInvalidConfiguration)
 	}
-	return authURL + "?" + params.Encode(), nil
+	base, query, _ := strings.Cut(endpoint, "?")
+	var parts []string
+	for _, part := range strings.Split(query, "&") {
+		if part == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(part, "=")
+		if decoded, err := url.QueryUnescape(name); err == nil && params.Has(decoded) {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	if encoded := params.Encode(); encoded != "" {
+		parts = append(parts, encoded)
+	}
+	if len(parts) == 0 {
+		return base, nil
+	}
+	return base + "?" + strings.Join(parts, "&"), nil
 }
 
 // requestBody is a form body assembled in locked memory, readable only while
