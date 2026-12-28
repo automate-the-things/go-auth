@@ -400,7 +400,7 @@ func TestSBOM_MissingLicenceFails(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "out")
 			out, err := f.run("make", "--no-print-directory", "sbom",
 				"VERSION="+sbomVersion, "SBOM_DIR="+dir)
-			mustFail(t, out, err, "no licence found for: "+dep+"\n")
+			mustFail(t, out, err, "no license found for: "+dep+"\n")
 			assertNoSBOM(t, dir)
 		})
 	}
