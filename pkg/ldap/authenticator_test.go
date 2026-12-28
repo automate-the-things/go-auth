@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,34 +257,38 @@ func (h hookConn) Bind(username, password string) error {
 }
 
 func TestAuthenticate_InvalidCredentialsAfterContextEndIsNotARefusal(t *testing.T) {
+	// Each context ends inside the user bind, not on a clock, so a slow runner
+	// cannot end it before Authenticate reaches the bind.
 	tests := []struct {
 		name string
-		ctx  func() (context.Context, context.CancelFunc)
-		// end makes the context end while the bind is under way.
-		end func(ctx context.Context, cancel context.CancelFunc)
+		// ctx returns a live context and a function that ends it.
+		ctx  func() (context.Context, func())
+		want error
 	}{
 		{
 			name: "cancel",
-			ctx:  func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
-			end:  func(_ context.Context, cancel context.CancelFunc) { cancel() },
+			ctx: func() (context.Context, func()) {
+				ctx, cancel := context.WithCancel(context.Background())
+				return ctx, cancel
+			},
+			want: context.Canceled,
 		},
 		{
 			name: "deadline",
-			ctx: func() (context.Context, context.CancelFunc) {
-				return context.WithTimeout(context.Background(), 10*time.Millisecond)
+			ctx: func() (context.Context, func()) {
+				ctx := newEndableCtx()
+				return ctx, func() { ctx.end(context.DeadlineExceeded) }
 			},
-			end: func(ctx context.Context, _ context.CancelFunc) { <-ctx.Done() },
+			want: context.DeadlineExceeded,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			refused := resultErr(ldap.LDAPResultInvalidCredentials)
-			ctx, cancel := tt.ctx()
-			defer cancel()
-			conn := hookConn{
-				fakeConn: &fakeConn{bindErrs: []error{refused}},
-				onBind:   func() { tt.end(ctx, cancel) },
-			}
+			ctx, end := tt.ctx()
+			defer end()
+			fake := &fakeConn{bindErrs: []error{refused}}
+			conn := hookConn{fakeConn: fake, onBind: end}
 			auth, err := NewAuthenticator("ldap://example.com:389",
 				WithUserDNTemplate("cn=%s,dc=example,dc=com"),
 				WithDialContext(func(context.Context) (ldapConn, error) { return conn, nil }))
@@ -293,11 +298,17 @@ func TestAuthenticate_InvalidCredentialsAfterContextEndIsNotARefusal(t *testing.
 			t.Cleanup(func() { _ = auth.Close() })
 
 			err = auth.Authenticate(ctx, "alice", pw(t, "pass"))
+			if len(fake.binds) != 1 {
+				t.Fatalf("binds = %d, want the user bind to be reached (error %v)", len(fake.binds), err)
+			}
 			if errors.Is(err, ErrInvalidCredentials) {
 				t.Fatalf("error = %v, a bind that ends after the context must not match ErrInvalidCredentials", err)
 			}
-			if !errors.Is(err, refused) {
-				t.Fatalf("error = %v, want it to wrap the go-ldap error", err)
+			if !errors.Is(err, refused) || !ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
+				t.Fatalf("error = %v, want it to keep the go-ldap error with code 49", err)
+			}
+			if !errors.Is(ctx.Err(), tt.want) {
+				t.Fatalf("ctx.Err() = %v, want the bind to have ended the context with %v", ctx.Err(), tt.want)
 			}
 			want := stepError(ctx, "user bind", refused)
 			if err.Error() != want.Error() || errors.Is(err, ctx.Err()) != errors.Is(want, ctx.Err()) {
@@ -305,6 +316,37 @@ func TestAuthenticate_InvalidCredentialsAfterContextEndIsNotARefusal(t *testing.
 			}
 		})
 	}
+}
+
+// endableCtx is a context that ends only when end is called, with the error
+// end is given, so a test can end it at an exact step.
+type endableCtx struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+	mu   sync.Mutex
+	err  error
+}
+
+func newEndableCtx() *endableCtx {
+	return &endableCtx{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *endableCtx) Done() <-chan struct{} { return c.done }
+
+func (c *endableCtx) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *endableCtx) end(err error) {
+	c.once.Do(func() {
+		c.mu.Lock()
+		c.err = err
+		c.mu.Unlock()
+		close(c.done)
+	})
 }
 
 func TestAuthenticate_InvalidCredentialsDuringCloseIsNotARefusal(t *testing.T) {
