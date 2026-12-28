@@ -29,9 +29,12 @@ package ci_test
 // the module, "path:Name type right-hand side", generic or naming another alias,
 // so a change behind a name, at any depth, fails too.
 //
-// The packages are type-checked with go/types, from source, with the files a
-// build on this platform compiles, so names resolve as the compiler resolves
-// them: imports by path, aliases, instantiations, method values and method
+// The packages are type-checked with go/types, from source, once for each build
+// in scanBuilds (cgo on, cgo on with the pkcs11 tag, cgo off), and the entries
+// of the builds are taken together. A non-test file under pkg/ that no scanned
+// build compiles, for another platform or another tag, fails the scan. cgo is
+// not run, so no C toolchain or header is needed. Names resolve as the
+// compiler resolves them: imports by path, aliases, instantiations, method values and method
 // expressions. A type error under pkg/, or a type the scan cannot classify,
 // fails it.
 //
@@ -54,6 +57,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -688,6 +692,67 @@ func Use(c Checker) {}
 	}
 }
 
+// TestStringCredentialScannerBuilds holds that the scan reads every build the
+// module supports, and fails on a file under pkg/ that none of them compiles.
+func TestStringCredentialScannerBuilds(t *testing.T) {
+	got, err := collectStringSignatures(writeModule(t, map[string]string{
+		"g/g.go":        "package g\n",
+		"g/g_pkcs11.go": "//go:build pkcs11 && cgo\n\npackage g\n\nfunc Login(pin string) {}\n",
+		"g/g_nocgo.go":  "//go:build !cgo\n\npackage g\n\nfunc Plain(host string) {}\n",
+		"g/g_cgo.go":    "//go:build cgo\n\npackage g\n\nfunc Plain(host string) {}\n",
+	}))
+	if err != nil {
+		t.Fatalf("scan fixture: %v", err)
+	}
+	want := map[string]int{
+		"pkg/g/g_pkcs11.go:Login param1=pin string": 1,
+		"pkg/g/g_cgo.go:Plain param1=host string":   1,
+		"pkg/g/g_nocgo.go:Plain param1=host string": 1,
+	}
+	if diff := diffSiteCounts(want, got); diff != "" {
+		t.Errorf("scanner missed a build:\n%s", diff)
+	}
+
+	_, err = collectStringSignatures(writeModule(t, map[string]string{
+		"g/g.go":       "package g\n",
+		"g/g_plan9.go": "package g\n\nfunc Other(host string) {}\n",
+		"g/g_never.go": "//go:build never\n\npackage g\n",
+	}))
+	for _, name := range []string{"pkg/g/g_plan9.go", "pkg/g/g_never.go"} {
+		if err == nil || !strings.Contains(err.Error(), name+": no scanned build compiles it") {
+			t.Errorf("want a problem naming %s, got %v", name, err)
+		}
+	}
+}
+
+// TestStringCredentialScannerConstraintDefinitions holds that a change of a
+// named constraint's type terms, or of a constraint it embeds, changes the
+// entries.
+func TestStringCredentialScannerConstraintDefinitions(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": "package g\n\n" + src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	for _, tc := range []struct{ name, before, after string }{
+		{"the constraint", "type Input interface{ ~string }\n\nfunc F[T Input](v T) {}\n",
+			"type Input interface{ ~string | ~[]string }\n\nfunc F[T Input](v T) {}\n"},
+		{"an embedded constraint", "type base interface{ ~string }\n\ntype Input interface{ base }\n\nfunc F[T Input](v T) {}\n",
+			"type base interface{ ~string | ~[]string }\n\ntype Input interface{ base }\n\nfunc F[T Input](v T) {}\n"},
+		{"an alias in the constraint", "type text = string\n\ntype Input interface{ ~text }\n\nfunc F[T Input](v T) {}\n",
+			"type text = []string\n\ntype Input interface{ ~text }\n\nfunc F[T Input](v T) {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if diffSiteCounts(scan(tc.before), scan(tc.after)) == "" {
+				t.Errorf("the constraint changed, the entries did not: %v", scan(tc.after))
+			}
+		})
+	}
+}
+
 // TestStringCredentialScannerExpansion holds that a generic type whose methods
 // instantiate it deeper each time ends the scan with an error, whatever kind
 // of type carries the type argument.
@@ -753,15 +818,108 @@ func collectStringSignatures(root string) (map[string]int, error) {
 		return nil, err
 	}
 	module := filepath.Dir(root)
-	listed, err := listPackages(module, "./"+filepath.Base(root)+"/...")
+
+	// Each build is scanned on its own, in parallel; an entry that several
+	// builds have counts once.
+	type result struct {
+		found    map[string]int
+		files    map[string]bool
+		problems []string
+		err      error
+	}
+	results := make([]result, len(scanBuilds))
+	var wg sync.WaitGroup
+	for i, build := range scanBuilds {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := &results[i]
+			r.found, r.files, r.problems, r.err = scanBuildSignatures(root, build)
+		}()
+	}
+	wg.Wait()
+
+	found, compiled, problems := map[string]int{}, map[string]bool{}, map[string][]string{}
+	for i, r := range results {
+		if r.err != nil {
+			return nil, fmt.Errorf("build %s: %w", scanBuilds[i].name, r.err)
+		}
+		for key, n := range r.found {
+			found[key] = max(found[key], n)
+		}
+		for file := range r.files {
+			compiled[file] = true
+		}
+		for _, p := range r.problems {
+			problems[p] = append(problems[p], scanBuilds[i].name)
+		}
+	}
+	var list []string
+	for p, builds := range problems {
+		list = append(list, fmt.Sprintf("%s (build %s)", p, strings.Join(builds, ", ")))
+	}
+	// So that the list of builds cannot go stale: every file under root is
+	// compiled by one of them.
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); name == "testdata" || (strings.HasPrefix(name, ".") && path != root) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") && !compiled[path] {
+			list = append(list, relTo(module, path)+": no scanned build compiles it")
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	loader := &typeLoader{root: root, module: module, listed: listed, byDir: map[string]*listedPackage{}, checked: map[string]*types.Package{}}
+	if len(list) > 0 {
+		sort.Strings(list)
+		return nil, fmt.Errorf("cannot resolve the exported API:\n%s", strings.Join(list, "\n"))
+	}
+	return found, nil
+}
+
+// scanBuild is one build of the module: whether cgo is on, and its tags.
+type scanBuild struct {
+	name, tags string
+	cgo        bool
+}
+
+// scanBuilds are the builds this module supports. A file under pkg/ that none
+// of them compiles fails the scan, so a new build cannot go unscanned.
+var scanBuilds = []scanBuild{
+	{name: "cgo", cgo: true},
+	{name: "cgo+pkcs11", tags: "pkcs11", cgo: true},
+	{name: "nocgo"},
+}
+
+// scanBuildSignatures scans one build: its entries, the files under root it
+// compiles, and its problems.
+func scanBuildSignatures(root string, build scanBuild) (map[string]int, map[string]bool, []string, error) {
+	module := filepath.Dir(root)
+	listed, err := listPackages(module, "./"+filepath.Base(root)+"/...", build)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	loader := &typeLoader{root: root, module: module, build: build, listed: listed, byDir: map[string]*listedPackage{}, checked: map[string]*types.Package{}}
 	var paths []string
+	files := map[string]bool{}
 	for p, lp := range listed {
 		loader.byDir[lp.Dir] = lp
-		if within(root, lp.Dir) {
+		if !within(root, lp.Dir) {
+			continue
+		}
+		for _, name := range append(append([]string{}, lp.GoFiles...), lp.CgoFiles...) {
+			files[filepath.Join(lp.Dir, name)] = true
+		}
+		// A package this build compiles no file of is another build's.
+		if len(lp.GoFiles)+len(lp.CgoFiles) > 0 || lp.Error == nil {
 			paths = append(paths, p)
 		}
 	}
@@ -814,15 +972,11 @@ func collectStringSignatures(root string) (map[string]int, error) {
 		}
 	}
 
-	if len(scan.problems) > 0 {
-		problems := make([]string, 0, len(scan.problems))
-		for p := range scan.problems {
-			problems = append(problems, p)
-		}
-		sort.Strings(problems)
-		return nil, fmt.Errorf("cannot resolve the exported API:\n%s", strings.Join(problems, "\n"))
+	problems := make([]string, 0, len(scan.problems))
+	for p := range scan.problems {
+		problems = append(problems, p)
 	}
-	return scan.found, nil
+	return scan.found, files, problems, nil
 }
 
 // listedPackage is what go list reports of a package.
@@ -838,13 +992,16 @@ type listedPackage struct {
 }
 
 // listPackages lists the packages that match pattern in module, and every
-// package they import, with the files a cgo build compiles. Listing compiles
+// package they import, with the files build compiles. Listing compiles
 // nothing, so no C toolchain or header is needed.
-func listPackages(module, pattern string) (map[string]*listedPackage, error) {
-	cmd := exec.Command("go", "list", "-e", "-deps",
+func listPackages(module, pattern string, build scanBuild) (map[string]*listedPackage, error) {
+	cmd := exec.Command("go", "list", "-e", "-deps", "-tags="+build.tags,
 		"-json=ImportPath,Dir,GoFiles,CgoFiles,ImportMap,Standard,Module,Error", pattern)
 	cmd.Dir = module
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=1")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if build.cgo {
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=1")
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -863,7 +1020,8 @@ func listPackages(module, pattern string) (map[string]*listedPackage, error) {
 }
 
 // typesFset holds the positions of every package checked, and depCache the
-// packages outside the module, which are the same in every scan.
+// packages outside the module, which are the same in every scan of one build:
+// they are cached by build and directory, so builds do not mix their files.
 var (
 	typesFset = token.NewFileSet()
 	depCache  = struct {
@@ -875,6 +1033,7 @@ var (
 // typeLoader type-checks the listed packages from source, on demand.
 type typeLoader struct {
 	root, module string
+	build        scanBuild
 	listed       map[string]*listedPackage
 	byDir        map[string]*listedPackage
 	checked      map[string]*types.Package
@@ -911,7 +1070,7 @@ func (l *typeLoader) load(path string) (*types.Package, error) {
 	shared := lp.Standard || (lp.Module != nil && !lp.Module.Main)
 	if shared {
 		depCache.Lock()
-		pkg := depCache.pkgs[lp.Dir]
+		pkg := depCache.pkgs[l.build.name+"\x00"+lp.Dir]
 		depCache.Unlock()
 		if pkg != nil {
 			l.checked[path] = pkg
@@ -956,7 +1115,7 @@ func (l *typeLoader) load(path string) (*types.Package, error) {
 	l.checked[path] = pkg
 	if shared {
 		depCache.Lock()
-		depCache.pkgs[lp.Dir] = pkg
+		depCache.pkgs[l.build.name+"\x00"+lp.Dir] = pkg
 		depCache.Unlock()
 	}
 	return pkg, nil
@@ -1431,6 +1590,14 @@ func (s *signatureScan) constraintHasString(t types.Type, seen map[types.Type]bo
 		if s.constraintHasString(iface.EmbeddedType(i), seen) {
 			found = true
 		}
+	}
+	// A named constraint of the module has its definition as an entry, as a
+	// named type has, so a change of its type terms is a new entry. A
+	// dependency's constraint stays named only.
+	if n, ok := types.Unalias(t).(*types.Named); ok && found && s.inRoot(n.Origin().Obj()) {
+		o := n.Origin()
+		key := s.rel(o.Obj().Pos()) + ":" + o.Obj().Name() + " type " + types.TypeString(o.Underlying(), s.qualifier)
+		s.found[key] = 1
 	}
 	return found
 }
