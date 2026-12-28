@@ -30,9 +30,12 @@
   followed by network failures on the retries or by the HTTP client's own
   timeout (`Config.Timeout`) while a retry or the 4xx reply itself is read
   (the newest reply decides, across redirects too), a 200 reply that carries
-  an `error`, an invalid, undecodable or oversized document, and a context
-  that was canceled or ran out of time now reach the callers of `GetUserInfo`
-  and `ValidateIDToken` ([#133]).
+  an `error`, an invalid, undecodable or oversized document, a 200 reply whose
+  gzip data cannot be decoded (a bad header or checksum, corrupt deflate data,
+  or a gzip stream that ends early, which cannot be told apart from a broken
+  connection), and a context that was canceled or ran out of time now reach
+  the callers of `GetUserInfo` and `ValidateIDToken`. A plain reply whose
+  connection breaks still counts as a network failure ([#133]).
 - `pkg/oauth`: a token, introspection, userinfo or discovery reply longer
   than 1 MiB is refused without being parsed. The error matches the
   endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
