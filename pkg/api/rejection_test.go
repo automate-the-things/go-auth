@@ -603,7 +603,7 @@ func TestRejection_MissingInputIsNotRejection(t *testing.T) {
 	accepting := func(t *testing.T) Backend {
 		return Backend{Name: BackendPAM, Handler: pamHandler(t, nil)}
 	}
-	cancelled, cancel := context.WithCancel(context.Background())
+	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	tests := []struct {
@@ -625,11 +625,11 @@ func TestRejection_MissingInputIsNotRejection(t *testing.T) {
 		{"no backends", func(t *testing.T) error {
 			return (&Service{}).Login(context.Background(), LoginRequest{Username: "user", Password: sealed(t, "password")})
 		}, ErrNoBackends},
-		{"cancelled before the login", func(t *testing.T) error {
+		{"canceled before the login", func(t *testing.T) error {
 			svc := &Service{backends: []Backend{accepting(t)}}
-			return svc.Login(cancelled, LoginRequest{Username: "user", Password: sealed(t, "password")})
+			return svc.Login(canceled, LoginRequest{Username: "user", Password: sealed(t, "password")})
 		}, context.Canceled},
-		{"cancelled during the login", func(t *testing.T) error {
+		{"canceled during the login", func(t *testing.T) error {
 			return pamAttempt(context.Canceled)(t).login(t, BackendPAM)
 		}, context.Canceled},
 		{"YubiKey without an OTP", func(t *testing.T) error {
