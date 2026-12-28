@@ -356,22 +356,16 @@ func recordMalformed(ctx context.Context) {
 }
 
 // requestEnded reports whether req was canceled or ran out of time. The HTTP
-// client's own timeout can end the request through req.Cancel just before its
-// context reports the same deadline, with an error that names neither.
+// client's own timeout can end the request just before its context, which has
+// the same deadline, reports it, with an error that names neither. The deadline
+// is thus compared with the time as well.
 func requestEnded(req *http.Request) bool {
 	ctx := req.Context()
 	if ctx.Err() != nil {
 		return true
 	}
-	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-		return true
-	}
-	select {
-	case <-req.Cancel: // a nil channel never ends the select
-		return true
-	default:
-		return false
-	}
+	deadline, ok := ctx.Deadline()
+	return ok && !time.Now().Before(deadline)
 }
 
 // afterReply adds the newest recorded reply, if any, to err, whose text is
