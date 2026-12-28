@@ -54,10 +54,19 @@ type TokenValidationConfig struct {
 	// IntrospectionURL is the URL to the OAuth introspection endpoint.
 	IntrospectionURL string
 
-	// Audience specifies the expected audience claim (optional).
+	// Audience specifies the expected audience claim (optional). A JWT must
+	// carry it in aud. An introspection reply that supplies aud must contain
+	// it, so a supplied empty value ([], "" or [""]) is refused, and so is
+	// "aud": null. A reply without the aud member is accepted, because RFC
+	// 7662 makes the member optional. Add "aud" to RequiredClaims to refuse
+	// such a reply.
 	Audience string
 
-	// Issuer specifies the expected issuer claim (optional).
+	// Issuer specifies the expected issuer claim (optional). A JWT must carry
+	// it in iss. An introspection reply that supplies iss must carry it, so a
+	// supplied "" or null is refused. A reply without the iss member is
+	// accepted, because RFC 7662 makes the member optional. Add "iss" to
+	// RequiredClaims to refuse such a reply.
 	Issuer string
 
 	// ClockSkew allows for clock drift between systems.
@@ -249,6 +258,10 @@ func (c *Config) validateAuthorizationCode() error {
 	}
 	if c.Provider.AuthURL() == "" {
 		return fmt.Errorf("%w: auth_url required for authorization code flow", ErrInvalidConfiguration)
+	}
+	if strings.Contains(c.Provider.AuthURL(), "#") {
+		// RFC 6749 section 3.1: the parameters would land behind the "#".
+		return fmt.Errorf("%w: auth_url must not have a fragment", ErrInvalidConfiguration)
 	}
 	if c.Provider.TokenURL() == "" {
 		return fmt.Errorf("%w: token_url required for authorization code flow", ErrInvalidConfiguration)

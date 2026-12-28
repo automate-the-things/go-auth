@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -28,14 +27,14 @@ type sealedUserInfo struct {
 // locked pages would be a memory-exhaustion path for anyone able to present
 // distinct access tokens.
 type userInfoClient struct {
-	httpClient      *http.Client
+	httpClient      HTTPClient
 	config          *Config
 	cache           *sealedLRU
 	discoveryClient *discoveryClient
 }
 
 // newUserInfoClient creates a new UserInfo client.
-func newUserInfoClient(httpClient *http.Client, config *Config, discoveryClient *discoveryClient) *userInfoClient {
+func newUserInfoClient(httpClient HTTPClient, config *Config, discoveryClient *discoveryClient) *userInfoClient {
 	maxSize := defaultUserInfoCacheMaxSize
 	if config.OIDC != nil && config.OIDC.UserInfo.CacheMaxSize > 0 {
 		maxSize = config.OIDC.UserInfo.CacheMaxSize
@@ -68,7 +67,7 @@ func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken enclave.By
 	}
 
 	// Get UserInfo endpoint URL
-	userInfoURL, err := c.getUserInfoEndpoint(ctx, issuer)
+	userInfoURL, fromDiscovery, err := c.getUserInfoEndpoint(ctx, issuer)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +77,7 @@ func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken enclave.By
 	}
 
 	// Fetch UserInfo
-	userInfo, err := c.fetchUserInfo(ctx, userInfoURL, accessToken)
+	userInfo, err := c.fetchUserInfo(ctx, userInfoURL, fromDiscovery, accessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -91,8 +90,10 @@ func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken enclave.By
 	return userInfo, nil
 }
 
-// fetchUserInfo makes the HTTP request to the UserInfo endpoint.
-func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, accessToken enclave.ByteAccess) (*UserInfo, error) {
+// fetchUserInfo makes the HTTP request to the UserInfo endpoint. fromDiscovery
+// reports that userInfoURL came from the discovery document, a provider's
+// reply: no error text then holds any part of it, as redactURL describes.
+func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, fromDiscovery bool, accessToken enclave.ByteAccess) (*UserInfo, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -108,6 +109,11 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, userInfoURL, nil)
 	if err != nil {
+		if fromDiscovery {
+			// The parser's error quotes the URL.
+			return nil, fmt.Errorf("%w: failed to create request: %w", ErrOIDCUserInfoFailed,
+				&redactedError{text: "the discovery document's userinfo endpoint is not a valid URL", err: err})
+		}
 		return nil, fmt.Errorf("%w: failed to create request: %v", ErrOIDCUserInfoFailed, err)
 	}
 
@@ -124,25 +130,39 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 	// Execute request
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: request failed: %v", ErrOIDCUserInfoFailed, err)
+		if fromDiscovery {
+			err = redactURL(err)
+		}
+		return nil, fmt.Errorf("%w: request failed: %w", ErrOIDCUserInfoFailed, err)
 	}
 	defer resp.Body.Close()
 
 	// Check status code
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("%w: unexpected status %d: %s", ErrOIDCUserInfoFailed, resp.StatusCode, string(body))
+		return nil, readStatusError(ErrOIDCUserInfoFailed, resp)
+	}
+
+	body, _, err := readReply(ErrOIDCInvalidUserInfo, resp)
+	if err != nil {
+		return nil, err
+	}
+	defer enclave.Wipe(body)
+
+	// An error member fails the request before the claims are looked at. It is
+	// read on its own, so that a malformed claim cannot hide it.
+	if err := errorInReply(ErrOIDCUserInfoFailed, http.StatusOK, body); err != nil {
+		return nil, err
 	}
 
 	// Parse response
 	var userInfo UserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse response: %v", ErrOIDCInvalidUserInfo, err)
+	if err := json.Unmarshal(body, &userInfo); err != nil {
+		return nil, undecodableError(ErrOIDCInvalidUserInfo, http.StatusOK)
 	}
 
 	// Validate that sub claim is present
 	if userInfo.Subject == "" {
-		return nil, fmt.Errorf("%w: missing sub claim", ErrOIDCInvalidUserInfo)
+		return nil, fmt.Errorf("%w: status %d: missing sub claim", ErrOIDCInvalidUserInfo, http.StatusOK)
 	}
 
 	// Custom is filled only by a "custom" object in the response. Without one it
@@ -154,23 +174,25 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 	return &userInfo, nil
 }
 
-// getUserInfoEndpoint determines the UserInfo endpoint URL.
-func (c *userInfoClient) getUserInfoEndpoint(ctx context.Context, issuer string) (string, error) {
+// getUserInfoEndpoint determines the UserInfo endpoint URL. fromDiscovery
+// reports that it came from the discovery document and not from the caller's
+// configuration.
+func (c *userInfoClient) getUserInfoEndpoint(ctx context.Context, issuer string) (endpoint string, fromDiscovery bool, err error) {
 	// Try provider's UserInfoURL() method first
 	if providerURL := c.config.Provider.UserInfoURL(); providerURL != "" {
-		return providerURL, nil
+		return providerURL, false, nil
 	}
 
 	// Fall back to discovery document
 	if c.discoveryClient != nil {
 		discovery, err := c.discoveryClient.getDiscovery(ctx, issuer)
 		if err != nil {
-			return "", fmt.Errorf("%w: failed to get discovery document: %v", ErrOIDCUserInfoFailed, err)
+			return "", false, fmt.Errorf("%w: failed to get discovery document: %w", ErrOIDCUserInfoFailed, err)
 		}
-		return discovery.UserInfoEndpoint, nil
+		return discovery.UserInfoEndpoint, true, nil
 	}
 
-	return "", fmt.Errorf("%w: userinfo endpoint not available", ErrOIDCUserInfoFailed)
+	return "", false, fmt.Errorf("%w: userinfo endpoint not available", ErrOIDCUserInfoFailed)
 }
 
 // getFromCache retrieves a copy of cached UserInfo if available and not

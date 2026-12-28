@@ -81,6 +81,10 @@ var (
 	// ErrOIDCNonceNotFound indicates the nonce was not found in the store.
 	ErrOIDCNonceNotFound = errors.New("oauth: nonce not found")
 
+	// ErrOIDCNonceStoreClosed indicates a nonce was requested after the
+	// authenticator was closed.
+	ErrOIDCNonceStoreClosed = errors.New("oauth: nonce store is closed")
+
 	// ErrOIDCInvalidAtHash indicates at_hash validation failed.
 	ErrOIDCInvalidAtHash = errors.New("oauth: invalid at_hash")
 

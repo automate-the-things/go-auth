@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,6 +33,7 @@ type tokenValidator struct {
 	config     *Config
 	httpClient HTTPClient
 	jwks       keyfunc.Keyfunc
+	stopJWKS   context.CancelFunc // ends the key refresh goroutine
 	jwksMu     sync.RWMutex
 }
 
@@ -108,6 +108,17 @@ func (v *tokenValidator) validateJWT(ctx context.Context, token enclave.ByteAcce
 // boundary: tokenString is the residue copy validateJWT and the OIDC validator
 // make for golang-jwt, and must not be taken from anywhere else.
 func (v *tokenValidator) validateJWTString(ctx context.Context, tokenString string) (*TokenClaims, error) {
+	jwks, err := v.keySet()
+	if err != nil {
+		return nil, err
+	}
+	return v.validateJWTWith(jwks, tokenString)
+}
+
+// keySet returns the key set as it is now. A Close that comes later does not
+// change the returned value, so a caller that needs the key set more than once
+// takes it once; after Close the key set is gone and keySet fails.
+func (v *tokenValidator) keySet() (keyfunc.Keyfunc, error) {
 	v.jwksMu.RLock()
 	jwks := v.jwks
 	v.jwksMu.RUnlock()
@@ -115,7 +126,11 @@ func (v *tokenValidator) validateJWTString(ctx context.Context, tokenString stri
 	if jwks == nil {
 		return nil, fmt.Errorf("%w: jwks not initialized", ErrJWKSFetchFailed)
 	}
+	return jwks, nil
+}
 
+// validateJWTWith validates a JWT with the key set jwks, taken by keySet.
+func (v *tokenValidator) validateJWTWith(jwks keyfunc.Keyfunc, tokenString string) (*TokenClaims, error) {
 	// Parse and validate the JWT
 	token, err := jwt.Parse(tokenString, jwks.Keyfunc, jwt.WithValidMethods(asymmetricJWTAlgorithms))
 
@@ -141,11 +156,8 @@ func (v *tokenValidator) validateJWTString(ctx context.Context, tokenString stri
 		return nil, fmt.Errorf("%w: invalid issuer", ErrInvalidToken)
 	}
 
-	// Validate audience if configured
-	if v.config.Validation.Audience != "" {
-		if !containsString(claims.Audience, v.config.Validation.Audience) {
-			return nil, fmt.Errorf("%w: invalid audience", ErrInvalidToken)
-		}
+	if err := v.checkAudience(claims.Audience); err != nil {
+		return nil, err
 	}
 
 	// Validate required claims
@@ -207,51 +219,92 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	// Execute request
 	resp, err := v.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrIntrospectionFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrIntrospectionFailed, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("%w: status %d: %s", ErrIntrospectionFailed, resp.StatusCode, string(body))
+		return nil, readStatusError(ErrIntrospectionFailed, resp)
 	}
 
-	// Parse introspection response
+	reply, _, err := readReply(ErrIntrospectionFailed, resp)
+	if err != nil {
+		return nil, err
+	}
+	defer enclave.Wipe(reply)
+
+	claims, err := v.introspectionClaims(reply)
+	var rejected *claimError
+	if errors.As(err, &rejected) {
+		// A claim of this reply refused the token: name the reply's status.
+		return nil, fmt.Errorf("%w: status %d: %s", rejected.sentinel, http.StatusOK, rejected.reason)
+	}
+	return claims, err
+}
+
+// introspectionClaims converts the body of an introspection reply with status
+// 200 to claims and checks them.
+func (v *tokenValidator) introspectionClaims(reply []byte) (*TokenClaims, error) {
+	// The verdict and the error member are read before, and apart from, the
+	// optional claims, so that a malformed claim cannot hide them. An error is
+	// a failed introspection, not a verdict on the token, unless the reply
+	// also says that the token is inactive. Then the token is refused, and
+	// the error keeps the status and the code.
+	var verdict struct {
+		Active *bool `json:"active"`
+	}
+	verdictErr := json.Unmarshal(reply, &verdict)
+	replyErr := errorInReply(ErrIntrospectionFailed, http.StatusOK, reply)
+	inactive := verdictErr == nil && verdict.Active != nil && !*verdict.Active
+	switch {
+	case inactive && replyErr != nil:
+		return nil, errorInReply(ErrInvalidToken, http.StatusOK, reply)
+	case replyErr != nil:
+		return nil, replyErr
+	case verdictErr != nil:
+		return nil, undecodableError(ErrIntrospectionFailed, http.StatusOK)
+	case inactive || verdict.Active == nil:
+		return nil, fmt.Errorf("%w: status %d: the token is not active", ErrInvalidToken, http.StatusOK)
+	}
+
 	var result struct {
-		Active        bool     `json:"active"`
-		Scope         string   `json:"scope"`
-		ClientID      string   `json:"client_id"`
-		Username      string   `json:"username"`
-		TokenType     string   `json:"token_type"`
-		Exp           int64    `json:"exp"`
-		Iat           int64    `json:"iat"`
-		Nbf           int64    `json:"nbf"`
-		Sub           string   `json:"sub"`
-		Aud           []string `json:"aud"`
-		Iss           string   `json:"iss"`
-		Jti           string   `json:"jti"`
-		Email         string   `json:"email"`
-		EmailVerified bool     `json:"email_verified"`
-		Name          string   `json:"name"`
+		Scope         string           `json:"scope"`
+		ClientID      string           `json:"client_id"`
+		Username      string           `json:"username"`
+		TokenType     string           `json:"token_type"`
+		Exp           int64            `json:"exp"`
+		Iat           int64            `json:"iat"`
+		Nbf           int64            `json:"nbf"`
+		Sub           string           `json:"sub"`
+		Aud           suppliedAudience `json:"aud"` // a string or an array (RFC 7662 section 2.2)
+		Iss           suppliedIssuer   `json:"iss"`
+		Jti           string           `json:"jti"`
+		Email         string           `json:"email"`
+		EmailVerified suppliedBool     `json:"email_verified"`
+		Name          string           `json:"name"`
+	}
+	if err := json.Unmarshal(reply, &result); err != nil {
+		return nil, undecodableError(ErrIntrospectionFailed, http.StatusOK)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrIntrospectionFailed, err)
-	}
-
-	if !result.Active {
-		return nil, ErrInvalidToken
+	// RFC 7662 makes iss optional, so an absent iss is accepted. A supplied
+	// one, even "" or null, must be the configured issuer: hybrid validation
+	// falls back here for a JWT whose issuer it refused.
+	if result.Iss.supplied && v.config.Validation.Issuer != "" && result.Iss.value != v.config.Validation.Issuer {
+		return nil, &claimError{sentinel: ErrInvalidToken, reason: "invalid issuer"}
 	}
 
 	// Convert to TokenClaims
 	claims := &TokenClaims{
 		Subject:       result.Sub,
-		Issuer:        result.Iss,
-		Audience:      result.Aud,
+		Issuer:        result.Iss.value,
+		Audience:      result.Aud.values,
 		Email:         result.Email,
-		EmailVerified: result.EmailVerified,
+		EmailVerified: result.EmailVerified.value,
 		Name:          result.Name,
 		Custom:        make(map[string]interface{}),
+
+		emailVerifiedSupplied: result.EmailVerified.supplied,
 	}
 
 	if result.Username != "" && claims.Subject == "" {
@@ -274,6 +327,14 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 		claims.Scopes = splitScopes(result.Scope)
 	}
 
+	// RFC 7662 makes aud optional, so an absent aud is accepted. A supplied one,
+	// even [], "", [""] or null, must contain the configured audience.
+	if result.Aud.supplied {
+		if err := v.checkAudience(claims.Audience); err != nil {
+			return nil, err
+		}
+	}
+
 	// Validate required claims
 	if err := v.validateRequiredClaims(claims); err != nil {
 		return nil, err
@@ -282,20 +343,112 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 	return claims, nil
 }
 
+// suppliedAudience is the aud member of an introspection reply. supplied is
+// set whenever the member is present, null included, so that an empty value
+// is told apart from an absent one.
+type suppliedAudience struct {
+	values   jwt.ClaimStrings
+	supplied bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for null
+// too, since the field is not a pointer.
+func (a *suppliedAudience) UnmarshalJSON(data []byte) error {
+	// encoding/json decodes a repeated member into the same field, so an
+	// earlier occurrence must not survive a later one.
+	a.supplied = true
+	a.values = nil
+	if string(data) == "null" {
+		return nil
+	}
+	return a.values.UnmarshalJSON(data)
+}
+
+// suppliedIssuer is the iss member of an introspection reply. supplied is set
+// whenever the member is present, null included, so that an empty value is
+// told apart from an absent one.
+type suppliedIssuer struct {
+	value    string
+	supplied bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for null
+// too, since the field is not a pointer.
+func (i *suppliedIssuer) UnmarshalJSON(data []byte) error {
+	// encoding/json decodes a repeated member into the same field, so an
+	// earlier occurrence must not survive a later one.
+	i.supplied = true
+	i.value = ""
+	if string(data) == "null" {
+		return nil
+	}
+	return json.Unmarshal(data, &i.value)
+}
+
+// suppliedBool is a bool member of an introspection reply, such as
+// email_verified. supplied is set only for a bool value, so that an absent or
+// null member is told apart from an explicit false.
+type suppliedBool struct {
+	value    bool
+	supplied bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for null
+// too, since the field is not a pointer. A value that is neither a bool nor
+// null fails the decoding, as it did for a plain bool field.
+func (b *suppliedBool) UnmarshalJSON(data []byte) error {
+	// encoding/json decodes a repeated member into the same field, so the
+	// last occurrence decides, a null one included.
+	b.supplied = false
+	b.value = false
+	if string(data) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(data, &b.value); err != nil {
+		return err
+	}
+	b.supplied = true
+	return nil
+}
+
+// claimError refuses a token by one of its claims. Its text is the sentinel's
+// and the reason, as for a JWT; the introspection path adds the reply's
+// status between them.
+type claimError struct {
+	sentinel error
+	reason   string
+}
+
+func (e *claimError) Error() string { return e.sentinel.Error() + ": " + e.reason }
+
+func (e *claimError) Unwrap() error { return e.sentinel }
+
+// checkAudience refuses an audience that does not contain the configured one.
+// Without a configured audience every audience passes.
+func (v *tokenValidator) checkAudience(audience []string) error {
+	if v.config.Validation.Audience != "" && !containsString(audience, v.config.Validation.Audience) {
+		return &claimError{sentinel: ErrInvalidToken, reason: "invalid audience"}
+	}
+	return nil
+}
+
 // initJWKS initializes the JWKS key set.
 func (v *tokenValidator) initJWKS(ctx context.Context) error {
 	if v.config.Validation.JWKSURL == "" {
 		return fmt.Errorf("jwks url is required")
 	}
 
-	// Create JWKS using the simple default method
+	// The key set refreshes itself in a goroutine that runs until ctx ends.
+	ctx, stop := context.WithCancel(ctx)
 	jwks, err := keyfunc.NewDefaultCtx(ctx, []string{v.config.Validation.JWKSURL})
 	if err != nil {
+		stop()
 		return err
 	}
 
 	v.jwksMu.Lock()
 	v.jwks = jwks
+	v.stopJWKS = stop
 	v.jwksMu.Unlock()
 
 	return nil
@@ -316,7 +469,7 @@ func (v *tokenValidator) validateRequiredClaims(claims *TokenClaims) error {
 		"iat":            !claims.IssuedAt.IsZero(),
 		"nbf":            !claims.NotBefore.IsZero(),
 		"email":          claims.Email != "",
-		"email_verified": true, // Always present (bool default is false)
+		"email_verified": claims.emailVerifiedSupplied, // an explicit false counts as present
 		"name":           claims.Name != "",
 	}
 
@@ -328,17 +481,20 @@ func (v *tokenValidator) validateRequiredClaims(claims *TokenClaims) error {
 	// Verify all required claims are present
 	for _, required := range v.config.Validation.RequiredClaims {
 		if !availableClaims[required] {
-			return fmt.Errorf("%w: missing required claim %s", ErrInvalidClaims, required)
+			return &claimError{sentinel: ErrInvalidClaims, reason: "missing required claim " + required}
 		}
 	}
 
 	return nil
 }
 
-// Close releases resources held by the validator.
+// Close stops the key refresh and drops the key set. It is idempotent.
 func (v *tokenValidator) Close() {
-	// The new keyfunc v3 API doesn't require explicit cleanup
 	v.jwksMu.Lock()
 	defer v.jwksMu.Unlock()
+
+	if v.stopJWKS != nil {
+		v.stopJWKS()
+	}
 	v.jwks = nil
 }
