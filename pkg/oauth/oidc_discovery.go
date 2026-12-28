@@ -99,7 +99,10 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	}
 
 	// Create request
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
+	// The retry transport records the status of every reply here, so that the
+	// newest one is known whatever error the HTTP client returns.
+	reqCtx, replies := withReplyRecorder(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, discoveryURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to create discovery request: %v", ErrOIDCDiscoveryFailed, err)
 	}
@@ -110,11 +113,11 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	resp, err := dc.httpClient.Do(req)
 	if err != nil {
 		err = fmt.Errorf("%w: failed to fetch discovery document: %w", ErrOIDCDiscoveryFailed, err)
-		// The network failed after the provider had replied to an earlier
-		// attempt. A refusal (4xx) as the newest reply is not transient,
-		// even though the last attempt failed in the network.
-		var after *afterReplyError
-		if errors.As(err, &after) && after.status >= 400 && after.status < 500 {
+		// The call failed after the provider had replied: a refusal (4xx) as
+		// the newest reply is not transient, also when a network failure or
+		// the HTTP client's own timeout ended a later attempt or the reading
+		// of that reply.
+		if status := replies.newest(); status >= 400 && status < 500 {
 			return nil, err
 		}
 		return nil, transientUnlessEnded(ctx, err)
@@ -162,9 +165,11 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 }
 
 // transientDiscoveryError marks a failed fetch that an expired cached document
-// may stand in for: a 5xx reply, or a network failure that no reply came
-// before or whose newest earlier reply was a 5xx. A 4xx, also one followed by
-// network failures, and an oversized reply are not transient. Its text and
+// may stand in for: a 5xx reply, or a network failure or the HTTP client's own
+// timeout that no reply came before or whose newest earlier reply was a 5xx.
+// A 4xx, also one followed by network failures or the client's timeout, and
+// an oversized reply are not transient. The newest status comes from the
+// replyRecorder of the request, not from the client's error. Its text and
 // errors.Is are those of the error it carries.
 type transientDiscoveryError struct {
 	err error
@@ -176,7 +181,8 @@ func (e *transientDiscoveryError) Unwrap() error { return e.err }
 
 // transientUnlessEnded marks err as transient unless ctx has ended: a caller
 // that canceled or ran out of time gets the error. The HTTP client's own
-// timeout leaves ctx alive and counts as a network failure.
+// timeout leaves ctx alive and counts as a network failure; the caller must
+// first rule out a 4xx as the newest reply.
 func transientUnlessEnded(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return err

@@ -462,20 +462,22 @@ func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 	}
 }
 
-// TestRoundTrip_LastReplyThroughHTTPClient checks that the newest reply's
-// status stays reachable with errors.As through the *url.Error that
-// http.Client wraps around the transport's error, with the same text as
-// before, and that the newest reply decides.
-func TestRoundTrip_LastReplyThroughHTTPClient(t *testing.T) {
+// TestRoundTrip_RecordsNewestStatus checks that the retry transport stores
+// the status of every reply in the request's replyRecorder, so that the
+// newest one is known behind the *url.Error of http.Client, also across a
+// redirect, and that the error text is the same as before.
+func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
 	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 	for name, tt := range map[string]struct {
-		statuses   []int
+		statuses   []int // http.StatusFound redirects to the same URL
 		wantStatus int
 		wantText   string
 	}{
-		"429":      {[]int{http.StatusTooManyRequests}, http.StatusTooManyRequests, "last reply: status 429; then: "},
-		"429, 503": {[]int{http.StatusTooManyRequests, http.StatusServiceUnavailable}, http.StatusServiceUnavailable, "last reply: status 503; then: "},
-		"503, 429": {[]int{http.StatusServiceUnavailable, http.StatusTooManyRequests}, http.StatusTooManyRequests, "last reply: status 429; then: "},
+		"429":                {[]int{http.StatusTooManyRequests}, http.StatusTooManyRequests, "last reply: status 429; then: "},
+		"429, 503":           {[]int{http.StatusTooManyRequests, http.StatusServiceUnavailable}, http.StatusServiceUnavailable, "last reply: status 503; then: "},
+		"503, 429":           {[]int{http.StatusServiceUnavailable, http.StatusTooManyRequests}, http.StatusTooManyRequests, "last reply: status 429; then: "},
+		"503, redirect, 429": {[]int{http.StatusServiceUnavailable, http.StatusFound, http.StatusTooManyRequests}, http.StatusTooManyRequests, "last reply: status 429; then: "},
+		"429, redirect, 503": {[]int{http.StatusTooManyRequests, http.StatusFound, http.StatusServiceUnavailable}, http.StatusServiceUnavailable, "last reply: status 503; then: "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -485,23 +487,31 @@ func TestRoundTrip_LastReplyThroughHTTPClient(t *testing.T) {
 					if attempt > len(tt.statuses) {
 						return nil, netErr
 					}
-					return &http.Response{StatusCode: tt.statuses[attempt-1], Body: io.NopCloser(strings.NewReader(""))}, nil
+					resp := &http.Response{StatusCode: tt.statuses[attempt-1], Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}
+					if resp.StatusCode == http.StatusFound {
+						resp.Header.Set("Location", "http://provider.test/moved")
+					}
+					return resp, nil
 				})}}
-				resp, err := client.Get("http://provider.test")
+				ctx, replies := withReplyRecorder(context.Background())
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://provider.test", nil)
+				if err != nil {
+					t.Fatalf("NewRequestWithContext() failed: %v", err)
+				}
+				resp, err := client.Do(req)
 				if err == nil {
 					resp.Body.Close()
-					t.Fatal("Get() succeeded, want the network error")
+					t.Fatal("Do() succeeded, want the network error")
 				}
 				var urlErr *url.Error
-				var after *afterReplyError
-				if !errors.As(err, &urlErr) || !errors.As(err, &after) {
-					t.Fatalf("Get() error = %v (%T), want a *url.Error around an *afterReplyError", err, err)
+				if !errors.As(err, &urlErr) || !errors.Is(err, netErr) {
+					t.Fatalf("Do() error = %v (%T), want a *url.Error with the network error reachable", err, err)
 				}
-				if after.status != tt.wantStatus || !errors.Is(err, netErr) {
-					t.Errorf("last reply status = %d, want %d and the network error reachable", after.status, tt.wantStatus)
+				if got := replies.newest(); got != tt.wantStatus {
+					t.Errorf("newest recorded status = %d, want %d", got, tt.wantStatus)
 				}
-				if want := tt.wantText + netErr.Error(); after.Error() != want {
-					t.Errorf("afterReplyError text = %q, want %q", after.Error(), want)
+				if want := tt.wantText + netErr.Error(); urlErr.Err.Error() != want {
+					t.Errorf("transport error text = %q, want %q", urlErr.Err.Error(), want)
 				}
 			})
 		})

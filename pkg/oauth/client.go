@@ -1,11 +1,13 @@
 package oauth
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -97,6 +99,11 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	for attempt := 1; ; attempt++ {
 		resp, err := t.base.RoundTrip(req)
+		if resp != nil {
+			// Recorded before the reply is drained or returned, so that a
+			// timeout while its body is read does not lose its status.
+			recordReplyStatus(ctx, resp.StatusCode)
+		}
 		if err == nil && !shouldRetry(resp) {
 			return resp, nil
 		}
@@ -104,7 +111,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, afterReply(lastReply, err)
 		}
 		if resp != nil {
-			lastReply = &afterReplyError{status: resp.StatusCode, description: drainReply(resp)}
+			lastReply = &afterReplyError{description: drainReply(resp)}
 		}
 
 		timer := time.NewTimer(backoff)
@@ -148,13 +155,12 @@ func drainReply(resp *http.Response) string {
 var errRetriedReply = errors.New("oauth: retried reply")
 
 // afterReplyError is the error of a request whose last attempt failed after
-// the provider had replied to an earlier one. It keeps the newest reply's
-// status, so that a caller can tell a refusal (4xx) from a failure on the
-// provider's side, and its description as replyStatus gives it; it unwraps to
-// the cause of the last attempt. http.Client wraps it in a *url.Error, which
-// errors.As passes through.
+// the provider had replied to an earlier one. Its text keeps the newest
+// reply's description as replyStatus gives it, and it unwraps to the cause of
+// the last attempt. A caller that must act on the newest status reads it from
+// a replyRecorder, not from this error: when http.Client's own timeout ends
+// the call, net/http replaces this error with one that keeps only its text.
 type afterReplyError struct {
-	status      int
 	description string
 	err         error
 }
@@ -171,7 +177,42 @@ func afterReply(lastReply *afterReplyError, err error) error {
 	if err == nil || lastReply == nil {
 		return err
 	}
-	return &afterReplyError{status: lastReply.status, description: lastReply.description, err: err}
+	return &afterReplyError{description: lastReply.description, err: err}
+}
+
+// replyRecorder keeps the status of the newest reply that retryTransport
+// received for a request whose context carries it, redirects and retries
+// included. It is safe for concurrent use. A client that does not use
+// retryTransport records nothing, and newest then returns 0.
+type replyRecorder struct {
+	mu     sync.Mutex
+	status int
+}
+
+// replyRecorderKey is the context key of a replyRecorder.
+type replyRecorderKey struct{}
+
+// withReplyRecorder returns a context that carries a new replyRecorder.
+func withReplyRecorder(ctx context.Context) (context.Context, *replyRecorder) {
+	rec := &replyRecorder{}
+	return context.WithValue(ctx, replyRecorderKey{}, rec), rec
+}
+
+// recordReplyStatus stores status in the replyRecorder of ctx, if any.
+func recordReplyStatus(ctx context.Context, status int) {
+	if rec, ok := ctx.Value(replyRecorderKey{}).(*replyRecorder); ok {
+		rec.mu.Lock()
+		rec.status = status
+		rec.mu.Unlock()
+	}
+}
+
+// newest returns the status of the newest recorded reply, or 0 when none was
+// recorded.
+func (r *replyRecorder) newest() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status
 }
 
 // shouldRetry determines if an HTTP response indicates a transient failure.
