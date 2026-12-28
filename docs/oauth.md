@@ -20,7 +20,7 @@ The `oauth` package provides OAuth 2.0 and OpenID Connect (OIDC) authentication 
 - Hybrid validation (JWT with introspection fallback)
 - Thread-safe, concurrent operation
 - Context-aware with proper cancellation
-- Configurable timeouts and retry logic
+- Configurable timeout, and [retries](#retries-and-timeouts) for transient failures
 - Every credential held in [go-enclave](https://github.com/jeremyhahn/go-enclave)
   locked memory — never a plaintext `string` (see
   [Credentials in locked memory](#credentials-in-locked-memory))
@@ -79,6 +79,8 @@ config := &oauth.Config{
 }
 
 auth, _ := oauth.NewAuthenticator(config)
+defer auth.Close() // destroys clientSecret
+
 password, _ := enclave.NewMemory(passwordBytes) // borrowed below
 defer password.Destroy()
 
@@ -97,6 +99,7 @@ config := &oauth.Config{
 }
 
 auth, _ := oauth.NewAuthenticator(config)
+defer auth.Close()
 
 // Step 1: Generate auth URL. The code verifier comes back in locked memory
 // and is destroyed by the exchange.
@@ -224,8 +227,8 @@ defer bearer.Destroy() // ValidateToken borrows it
 
 claims, err := auth.ValidateToken(ctx, bearer)
 if err != nil {
-    log.Printf("Invalid token: %v", err)
-    return
+    log.Printf("Token not accepted: %v", err) // see Error Handling
+    return err
 }
 
 fmt.Printf("User: %s (%s)\n", claims.Name, claims.Email)
@@ -310,6 +313,7 @@ auth, err := oauth.NewAuthenticator(config)
 if err != nil {
     log.Fatal(err)
 }
+defer auth.Close()
 
 // Generate authorization URL with PKCE
 state := generateRandomState() // Your CSRF token
@@ -348,7 +352,8 @@ The verifier is an `oauth.Verifier`, and it never yields its value by return.
 Single use is enforced rather than documented: the exchange takes the sealed
 value out under a lock before it opens or sends anything, so two goroutines
 racing on one login cannot both reach the token endpoint — the loser gets
-`ErrVerifierConsumed`.
+`ErrVerifierConsumed`. A failed exchange consumes the verifier too, so start a
+new login after one.
 
 An enclave is process memory and cannot be written to an out-of-process session
 store, and nothing exported reads a `Verifier`'s value back out — a Go string
@@ -364,7 +369,16 @@ verifier goes in, nothing comes back out.
 `redirect_uri`, `response_type`, `state`, `scope`, `code_challenge` or
 `code_challenge_method`. Silently overriding `code_challenge` would hand back a
 verifier that does not match the URL, and the flow would then fail at the token
-endpoint with nothing pointing at the cause. Those keys are rejected.
+endpoint with nothing pointing at the cause. Those keys are rejected with
+`ErrInvalidConfiguration`.
+
+With `OIDC.Enabled`, the values of `OIDC.ACRValues` are sent as `acr_values`,
+separated by spaces. An `acr_values` in `additionalParams` overrides them.
+
+The query of the provider's authorization endpoint is kept. When it already
+has a parameter that the library or `additionalParams` sets, the new value
+replaces it, so that parameter is sent once. `NewAuthenticator` refuses an
+authorization endpoint with a fragment (`#`) with `ErrInvalidConfiguration`.
 
 ### Credentials in locked memory
 
@@ -404,7 +418,7 @@ marked in the source:
   straight into enclaves without passing through a `string`. What remains is
   the transport's own copies of request and response bytes, the
   `Authorization` header for introspection (Basic) and UserInfo (Bearer), which
-  `net/http` carries only as a string, and the copy `io.ReadAll` makes of the
+  `net/http` carries only as a string, and the package's own copy of the
   response (wiped once the tokens are sealed out of it).
 - **JWT parse boundary.** golang-jwt parses only from a `string`, so a token
   validated as a JWT (`ValidateToken`, `ValidateIDToken`) is copied into one
@@ -584,16 +598,24 @@ err := service.Login(ctx, api.LoginRequest{
 **FlowTokenValidation:**
 - `Validation.JWKSURL` (required for `ValidationJWT` and `ValidationHybrid`)
 - `Validation.IntrospectionURL` and a live `ClientSecret` (required for `ValidationIntrospection`)
+- A live `ClientSecret` for `ValidationHybrid` with an `IntrospectionURL`. `NewAuthenticator` does not check this one: without the secret the fallback fails with `ErrCredentialUnavailable`
 
 **FlowClientCredentials:**
 - `ClientSecret` (a live `enclave.ByteAccess`)
+- A provider with a token endpoint
 
 **FlowPassword:**
 - `ClientSecret` (a live `enclave.ByteAccess`)
+- A provider with a token endpoint
 
 **FlowAuthorizationCode:**
 - `ClientSecret` (optional for public clients; nil for none)
 - `RedirectURL`
+- A provider with a token endpoint and an authorization endpoint without a fragment
+
+**Any flow with `OIDC.Enabled`:**
+- `Validation.Method`: every flow other than `FlowTokenValidation` must set it, or `NewAuthenticator` returns `ErrInvalidConfiguration`. `ValidateIDToken` checks signatures with the keys from `Validation.JWKSURL`, so it needs `ValidationJWT` or `ValidationHybrid` and that URL
+- An issuer, from `Validation.Issuer` or the provider, unless `OIDC.SkipDiscovery` is set. `OIDC.Discovery` is then required instead
 
 ### Optional Configuration
 
@@ -628,19 +650,120 @@ if err != nil {
         // Token is invalid or malformed
     case errors.Is(err, oauth.ErrExpiredToken):
         // Token has expired
+    case errors.Is(err, oauth.ErrInvalidClaims):
+        // A claim named in RequiredClaims is missing
     case errors.Is(err, oauth.ErrInvalidConfiguration):
         // Configuration error
     case errors.Is(err, enclave.ErrLockedMemoryUnavailable):
         // The process could not lock memory for a credential; fail closed
+    case errors.Is(err, oauth.ErrIntrospectionFailed):
+        // The provider refused, answered badly or could not be reached:
+        // this says nothing about the token
     default:
         // Other error
     }
 }
 ```
 
+Match errors with `errors.Is`, not by their text. One error can match several
+of the values below.
+
+### Retries and timeouts
+
+This applies to requests to the token, introspection, UserInfo and discovery
+endpoints:
+
+- A request is tried up to three times when the connection fails or the reply
+  has status 429 or 500 to 599. A failed connection is one that is refused or
+  broken, a host name that cannot be resolved, a timeout or a TLS failure.
+- Nothing else is retried: no other status, no reply that is not valid HTTP,
+  and no reply that breaks off while its body is read.
+- A retry sends the whole request again. A provider that failed after it
+  handled the first attempt can then refuse a single-use value, such as an
+  authorization code.
+- `Config.Timeout` limits all attempts of a request together, with the waits
+  between them. `OIDC.UserInfo.Timeout` limits a UserInfo request as well.
+- When the context ends, there is no further attempt. The error matches
+  `context.Canceled` or `context.DeadlineExceeded`, also when the context ends
+  while a reply is read. An expired `Config.Timeout` matches
+  `context.DeadlineExceeded` too; check `ctx.Err()` to tell the two apart.
+
+The JWKS key set is fetched separately, and these rules do not apply to it.
+`NewAuthenticator` does not fail when the JWKS endpoint cannot be reached: the
+failure is logged through `log/slog`, and until the keys are loaded a JWT fails
+with `ErrInvalidToken`.
+
+### What an error says about a reply
+
+An error built from a reply of one of these endpoints contains:
+
+- the HTTP status, 200 included. When a later attempt fails in the network,
+  the error still names the status of the last reply;
+- the reply's `error` code, but only when it is a registered OAuth or OpenID
+  Connect code or a known code of a preset provider. For any other value the
+  text says only that the code is unrecognized.
+
+`error_description` and other text of the reply never appear in the error. To
+see them, look in the provider's logs.
+
+A reply longer than 1 MiB is refused with the error of the operation, such as
+`ErrTokenExchangeFailed`. So is a reply with status 200 that cannot be decoded.
+
+### Token and flow errors
+
+| Error | When it comes |
+|---|---|
+| `ErrMissingToken` | The token to validate is nil, destroyed or blank, or `GetIdentityClaims` got a nil `Token` |
+| `ErrInvalidToken` | The JWT is malformed or not yet valid, its signature or key is not accepted, the issuer or audience is wrong, or introspection says the token is not active |
+| `ErrExpiredToken` | The JWT has expired |
+| `ErrInvalidClaims` | A claim named in `Validation.RequiredClaims` is missing |
+| `ErrIntrospectionFailed` | The introspection request failed, or its reply is an error or cannot be used |
+| `ErrJWKSFetchFailed` | `NewAuthenticator` could not set up the key set, because `Validation.JWKSURL` is empty or not a valid URL, or a JWT was validated after `Close` |
+| `ErrTokenExchangeFailed` | A client credentials, password, authorization code or refresh request failed, a required argument is missing, or the reply is an error or has no access token |
+| `ErrMalformedTokenResponse` | A token in the token endpoint's reply is not a JSON string; comes with `ErrTokenExchangeFailed` |
+| `ErrVerifierConsumed` | The PKCE verifier is nil, already used or destroyed; comes with `ErrTokenExchangeFailed` |
+| `ErrInvalidConfiguration` | `NewAuthenticator` or `CustomProvider` refused its configuration, `additionalParams` sets a reserved parameter, `NewVerifier` refused its value, or the method needs a setting that is missing |
+| `ErrFlowNotSupported` | `Config.Flow` is unknown, or the method belongs to another flow than the configured one |
+| `ErrCredentialUnavailable` | An enclave that a request needs is nil or destroyed, such as the client secret after `Close`; comes with the error of the operation |
+| `ErrCredentialChanged` | An enclave changed size while a request was built from it. This is a defect, not something to handle |
+| `ErrCacheClosed` | `Close` ran while `ValidateToken` or `GetUserInfo` was in progress, or before `GetUserInfo`, so the result could not be cached |
+
+`ErrProviderNotSupported` and `ErrRequestBodyReleased` are exported, but no
+function of the package returns them to a caller.
+
+### OpenID Connect errors
+
+| Error | When it comes |
+|---|---|
+| `ErrOIDCNotEnabled` | An OpenID Connect method was called without `OIDC.Enabled`, or `GetUserInfo` without `OIDC.UserInfo.Enabled` |
+| `ErrOIDCDiscoveryFailed` | The discovery document could not be fetched or decoded, or the reply has status 200 and an `error` member |
+| `ErrOIDCInvalidDiscovery` | The discovery document lacks a required member |
+| `ErrOIDCMissingIDToken` | The ID token is nil, destroyed or blank, or `GetIdentityClaims` got a token without one while `OIDC.RequireIDToken` is on |
+| `ErrOIDCInvalidIDToken` | The ID token is malformed, expired or not yet valid, its signature is not accepted, or its issuer, audience or `azp` is wrong |
+| `ErrOIDCInvalidNonce` | The nonce is missing on one side or does not match the ID token |
+| `ErrOIDCNonceNotFound` | The nonce did not come from this authenticator's `GenerateNonce`, was already used, or was removed after it expired |
+| `ErrOIDCNonceExpired` | The nonce is older than `OIDC.NonceLifetime` |
+| `ErrOIDCNonceStoreClosed` | `GenerateNonce` was called after `Close` while `OIDC.ValidateNonce` is on |
+| `ErrOIDCInvalidAtHash` | The `at_hash` claim does not match the access token, or could not be checked |
+| `ErrOIDCUnsupportedAtHashAlgorithm` | The ID token's algorithm has no hash for `at_hash`; comes with `ErrOIDCInvalidAtHash` |
+| `ErrOIDCAuthTimeTooOld` | The user's last login, the `auth_time` claim, is longer ago than the configuration allows |
+| `ErrOIDCInvalidACR` | `OIDC.RequireACR` is on and the `acr` claim is not one of `OIDC.ACRValues` |
+| `ErrOIDCUserInfoFailed` | The UserInfo request failed, or the reply has status 200 and an `error` member |
+| `ErrOIDCInvalidUserInfo` | The UserInfo reply has status 200 but could not be read or decoded, is too long, or has no `sub` |
+
+A discovery document is cached for `OIDC.DiscoveryCacheTTL` (default: 24
+hours). When it has expired and the new fetch fails because the connection
+failed or the provider replied with a 5xx, the expired document is used and
+there is no error. A 429, another 4xx, an invalid document and an ended context
+reach the caller. `RefreshDiscovery` always returns the error.
+
+`GetIdentityClaims` does not return an error of the UserInfo request: it goes on
+without those claims. Without an ID token the result then has no `Subject`, so
+check it.
+
 ## Security Best Practices
 
-1. **Always use TLS in production** - Enabled by default
+1. **Always use TLS in production** - Give every endpoint an `https` URL; certificates are verified by default
 2. **Use PKCE for authorization code flow** - Prevents code interception; take the verifier from `BuildAuthURLPKCE`, which keeps it in protected memory
 3. **Validate issuer and audience claims** - Prevents token misuse
 4. **Set appropriate clock skew** - Accounts for time drift (default: 60s)
@@ -651,7 +774,7 @@ if err != nil {
 
 ### Security Checklist
 
-- [ ] Use TLS in production (enabled by default)
+- [ ] Use TLS in production (`https` endpoint URLs; certificates are verified by default)
 - [ ] Validate issuer claim
 - [ ] Validate audience claim
 - [ ] Use PKCE for authorization code flow (`BuildAuthURLPKCE` / `ExchangeAuthorizationCodePKCE`)
@@ -693,13 +816,23 @@ if err != nil {
 defer auth.Close() // Releases JWKS and cache resources; destroys the client secret
 ```
 
+An authenticator cannot be used again after `Close`:
+
+- A request that needs the client secret fails with `ErrCredentialUnavailable`.
+- `ValidateToken` with `ValidationJWT` fails with `ErrJWKSFetchFailed`.
+- `GenerateNonce` fails with `ErrOIDCNonceStoreClosed` when `OIDC.ValidateNonce`
+  is on.
+
+`Close` does not destroy a `Token`, a `Verifier` or an enclave the caller lent.
+Destroy those yourself.
+
 ## Performance Considerations
 
 - **JWT validation** is faster than introspection (local vs remote)
 - **Caching** significantly reduces latency for repeated validations
 - **Hybrid validation** provides best balance of speed and reliability
 - **Connection pooling** is enabled by default (100 max idle connections)
-- **Retry logic** handles transient failures (3 attempts with exponential backoff)
+- **Retry logic** handles transient failures (3 attempts with exponential backoff; see [Retries and timeouts](#retries-and-timeouts))
 
 ## Testing
 
