@@ -275,8 +275,10 @@ func (a *Authenticator) ClearCache() {
 
 // Close releases resources held by the authenticator and destroys every
 // credential it owns: the client secret, the cached claims and the cached
-// UserInfo responses. Requests made after Close fail with
-// ErrCredentialUnavailable rather than going out without the client secret.
+// UserInfo responses. After Close, a request that needs the client secret fails
+// with ErrCredentialUnavailable rather than going out without it. Without a
+// configured client secret, Close does not stop code exchanges and refreshes:
+// they are still sent.
 func (a *Authenticator) Close() error {
 	if a.validator != nil {
 		a.validator.Close()

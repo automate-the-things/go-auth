@@ -29,7 +29,9 @@ type OIDCConfig struct {
 	// Default: 10 minutes
 	NonceLifetime time.Duration
 
-	// RequireIDToken causes token exchanges to fail if no ID token is returned.
+	// RequireIDToken makes GetIdentityClaims return ErrOIDCMissingIDToken for a
+	// token without an ID token. It does not affect token exchanges: they
+	// succeed without an ID token.
 	RequireIDToken bool
 
 	// ValidateAtHash enables at_hash validation in ID tokens.
