@@ -254,7 +254,7 @@ func (i *impl) Unlock(code string) {}
 	want := map[string]int{}
 	for _, key := range []string{
 		"Callback param1=otp string",
-		"Converted param1=otp string",
+		"Converted(pkg/a.Callback) param1=otp string",
 		"Dial param1=dial.param3=addr string",
 		"Dial param1=dial.param2=network string",
 		"Hook param1=pin string",
@@ -265,13 +265,13 @@ func (i *impl) Unlock(code string) {}
 		"Login param3=password string",
 		"Login param2=user string",
 		"Named result1=code string",
-		"Named2 param1=otp string",
+		"Named2(pkg/a.Callback) param1=otp string",
 		"Nested param2=cb.param1 string",
 		"Nested param1=m map[string]int",
 		"Nested param3=v ...string",
 		"Other param1=p pkg/b.PIN",
-		"Register param1=cb.param1=otp string",
-		"Remote param1=user string",
+		"Register param1=cb(pkg/a.Callback).param1=otp string",
+		"Remote(pkg/b.Handler) param1=user string",
 		"Reveal result1 string",
 		"Secret type string",
 		"Secrets type []pkg/a.Secret",
@@ -290,13 +290,13 @@ func (i *impl) Unlock(code string) {}
 	}
 	for _, key := range []string{
 		"Aliased param1=p pkg/b.PIN",
-		"AliasedCallback param1=h.param1=user string",
+		"AliasedCallback param1=h(pkg/b.Handler).param1=user string",
 		"AliasedInferred param1=pin string",
 		"Dotted param1=t pkg/d.Token",
-		"DottedCallback param1=cb.param1=secret string",
+		"DottedCallback param1=cb(pkg/d.Hook).param1=secret string",
 		"DottedInferred param1=code string",
-		"DottedNamed param1=secret string",
-		"Indirect param1=secret string",
+		"DottedNamed(pkg/d.Hook) param1=secret string",
+		"Indirect(pkg/d.Hook) param1=secret string",
 		"SameBase param1=k pkg/x/b.Key",
 	} {
 		want["pkg/c/c.go:"+key] = 1
@@ -320,7 +320,7 @@ func (i *impl) Unlock(code string) {}
 		"Login param1=user string",
 		"LoginExpr param3=password string",
 		"LoginExpr param2=user string",
-		"Register param1=cb.param1 string",
+		"Register param1=cb(pkg/f.Hook[string]).param1 string",
 		"client.Login param2=password string",
 		"client.Login param1=user string",
 	} {
@@ -683,6 +683,57 @@ func TestStringCredentialScannerAliases(t *testing.T) {
 		"pkg/g/g.go:Params type pkg/g.Inner":      1,
 		"pkg/g/g.go:Inner type map[string]string": 1,
 		"pkg/g/g.go:Box type map[string]T":        1,
+	}
+	if diff := diffSiteCounts(want, got); diff != "" {
+		t.Errorf("scanner found the wrong strings:\n%s", diff)
+	}
+}
+
+// TestStringCredentialScannerNamedCallbacks holds that a callback's own type
+// is in the key when it is a named type or an alias, at every depth: a callback
+// that changes to another named type with the same signature is a new entry.
+func TestStringCredentialScannerNamedCallbacks(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	const decls = "package g\n\ntype Login func(user string)\n\ntype Logout func(user string)\n\ntype Alias = func(user string)\n\n"
+	for _, tc := range []struct{ name, src, before, after string }{
+		{"named to named on a parameter", "func Register(cb %s) {}\n", "Login", "Logout"},
+		{"named to named on a result", "func Make() %s { return nil }\n", "Login", "Logout"},
+		{"literal to named", "func Register(cb %s) {}\n", "func(user string)", "Login"},
+		{"literal to named on a result", "func Make() %s { return nil }\n", "func(user string)", "Login"},
+		{"literal to alias", "func Register(cb %s) {}\n", "func(user string)", "Alias"},
+		{"alias to named", "func Register(cb %s) {}\n", "Alias", "Login"},
+		{"named in a callback", "func Register(cb func(inner %s)) {}\n", "Login", "Logout"},
+		{"named in a callback's result", "func Register(cb func() %s) {}\n", "Login", "Logout"},
+		{"named in a named callback", "type Outer func(inner %s)\n\nfunc Register(cb Outer) {}\n", "Login", "Logout"},
+		{"named on a variable", "var Handler %s\n", "Login", "Logout"},
+		{"literal to named on a variable", "var Handler %s\n", "func(user string)", "Login"},
+		{"named on an alias", "type Handler = %s\n", "Login", "Logout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := scan(decls + fmt.Sprintf(tc.src, tc.before))
+			after := scan(decls + fmt.Sprintf(tc.src, tc.after))
+			if diffSiteCounts(before, after) == "" {
+				t.Errorf("the callback's type changed, the entries did not: %v", after)
+			}
+		})
+	}
+
+	got := scan("package g\n\ntype Login func(user string)\n\ntype Rec func(user string, next Rec)\n\ntype None func(n int)\n\n" +
+		"func Register(cb Login, r Rec, n None, f func(user string)) {}\n")
+	want := map[string]int{
+		"pkg/g/g.go:Login param1=user string":                           1,
+		"pkg/g/g.go:Rec param1=user string":                             1,
+		"pkg/g/g.go:Rec param2=next(pkg/g.Rec).param1=user string":      1,
+		"pkg/g/g.go:Register param1=cb(pkg/g.Login).param1=user string": 1,
+		"pkg/g/g.go:Register param2=r(pkg/g.Rec).param1=user string":    1,
+		"pkg/g/g.go:Register param4=f.param1=user string":               1,
 	}
 	if diff := diffSiteCounts(want, got); diff != "" {
 		t.Errorf("scanner found the wrong strings:\n%s", diff)
@@ -1349,7 +1400,7 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.recordForeign(s.at+" value", obj.Type())
 			} else if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
 				s.reach(obj.Type())
-				s.record(s.at, sig)
+				s.record(s.at+s.callbackName(obj.Type()), sig)
 			} else {
 				s.hasString(obj.Type(), map[types.Type]bool{})
 				if anonymousStruct(obj.Type()) {
@@ -1372,7 +1423,12 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.hasString(obj.Type(), map[types.Type]bool{})
 			} else if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
 				s.reach(obj.Type())
-				s.record(s.at, sig)
+				at := s.at
+				if a, ok := obj.Type().(*types.Alias); ok {
+					// An alias names what it stands for, as a callback does.
+					at += s.callbackName(a.Rhs())
+				}
+				s.record(at, sig)
 			}
 			t := types.Unalias(obj.Type())
 			n, ok := t.(*types.Named)
@@ -1573,6 +1629,17 @@ func receiver(m *types.Func) *types.Named {
 }
 
 // record records the strings in sig's parameters and results under function.
+// callbackName is what a callback of type t adds to its key: its own type in
+// parentheses when that is a named type or an alias, so a change to another
+// type with the same signature is a new entry, and nothing for a literal
+// function type, which is its parameters and results.
+func (s *signatureScan) callbackName(t types.Type) string {
+	if _, literal := t.(*types.Signature); literal {
+		return ""
+	}
+	return "(" + types.TypeString(t, s.qualifier) + ")"
+}
+
 func (s *signatureScan) record(function string, sig *types.Signature) {
 	s.addSignature(function, "", sig, map[*types.Signature]bool{})
 }
@@ -1642,6 +1709,7 @@ func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple
 		}
 		if cb, ok := v.Type().Underlying().(*types.Signature); ok {
 			s.reach(v.Type())
+			value += s.callbackName(v.Type())
 			if !seen[cb] { // a recursive function type
 				seen[cb] = true
 				s.addSignature(function, prefix+value+".", cb, seen)
