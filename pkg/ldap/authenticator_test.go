@@ -244,17 +244,115 @@ func TestAuthenticate_OtherFailuresAreNotRefusals(t *testing.T) {
 	}
 }
 
-func TestInputValidation(t *testing.T) {
-	auth, err := NewAuthenticator("ldap://example.com:389")
+// hookConn runs onBind before each bind of the fake connection.
+type hookConn struct {
+	*fakeConn
+	onBind func()
+}
+
+func (h hookConn) Bind(username, password string) error {
+	h.onBind()
+	return h.fakeConn.Bind(username, password)
+}
+
+func TestAuthenticate_InvalidCredentialsAfterContextEndIsNotARefusal(t *testing.T) {
+	tests := []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+		// end makes the context end while the bind is under way.
+		end func(ctx context.Context, cancel context.CancelFunc)
+	}{
+		{
+			name: "cancel",
+			ctx:  func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
+			end:  func(_ context.Context, cancel context.CancelFunc) { cancel() },
+		},
+		{
+			name: "deadline",
+			ctx: func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), 10*time.Millisecond)
+			},
+			end: func(ctx context.Context, _ context.CancelFunc) { <-ctx.Done() },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			refused := resultErr(ldap.LDAPResultInvalidCredentials)
+			ctx, cancel := tt.ctx()
+			defer cancel()
+			conn := hookConn{
+				fakeConn: &fakeConn{bindErrs: []error{refused}},
+				onBind:   func() { tt.end(ctx, cancel) },
+			}
+			auth, err := NewAuthenticator("ldap://example.com:389",
+				WithUserDNTemplate("cn=%s,dc=example,dc=com"),
+				WithDialContext(func(context.Context) (ldapConn, error) { return conn, nil }))
+			if err != nil {
+				t.Fatalf("NewAuthenticator error: %v", err)
+			}
+			t.Cleanup(func() { _ = auth.Close() })
+
+			err = auth.Authenticate(ctx, "alice", pw(t, "pass"))
+			if errors.Is(err, ErrInvalidCredentials) {
+				t.Fatalf("error = %v, a bind that ends after the context must not match ErrInvalidCredentials", err)
+			}
+			if !errors.Is(err, refused) {
+				t.Fatalf("error = %v, want it to wrap the go-ldap error", err)
+			}
+			want := stepError(ctx, "user bind", refused)
+			if err.Error() != want.Error() || errors.Is(err, ctx.Err()) != errors.Is(want, ctx.Err()) {
+				t.Fatalf("error = %v, want what main gives a step that ended with the context: %v", err, want)
+			}
+		})
+	}
+}
+
+func TestAuthenticate_InvalidCredentialsDuringCloseIsNotARefusal(t *testing.T) {
+	refused := resultErr(ldap.LDAPResultInvalidCredentials)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	conn := &fakeConn{bindErrs: []error{refused}}
+	auth, err := NewAuthenticator("ldap://example.com:389",
+		WithUserDNTemplate("cn=%s,dc=example,dc=com"),
+		WithDialContext(func(context.Context) (ldapConn, error) {
+			close(entered)
+			<-release
+			return conn, nil
+		}))
 	if err != nil {
 		t.Fatalf("NewAuthenticator error: %v", err)
 	}
 
-	if err := auth.Authenticate(context.Background(), "user", pw(t, "pass")); !errors.Is(err, ErrMissingTemplate) {
-		t.Fatalf("expected ErrMissingTemplate, got %v", err)
+	password := pw(t, "pass")
+	callErr := make(chan error, 1)
+	go func() { callErr <- auth.Authenticate(context.Background(), "alice", password) }()
+	<-entered
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- auth.Close() }()
+	waitForPendingClose(auth)
+	close(release)
+
+	err = <-callErr
+	if errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("error = %v, a bind that ends during Close must not match ErrInvalidCredentials", err)
+	}
+	if !errors.Is(err, refused) || err.Error() != stepError(context.Background(), "user bind", refused).Error() {
+		t.Fatalf("error = %v, want the user bind error that main gives", err)
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestInputValidation(t *testing.T) {
+	if err := new(Authenticator).Authenticate(context.Background(), "user", pw(t, "pass")); !errors.Is(err, ErrMissingTemplate) {
+		t.Fatalf("zero Authenticator: expected ErrMissingTemplate, got %v", err)
 	}
 
-	auth.userDNTemplate = "cn=%s,dc=example,dc=com"
+	auth, err := NewAuthenticator("ldap://example.com:389", WithUserDNTemplate("cn=%s,dc=example,dc=com"))
+	if err != nil {
+		t.Fatalf("NewAuthenticator error: %v", err)
+	}
 	if err := auth.Authenticate(context.Background(), "", pw(t, "pass")); err == nil {
 		t.Fatalf("expected error for empty username")
 	}

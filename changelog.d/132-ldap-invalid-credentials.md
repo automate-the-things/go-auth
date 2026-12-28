@@ -2,7 +2,8 @@
 
 - `pkg/ldap`: `ErrInvalidCredentials` tells a user bind that the directory
   refused with result code 49 from every other failure. A refused
-  service-account bind does not match it ([#132]).
+  service-account bind does not match it, and neither does a code 49 that
+  arrives after the context ended or once `Close` has begun ([#132]).
 
 ### Changed
 
