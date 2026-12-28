@@ -869,6 +869,75 @@ func TestStringCredentialScannerCallbackArgs(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerSilentArgs holds that a string held only in the
+// type arguments of an instantiated type, where no signature shows it, is an
+// entry: Hook[int] changed to Hook[string] for type Hook[T any] func() is new.
+func TestStringCredentialScannerSilentArgs(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	const types = "type Hook[T any] func()\n\ntype Alias[T any] = func()\n\ntype Box[T any] struct{ V T }\n\n" +
+		"type Iface[T any] interface{ Get() }\n\ntype Two[A, B any] func()\n\ntype G[T any] string\n\n" +
+		"type Getter[T any] struct{}\n\nfunc (Getter[T]) Get() (v T) { return }\n\n" +
+		"type client[T any] struct{}\n\nfunc (*client[T]) Login() {}\n\n"
+	t.Run("the example: one entry for string, none for int", func(t *testing.T) {
+		before := scan("package g\n\n" + types + "func Register(h Hook[int]) {}\n")
+		after := scan("package g\n\n" + types + "func Register(h Hook[string]) {}\n")
+		if len(before) != 0 || len(after) != 1 {
+			t.Fatalf("want no entry, then one: %v, %v", before, after)
+		}
+		if _, ok := after["pkg/g/g.go:Register param1=h pkg/g.Hook[string]"]; !ok {
+			t.Errorf("wrong entry: %v", after)
+		}
+	})
+	for _, decl := range []string{
+		"func Register(h Hook[[]%s]) {}",
+		"func Register(h Hook[Box[%s]]) {}",
+		"func Register(h Hook[Iface[%s]]) {}",
+		"func Register(h Two[int, %s]) {}",
+		"func Make() Hook[%s] { return nil }",
+		"func Register(h Alias[%s]) {}",
+		"func Outer(cb func(h Hook[%s])) {}",
+		"func Outer(cb func() Hook[%s]) {}",
+		"func Outer(cb Hook[Hook[%s]]) {}",
+		"func Slice(hs []Hook[%s]) {}",
+		"func Map(m map[int]Hook[%s]) {}",
+		"func Pointer(h *Hook[%s]) {}",
+		"func Chan(c chan Hook[%s]) {}",
+		"var Public Hook[%s]",
+		"var Public Alias[%s]",
+		"var Public []Hook[%s]",
+		"type Public Hook[%s]",
+		"type Public = Hook[%s]",
+		"type Public = Alias[%s]",
+		"type Public Box[%s]",
+		"type Public = Box[%s]",
+		"type Public Iface[%s]",
+		"type Public = []Hook[%s]",
+		"type Public = func(h Hook[%s])",
+		"type Inner = Hook[%s]\n\ntype Public Inner",
+		"type Public struct{ Getter[%s] }",
+		"func New() *client[%s] { return nil }",
+		"const Public G[%s] = \"x\"",
+	} {
+		t.Run(decl, func(t *testing.T) {
+			before := scan("package g\n\n" + types + strings.ReplaceAll(decl, "%s", "int") + "\n")
+			after := scan("package g\n\n" + types + strings.ReplaceAll(decl, "%s", "string") + "\n")
+			if len(after) == 0 {
+				t.Fatalf("no entry")
+			}
+			if diffSiteCounts(before, after) == "" {
+				t.Errorf("the type argument changed, the entries did not: %v", after)
+			}
+		})
+	}
+}
+
 // TestStringCredentialScannerNamedCallbacks holds that a callback's own type
 // is in the key when it is a named type or an alias, at every depth: a callback
 // that changes to another named type with the same signature is a new entry.
@@ -1580,6 +1649,8 @@ type signatureScan struct {
 	// Box[client] for type Public Box[client]: its type arguments are not
 	// in the underlying type's methods.
 	rhs map[*types.TypeName]types.Type
+	// quiet: hasString only answers, and defines and reaches nothing.
+	quiet bool
 }
 
 func (s *signatureScan) rel(pos token.Pos) string {
@@ -1606,6 +1677,9 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.recordForeign(s.at+" value", obj.Type())
 			} else if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
 				s.reach(obj.Type())
+				if s.silentString(obj.Type(), sig) {
+					s.found[s.at+" value "+types.TypeString(obj.Type(), s.qualifier)]++
+				}
 				s.record(s.at+s.callbackName(obj.Type()), sig)
 			} else {
 				// A variable that is or holds a string: its own entry, with
@@ -1620,7 +1694,13 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 			}
 		case *types.Const:
 			// A constant of a type of root: its methods are callable on it.
+			// A constant's own string is a value, not an API: it has no
+			// entry, except a string in its type's type arguments, which the
+			// type's basic underlying type does not show.
 			s.hasString(obj.Type(), map[types.Type]bool{})
+			if s.typeArgs(types.Unalias(obj.Type())) {
+				s.found[s.at+" value "+types.TypeString(obj.Type(), s.qualifier)]++
+			}
 		case *types.TypeName:
 			switch t := obj.Type().(type) {
 			case *types.Named:
@@ -1642,14 +1722,18 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 			}
 			t := types.Unalias(obj.Type())
 			n, ok := t.(*types.Named)
-			_, isSig := t.Underlying().(*types.Signature)
 			switch {
 			case !ok:
 				// An alias of a type that is not named: walked as a variable
 				// of that type is, so the types of root inside it are reached
 				// and a dependency's methods are not listed. Only an anonymous
 				// struct has methods to list under the alias's name.
-				if !isSig {
+				// An alias of a function literal type is listed above by
+				// its parameters and results; an alias of an instantiated
+				// generic alias of one, as Hook[string] for type Hook[T any]
+				// = func(), has its own entry when only its type arguments
+				// hold the string.
+				if sig, _ := t.Underlying().(*types.Signature); sig == nil || !s.asks(sig) {
 					s.hasString(obj.Type(), map[types.Type]bool{})
 				}
 				if anonymousStruct(t) {
@@ -1661,9 +1745,12 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				case *types.Struct, *types.Interface, *types.Signature:
 					// Fields are out of scope; methods and signatures are
 					// listed above. The type arguments it is declared with
-					// are walked, as a parameter's are.
-					if rhs, ok := types.Unalias(s.rhs[obj]).(*types.Named); ok {
-						s.typeArgs(rhs)
+					// are walked, as a parameter's are, and when one is built
+					// from string, what it is declared as is an entry, since
+					// neither the methods nor the signature name it.
+					if s.typeArgs(types.Unalias(s.rhs[obj])) {
+						s.hasString(s.rhs[obj], map[types.Type]bool{}) // an alias's entry
+						s.found[s.at+" type "+types.TypeString(s.rhs[obj], s.qualifier)] = 1
 					}
 				default:
 					// A container, pointer or basic type: what it holds.
@@ -1675,10 +1762,18 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 					// arguments, are not listed under its own name.
 					s.methods(rel, name, t)
 				}
-				switch n.Underlying().(type) {
-				case *types.Struct, *types.Interface, *types.Signature:
-					// As for a defined type above.
-					s.typeArgs(n)
+				switch u := n.Underlying().(type) {
+				case *types.Signature:
+					// The signature is listed above under a key that names
+					// the instantiated type; when it shows no string, the
+					// alias's own entry names what it stands for.
+					if s.silentString(n, u) {
+						s.hasString(obj.Type(), map[types.Type]bool{})
+					}
+				case *types.Struct, *types.Interface:
+					// As for a defined type above: the alias's own entry
+					// names the instantiated type.
+					s.hasString(obj.Type(), map[types.Type]bool{})
 				default:
 					// A container, pointer or basic type: the alias's own
 					// entry names what it stands for.
@@ -1689,11 +1784,42 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 	}
 }
 
-// typeArgs walks the type arguments of n, as hasString walks a parameter's.
-func (s *signatureScan) typeArgs(n *types.Named) {
-	for i := range n.TypeArgs().Len() {
-		s.hasString(n.TypeArgs().At(i), map[types.Type]bool{})
+// typeArgs walks the type arguments of t, a named type or an alias, as
+// hasString walks a parameter's, and reports whether one is built from string.
+func (s *signatureScan) typeArgs(t types.Type) bool {
+	var args *types.TypeList
+	switch t := t.(type) {
+	case *types.Named:
+		args = t.TypeArgs()
+	case *types.Alias:
+		args = t.TypeArgs()
 	}
+	found := false
+	for i := range args.Len() {
+		if s.hasString(args.At(i), map[types.Type]bool{}) {
+			found = true
+		}
+	}
+	return found
+}
+
+// silentString reports whether a callback type t is built from string only
+// where its signature does not show it: in its type arguments, as Hook[string]
+// for type Hook[T any] func(). Its instantiated type is then the entry. When
+// the signature shows a string, its keys name the instantiated type already,
+// so a changed type argument is a new entry without a second listing.
+func (s *signatureScan) silentString(t types.Type, sig *types.Signature) bool {
+	// The signature is only asked, quietly: walking it would define the named
+	// callbacks in it, which the signature's own keys name already.
+	return !s.asks(sig) && s.hasString(t, map[types.Type]bool{})
+}
+
+// asks is hasString without its entries: it defines and reaches nothing.
+func (s *signatureScan) asks(t types.Type) bool {
+	quiet := s.quiet
+	s.quiet = true
+	defer func() { s.quiet = quiet }()
+	return s.hasString(t, map[types.Type]bool{})
 }
 
 // anonymousStruct reports whether t is a struct literal type or a pointer to
@@ -1725,6 +1851,9 @@ func (s *signatureScan) listed(n *types.Named) bool {
 // consumer can still call them. It is kept as a type, with its type arguments,
 // and those are walked.
 func (s *signatureScan) reach(t types.Type) {
+	if s.quiet {
+		return
+	}
 	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || !s.inRoot(n.Obj()) || s.listed(n) {
 		return
@@ -1946,6 +2075,9 @@ func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple
 		}
 		if cb, ok := v.Type().Underlying().(*types.Signature); ok {
 			s.reach(v.Type())
+			if s.silentString(v.Type(), cb) {
+				s.found[function+" "+prefix+value+" "+typ]++
+			}
 			value += s.callbackName(v.Type())
 			if !seen[cb] { // a recursive function type
 				seen[cb] = true
@@ -2110,7 +2242,7 @@ func (s *signatureScan) constraintHasString(t types.Type, seen map[types.Type]bo
 	// A named constraint of the module has its definition as an entry, as a
 	// named type has, so a change of its type terms is a new entry. A
 	// dependency's constraint stays named only.
-	if n, ok := types.Unalias(t).(*types.Named); ok && found && s.inRoot(n.Origin().Obj()) {
+	if n, ok := types.Unalias(t).(*types.Named); ok && found && !s.quiet && s.inRoot(n.Origin().Obj()) {
 		o := n.Origin()
 		key := s.rel(o.Obj().Pos()) + ":" + o.Obj().Name() + " type " + types.TypeString(o.Underlying(), s.qualifier)
 		s.found[key] = 1
@@ -2123,7 +2255,7 @@ func (s *signatureScan) constraintHasString(t types.Type, seen map[types.Type]bo
 // its type, so a change behind the name is a new entry too.
 func (s *signatureScan) define(n *types.Named) {
 	o := n.Origin()
-	if !s.inRoot(o.Obj()) {
+	if s.quiet || !s.inRoot(o.Obj()) {
 		return
 	}
 	key := s.rel(o.Obj().Pos()) + ":" + o.Obj().Name() + " type " + types.TypeString(o.Underlying(), s.qualifier)
@@ -2141,7 +2273,7 @@ func (s *signatureScan) define(n *types.Named) {
 // right-hand side may name another alias, which is followed in turn.
 func (s *signatureScan) defineAlias(a *types.Alias) {
 	o := a.Origin()
-	if !s.inRoot(o.Obj()) {
+	if s.quiet || !s.inRoot(o.Obj()) {
 		return
 	}
 	key := s.rel(o.Obj().Pos()) + ":" + o.Obj().Name() + " type " + types.TypeString(o.Rhs(), s.qualifier)
