@@ -121,6 +121,13 @@ func discoveryStallAuthenticator(t *testing.T) (*Authenticator, <-chan struct{},
 // endpoint is served by discovery, and the server's URL, which is the issuer.
 func discoveryAuthenticator(t *testing.T, discovery http.HandlerFunc) (*Authenticator, string) {
 	t.Helper()
+	return discoveryAuthenticatorWithTimeout(t, discovery, 0)
+}
+
+// discoveryAuthenticatorWithTimeout is discoveryAuthenticator with timeout as
+// the HTTP client's own timeout; 0 keeps the default.
+func discoveryAuthenticatorWithTimeout(t *testing.T, discovery http.HandlerFunc, timeout time.Duration) (*Authenticator, string) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
 			w.WriteHeader(http.StatusNotFound)
@@ -144,6 +151,7 @@ func discoveryAuthenticator(t *testing.T, discovery http.HandlerFunc) (*Authenti
 		ClientID:     "test-client",
 		ClientSecret: sealedForTest(t, "test-secret"),
 		Flow:         FlowTokenValidation,
+		Timeout:      timeout,
 		Validation: TokenValidationConfig{
 			Method:           ValidationIntrospection,
 			IntrospectionURL: server.URL + "/introspect",
@@ -228,6 +236,44 @@ func hangUp(t *testing.T) http.HandlerFunc {
 		}
 		conn.Close()
 	}
+}
+
+// stallUntil answers no request: it holds each until the request or the test
+// ends, the latter when done is closed.
+func stallUntil(done <-chan struct{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}
+}
+
+// stallBody sends status and the start of a JSON body, then holds the rest
+// until the request or the test ends, the latter when done is closed.
+func stallBody(status int, done <-chan struct{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		w.Write([]byte(`{"error":"temporarily_unavailable",`))
+		w.(http.Flusher).Flush()
+		stallUntil(done)(w, r)
+	}
+}
+
+// clientTimeoutDiscovery returns an Authenticator whose HTTP client times out
+// after a short while and whose discovery replies are steps, given a channel
+// that is closed when the test ends, and its issuer. The channel is closed
+// before the server is, so that no stalled handler outlives the test.
+func clientTimeoutDiscovery(t *testing.T, steps func(done <-chan struct{}) []http.HandlerFunc) (*Authenticator, string) {
+	t.Helper()
+	// Well above the first retry wait (100ms), so that the timeout ends a
+	// stalled attempt; the outcome is the same if it ends a wait instead.
+	const clientTimeout = 500 * time.Millisecond
+	done := make(chan struct{})
+	auth, issuer := discoveryAuthenticatorWithTimeout(t, replySequence(steps(done)...), clientTimeout)
+	t.Cleanup(func() { close(done) }) // runs before the server's Close
+	return auth, issuer
 }
 
 // expiredDiscovery caches an expired discovery document for issuer whose
@@ -361,18 +407,86 @@ func TestDiscoveryExpiredCache(t *testing.T) {
 	}
 }
 
+// TestDiscoveryExpiredCache_ClientTimeout covers a discovery fetch that the
+// HTTP client's own timeout ends while the cached document has expired, with
+// the real default client. net/http then replaces the transport's error with
+// one that keeps only its text, yet a 4xx as the newest reply, also one whose
+// body stalls, still reaches the caller; after a 503, or with no reply at
+// all, the expired document is used.
+func TestDiscoveryExpiredCache_ClientTimeout(t *testing.T) {
+	calls := map[string]func(ctx context.Context, auth *Authenticator, issuer string) error{
+		"GetUserInfo": func(ctx context.Context, auth *Authenticator, _ string) error {
+			_, err := auth.GetUserInfo(ctx, sealedForTest(t, "access-token"))
+			return err
+		},
+		"ValidateIDToken": func(ctx context.Context, auth *Authenticator, issuer string) error {
+			idToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": issuer, "sub": "u"}).SignedString([]byte("test-key-for-hs256-at-least-32-bytes"))
+			if err != nil {
+				t.Fatalf("signing the ID token: %v", err)
+			}
+			_, err = auth.ValidateIDToken(ctx, sealedForTest(t, idToken), "", nil)
+			return err
+		},
+	}
+	cases := map[string]struct {
+		steps    func(done <-chan struct{}) []http.HandlerFunc
+		wantUsed bool
+	}{
+		"429 then a stalled retry": {steps: func(done <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{statusReply(http.StatusTooManyRequests, `{"error":"temporarily_unavailable"}`), stallUntil(done)}
+		}},
+		"429 whose body stalls": {steps: func(done <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{stallBody(http.StatusTooManyRequests, done)}
+		}},
+		"503 then a stalled retry": {steps: func(done <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`), stallUntil(done)}
+		}, wantUsed: true},
+		"a stall with no earlier reply": {steps: func(done <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{stallUntil(done)}
+		}, wantUsed: true},
+	}
+	for callName, call := range calls {
+		for name, tt := range cases {
+			t.Run(callName+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				auth, issuer := clientTimeoutDiscovery(t, tt.steps)
+				expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
+
+				err := call(context.Background(), auth, issuer)
+				if tt.wantUsed {
+					// The stale document is used, so the call fails later,
+					// never on discovery.
+					if errors.Is(err, ErrOIDCDiscoveryFailed) {
+						t.Errorf("%s() error = %v, want the stale document used", callName, err)
+					}
+					return
+				}
+				// Whether net/http rewrites the error into its timeout text
+				// races between the client's timer and the request's
+				// deadline, so only the outcome is checked.
+				if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+					t.Errorf("%s() error = %v, want ErrOIDCDiscoveryFailed", callName, err)
+				}
+			})
+		}
+	}
+}
+
 // TestDiscoveryExpiredCache_NoBearerAfterA4xx checks that GetUserInfo, when
-// discovery gets a 429 and then network failures, sends no request with the
-// bearer token to the userinfo endpoint of the expired document. After a 503
-// and network failures the expired document is used, which shows that the
-// recorder sees such a request.
+// discovery gets a 429 and then network failures or a retry that stalls until
+// the HTTP client's own timeout, sends no request with the bearer token to the
+// userinfo endpoint of the expired document. After a 503 the expired document
+// is used, which shows that the recorder sees such a request.
 func TestDiscoveryExpiredCache_NoBearerAfterA4xx(t *testing.T) {
 	for name, tt := range map[string]struct {
 		status   int
+		stall    bool // the retry stalls until the HTTP client's timeout
 		wantUsed bool
 	}{
 		"429 then network failures": {status: http.StatusTooManyRequests},
 		"503 then network failures": {status: http.StatusServiceUnavailable, wantUsed: true},
+		"429 then a stalled retry":  {status: http.StatusTooManyRequests, stall: true},
+		"503 then a stalled retry":  {status: http.StatusServiceUnavailable, stall: true, wantUsed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -385,7 +499,16 @@ func TestDiscoveryExpiredCache_NoBearerAfterA4xx(t *testing.T) {
 			}))
 			defer userInfo.Close()
 
-			auth, issuer := discoveryAuthenticator(t, replySequence(statusReply(tt.status, `{"error":"temporarily_unavailable"}`), hangUp(t)))
+			first := statusReply(tt.status, `{"error":"temporarily_unavailable"}`)
+			var auth *Authenticator
+			var issuer string
+			if tt.stall {
+				auth, issuer = clientTimeoutDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc {
+					return []http.HandlerFunc{first, stallUntil(done)}
+				})
+			} else {
+				auth, issuer = discoveryAuthenticator(t, replySequence(first, hangUp(t)))
+			}
 			expiredDiscovery(t, auth, issuer, userInfo.URL)
 
 			_, err := auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token-5e1d"))
