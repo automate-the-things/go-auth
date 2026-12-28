@@ -231,7 +231,7 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 	for _, tc := range []struct {
 		name, register, source string
 		support                [][]string
-		names                  []string
+		names, packages        []string
 		problem                string
 	}{
 		{name: "site with its supporting functions", register: row(site + helpers)},
@@ -245,6 +245,13 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 		{name: "reviewed name on no row", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)"), problem: "no R1 row names `code`"},
 		{name: "site moved to the supporting list", register: row(site + helpers), support: [][]string{{"R1", "pkg/a/a.go:A.Do", "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}, problem: "is a listed site, not a supporting function"},
 		{name: "supporting functions split in two rows", register: row(site+" (with `pkg/a/a.go:helper`, argument `code`)") + row("`pkg/a/a.go:A.mac`"), problem: "not a reviewed group of supportingRegisterFunctions"},
+		{name: "unknown package beside a valid site", register: row(site + helpers + " and `pkg/removed`"), problem: "names the package \"pkg/removed\", which is not on registerPackages"},
+		{name: "known but unreviewed package", register: row(site + helpers + " in `pkg/a`"), problem: "names the package \"pkg/a\", which is not on registerPackages"},
+		{name: "reviewed package", register: row(site + helpers + " in `pkg/a`"), packages: []string{"R1 pkg/a"}},
+		{name: "reviewed package on no row", register: row(site + helpers), packages: []string{"R1 pkg/a"}, problem: "no R1 row names the package `pkg/a`"},
+		{name: "reviewed package that is gone", register: row(site + helpers + " and `pkg/removed`"), packages: []string{"R1 pkg/removed"}, problem: "pkg/removed is not a directory"},
+		{name: "the pkg/ tree as a reviewed name", register: row(site + helpers + ", no `pkg/` site"), names: []string{"R1 code", "R1 pkg/"}},
+		{name: "the pkg/ tree unreviewed", register: row(site + helpers + ", no `pkg/` site"), problem: "names \"pkg/\", which is not"},
 		{name: "file of a supporting function missing", register: row(site + " (with `pkg/z/z.go:helper`, argument `code`)"), support: [][]string{{"R1", "pkg/z/z.go:helper"}}, problem: "cannot read pkg/z/z.go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -266,6 +273,7 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 			if tc.names != nil {
 				review.names = tc.names
 			}
+			review.packages = tc.packages
 			got := strings.Join(checkRegisterReviewed(registerHeader+tc.register, want, review), "\n")
 			if tc.problem == "" && got != "" {
 				t.Errorf("unexpected problems:\n%s", got)
@@ -654,6 +662,8 @@ var (
 	// A site: a Go file under pkg/ and a function or Type.method in it, with
 	// the identifiers Go allows.
 	registerSitePattern = regexp.MustCompile(`^pkg/[^\s:]+\.go:[\pL_][\pL\pN_]*(\.[\pL_][\pL\pN_]*)?$`)
+	// A package under pkg/. "pkg/" alone is the tree, not a package.
+	registerPackagePattern = regexp.MustCompile(`^pkg/[\pL\pN_.-]+(/[\pL\pN_.-]+)*$`)
 	// Anything that refers to a Go file under pkg/, well formed or not.
 	registerRefPattern = regexp.MustCompile(`pkg/\S*\.go`)
 )
@@ -720,7 +730,7 @@ func parseRegister(register string) ([]registerRow, []string) {
 				row.sites = append(row.sites, part)
 			case registerRefPattern.MatchString(part):
 				problems = append(problems, fmt.Sprintf("%s: %q is a malformed site, want `pkg/...go:function`:\n%s", residueRegister, part, line))
-			case strings.HasPrefix(part, "pkg/"):
+			case registerPackagePattern.MatchString(part):
 				row.packages = append(row.packages, part)
 			default:
 				row.others = append(row.others, part)
@@ -833,19 +843,26 @@ var supportingRegisterFunctions = [][]string{
 // are neither a site, a package nor a supporting function, as "ID name".
 var registerNames = []string{
 	"R7 code", // the argument of the two exchange functions that carries the code
+	"R7 pkg/", // the tree, in "no `pkg/` call site": it names no package
 }
+
+// registerPackages are the reviewed packages an active row may name beside its
+// sites, as "ID pkg/name". A closed row names its package through
+// closedResidueRows instead.
+var registerPackages = []string{}
 
 // registerReview is what the register is checked against besides its sites.
 type registerReview struct {
-	groups  [][]string // reviewed rows of more than one site
-	support [][]string // reviewed supporting functions, by row
-	names   []string   // reviewed other names, as "ID name"
-	root    string     // where the files of the supporting functions are read
+	groups   [][]string // reviewed rows of more than one site
+	support  [][]string // reviewed supporting functions, by row
+	names    []string   // reviewed other names, as "ID name"
+	packages []string   // reviewed packages of active rows, as "ID pkg/name"
+	root     string     // where the files of the supporting functions are read
 }
 
 // realRegisterReview is the review of this repository's register.
 func realRegisterReview() registerReview {
-	return registerReview{groups: multiSiteRegisterRows, support: supportingRegisterFunctions, names: registerNames, root: repoRoot}
+	return registerReview{groups: multiSiteRegisterRows, support: supportingRegisterFunctions, names: registerNames, packages: registerPackages, root: repoRoot}
 }
 
 // checkRegister checks the register against its sites and reviewed groups
@@ -877,6 +894,10 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 	for _, name := range review.names {
 		others[name] = 0
 	}
+	packages := map[string]int{}
+	for _, pkg := range review.packages {
+		packages[pkg] = 0
+	}
 	for _, row := range rows {
 		for _, name := range row.others {
 			key := row.id + " " + name
@@ -895,6 +916,16 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 			}
 		}
 		row.sites = sites
+		if !row.closed {
+			for _, pkg := range row.packages {
+				key := row.id + " " + pkg
+				if _, ok := packages[key]; !ok {
+					problems = append(problems, fmt.Sprintf("%s: this active row names the package %q, which is not on registerPackages:\n%s", residueRegister, pkg, row.text))
+					continue
+				}
+				packages[key]++
+			}
+		}
 		if len(helpers) > 0 {
 			key := groupKey(row.id, helpers)
 			if _, ok := supported[key]; ok {
@@ -984,6 +1015,15 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 			if !declared[file][name] {
 				problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: %s is not declared in %s", fn, file))
 			}
+		}
+	}
+	for name, n := range packages {
+		id, pkg, _ := strings.Cut(name, " ")
+		if n == 0 {
+			problems = append(problems, fmt.Sprintf("%s: no %s row names the package `%s` of registerPackages", residueRegister, id, pkg))
+		}
+		if info, err := os.Stat(filepath.Join(review.root, filepath.FromSlash(pkg))); err != nil || !info.IsDir() {
+			problems = append(problems, fmt.Sprintf("registerPackages: %s is not a directory", pkg))
 		}
 	}
 	for name, n := range others {

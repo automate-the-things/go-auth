@@ -58,6 +58,7 @@ import (
 	"go/token"
 	"go/types"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -549,6 +550,52 @@ func Plain(p struct{ n int }) {}
 		if strings.Contains(key, ":Plain ") {
 			t.Errorf("a struct that promotes no method is no entry: %q", key)
 		}
+	}
+}
+
+// TestStringCredentialScannerCallbackContainers holds that a named callback
+// inside a container is followed: a string added to its signature changes the
+// entries, although the text of the variable, parameter, result or field that
+// holds it does not change.
+func TestStringCredentialScannerCallbackContainers(t *testing.T) {
+	const before, after = "func(user string)", "func(user, password string)"
+	for _, tc := range []struct{ name, decl string }{
+		{"variable of []Hook", "var Hooks []Hook"},
+		{"variable of []hook", "var Hooks []hook"},
+		{"variable of map[string]Hook", "var Hooks map[string]Hook"},
+		{"variable of *[]Hook", "var Hooks *[]Hook"},
+		{"variable of map[string]hook", "var Hooks map[string]hook"},
+		{"variable of *[]hook", "var Hooks *[]hook"},
+		{"parameter of []hook", "func Set(h []hook) {}"},
+		{"result of map[string]hook", "func Get() map[string]hook { return nil }"},
+		{"field of []hook", "var Config struct{ Hooks []hook }"},
+		{"field of *[]hook in a parameter", "func Use(c struct{ Hooks *[]hook }) {}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "Hook"
+			if strings.Contains(tc.decl, "hook") {
+				name = "hook"
+			}
+			scan := func(sig string) map[string]int {
+				got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": "package g\n\ntype " + name + " " + sig + "\n\n" + tc.decl + "\n"}))
+				if err != nil {
+					t.Fatalf("scan fixture: %v", err)
+				}
+				return got
+			}
+			old, changed := scan(before), scan(after)
+			if maps.Equal(old, changed) {
+				t.Errorf("adding a string to the callback leaves the entries as they were: %v", old)
+			}
+			if name == "hook" {
+				// The unexported callback has no entry of its own: its
+				// definition is recorded where the container reaches it.
+				want := "pkg/g/g.go:hook type func(user string, password string)"
+				if changed[want] != 1 {
+					t.Errorf("missing %q in %v", want, changed)
+				}
+			}
+		})
 	}
 }
 
