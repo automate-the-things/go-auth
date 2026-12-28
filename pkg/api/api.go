@@ -27,7 +27,9 @@ import (
 )
 
 // Handler defines the contract for a backend authenticator.
-// The implementation should return nil on success or an error on failure.
+// The implementation should return nil on success or an error on failure. When
+// the user or the credential is not accepted, the error is or wraps ErrRejected;
+// any other error means that the login could not be decided.
 //
 // password and otp are BORROWED for the length of the call and either may be
 // nil. A Handler must not retain them and must not destroy them: they belong to
@@ -167,6 +169,12 @@ type LoginRequest struct {
 // that is empty, and returns nil at the first success. When every one of them
 // fails, it returns their errors joined, each with its backend's name.
 //
+// The joined error matches ErrRejected when at least one backend refused the
+// login and none failed. A backend that returned ErrMissingOTP or ErrMissingPIN
+// was skipped and counts as neither. When one backend refused and another
+// failed, the login was not decided: the error does not match ErrRejected, but
+// still matches each backend's own values.
+//
 // A nil or empty Service returns ErrNoBackends, an empty username or a password
 // that is nil or destroyed returns ErrMissingCredentials, and an unknown
 // backend name returns ErrBackendNotFound. A nil ctx counts as
@@ -229,7 +237,7 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (err error) {
 	if len(errs) == 0 {
 		return ErrNoBackends
 	}
-	return errors.Join(errs...)
+	return joinBackendErrors(errs)
 }
 
 // passwordAuthenticator describes authenticators that take a username and a
@@ -289,13 +297,14 @@ func isNil(auth any) bool {
 // PAM creates a Handler that delegates to a PAM authenticator.
 // It forwards the username and the password, or the OTP when there is no live
 // password.
+// pam.ErrRejected also matches ErrRejected.
 // NewService refuses the Handler when auth is nil.
 func PAM(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("PAM")
 	}
 	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
-		return auth.Authenticate(ctx, username, firstLive(password, otp))
+		return markRejected(auth.Authenticate(ctx, username, firstLive(password, otp)), pam.ErrRejected)
 	})
 }
 
@@ -303,26 +312,28 @@ func PAM(auth passwordAuthenticator) Handler {
 // It forwards the username and the password, or the OTP when there is no live
 // password.
 // With EAP-TLS, radius.Authenticator ignores the password.
+// radius.ErrRejected also matches ErrRejected.
 // NewService refuses the Handler when auth is nil.
 func RADIUS(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("RADIUS")
 	}
 	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
-		return auth.Authenticate(ctx, username, firstLive(password, otp))
+		return markRejected(auth.Authenticate(ctx, username, firstLive(password, otp)), radius.ErrRejected)
 	})
 }
 
 // TACACS creates a Handler that delegates to a TACACS+ authenticator.
 // It forwards the username and the password, or the OTP when there is no live
 // password.
+// tacacs.ErrAuthenticationFailed also matches ErrRejected.
 // NewService refuses the Handler when auth is nil.
 func TACACS(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("TACACS")
 	}
 	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
-		return auth.Authenticate(ctx, username, firstLive(password, otp))
+		return markRejected(auth.Authenticate(ctx, username, firstLive(password, otp)), tacacs.ErrAuthenticationFailed)
 	})
 }
 
@@ -330,13 +341,14 @@ func TACACS(auth passwordAuthenticator) Handler {
 // It forwards the username and the password, and ignores the OTP.
 // With an ldapauth.Authenticator, a login ends when its context or the
 // authenticator's WithTimeout limit does, whichever is first.
+// ldapauth.ErrInvalidCredentials also matches ErrRejected.
 // NewService refuses the Handler when auth is nil.
 func LDAP(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("LDAP")
 	}
 	return HandlerFunc(func(ctx context.Context, username string, password, _ enclave.ByteAccess) error {
-		return auth.Authenticate(ctx, username, password)
+		return markRejected(auth.Authenticate(ctx, username, password), ldapauth.ErrInvalidCredentials)
 	})
 }
 
@@ -345,13 +357,15 @@ func LDAP(auth passwordAuthenticator) Handler {
 // password. Service.Login requires a live password, so pass it the token there.
 // The username is forwarded, but oauth.Authenticator ignores it, so a valid
 // token does not prove that it belongs to that user.
+// oauth.ErrInvalidToken, ErrExpiredToken and ErrInvalidClaims also match
+// ErrRejected, unless the introspection or the key set request failed.
 // NewService refuses the Handler when auth is nil.
 func OAuth(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("OAuth")
 	}
 	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
-		return auth.Authenticate(ctx, username, firstLive(password, otp))
+		return markOAuthRejected(auth.Authenticate(ctx, username, firstLive(password, otp)))
 	})
 }
 
@@ -363,6 +377,8 @@ func OAuth(auth passwordAuthenticator) Handler {
 // For TOTP, the code is validated against the current time with skew tolerance.
 // For HOTP, the code is validated against the configured counter value, which
 // the Handler never advances. Use otp.Authenticator.ValidateCounter for HOTP.
+// otp.ErrInvalidCode also matches ErrRejected, unless the error wraps another
+// cause.
 // NewService refuses the Handler when auth is nil.
 func OTP(auth otpAuthenticator) Handler {
 	if isNil(auth) {
@@ -373,7 +389,7 @@ func OTP(auth otpAuthenticator) Handler {
 		if !credential.Alive(code) {
 			return ErrMissingOTP
 		}
-		return auth.Authenticate(ctx, code)
+		return markOTPRejected(auth.Authenticate(ctx, code))
 	})
 }
 
@@ -382,6 +398,7 @@ func OTP(auth otpAuthenticator) Handler {
 // password. With neither, the Handler returns ErrMissingPIN.
 // The username is not forwarded, so a valid PIN does not prove that the token
 // belongs to that user.
+// pkcs11.ErrInvalidPIN also matches ErrRejected.
 // NewService refuses the Handler when auth is nil.
 func PKCS11(auth pinAuthenticator) Handler {
 	if isNil(auth) {
@@ -392,7 +409,7 @@ func PKCS11(auth pinAuthenticator) Handler {
 		if !credential.Alive(pin) {
 			return ErrMissingPIN
 		}
-		return auth.Authenticate(ctx, pin)
+		return markRejected(auth.Authenticate(ctx, pin), pkcs11.ErrInvalidPIN)
 	})
 }
 
@@ -400,6 +417,7 @@ func PKCS11(auth pinAuthenticator) Handler {
 // It forwards only the OTP, and returns ErrMissingOTP without a live one.
 // The username and the password are not forwarded, so a valid OTP does not prove
 // that the YubiKey belongs to that user.
+// yubikey.ErrInvalidOTP also matches ErrRejected.
 // NewService refuses the Handler when auth is nil.
 func YubiKey(auth otpAuthenticator) Handler {
 	if isNil(auth) {
@@ -409,7 +427,7 @@ func YubiKey(auth otpAuthenticator) Handler {
 		if !credential.Alive(otp) {
 			return ErrMissingOTP
 		}
-		return auth.Authenticate(ctx, otp)
+		return markRejected(auth.Authenticate(ctx, otp), yubikey.ErrInvalidOTP)
 	})
 }
 
@@ -420,6 +438,7 @@ func YubiKey(auth otpAuthenticator) Handler {
 // was sealed.
 // The username is not forwarded, so a success does not prove that the sealed
 // object belongs to that user.
+// tpm2.ErrInvalidPassword also matches ErrRejected.
 // NewService refuses the Handler when auth is nil.
 func TPM2(auth pinAuthenticator) Handler {
 	if isNil(auth) {
@@ -430,7 +449,7 @@ func TPM2(auth pinAuthenticator) Handler {
 		if !credential.Alive(pin) {
 			return ErrMissingPIN
 		}
-		return auth.Authenticate(ctx, pin)
+		return markRejected(auth.Authenticate(ctx, pin), tpm2.ErrInvalidPassword)
 	})
 }
 

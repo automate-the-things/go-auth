@@ -1,10 +1,11 @@
 # Service API engineering
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
-The feature is in `pkg/api/api.go`. The credential checks and the destruction it
-calls are in `pkg/internal/credential`.
+The feature is in `pkg/api/api.go`, and the classification of its errors in
+`pkg/api/rejection.go`. The credential checks and the destruction it calls are in
+`pkg/internal/credential`.
 
 ## Exported surface
 
@@ -35,6 +36,8 @@ type LoginRequest struct {
 }
 
 func (s *Service) Login(ctx context.Context, req LoginRequest) (err error)
+
+var ErrRejected error // the login was refused; see "Refused logins"
 ```
 
 `HandlerFunc` implements `Handler`. A `BackendName` is a free-form label that
@@ -108,6 +111,59 @@ only `YubiKey` can return one of these.
 If destroying a credential fails, that error is joined to the result. `Login`
 can therefore return an error for a login that a backend accepted.
 
+### Refused logins
+
+`ErrRejected` means that the user or the credential was not accepted. Each
+adapter makes its backend's refusal match it. The error keeps the backend's text,
+and the backend's own value still matches:
+
+| Adapter | Matches `ErrRejected` when the backend's error matches |
+|---|---|
+| `PAM` | `pam.ErrRejected` |
+| `RADIUS` | `radius.ErrRejected` |
+| `TACACS` | `tacacs.ErrAuthenticationFailed` |
+| `LDAP` | `ldapauth.ErrInvalidCredentials` |
+| `OAuth` | `oauth.ErrInvalidToken`, `ErrExpiredToken` or `ErrInvalidClaims`, and neither `ErrIntrospectionFailed` nor `ErrJWKSFetchFailed` |
+| `OTP` | `otp.ErrInvalidCode`, with no other cause wrapped beside it |
+| `PKCS11` | `pkcs11.ErrInvalidPIN` |
+| `TPM2` | `tpm2.ErrInvalidPassword` |
+| `YubiKey` | `yubikey.ErrInvalidOTP` |
+
+Every other backend error is a failure: the backend could not decide. The errors
+of `Login`'s own checks and a context's error do not match `ErrRejected` either.
+An adapter called directly returns the backend's error wrapped, so compare with
+`errors.Is`, not `==`.
+
+Two backends report some failures with their value for a refusal, so these match
+`ErrRejected` too:
+
+- `oauth.ErrInvalidToken`, when the key set of a JWT could not be fetched
+- `yubikey.ErrInvalidOTP`, for every answer of the validation service but `OK`,
+  including `BACKEND_ERROR` and an HTTP error page
+
+When `Login` joins several backend errors, each counts as one of three:
+
+- refused: it matches `ErrRejected`
+- skipped: it is `ErrMissingOTP` or `ErrMissingPIN`, with no other cause beside it
+- failed: anything else
+
+| Refused | Failed | The joined error matches `ErrRejected` |
+|---|---|---|
+| At least one | None | Yes |
+| At least one | At least one | No |
+| None | Any number | No |
+
+Skipped backends change nothing. The text always holds every backend's error, and
+`errors.Is` and `errors.As` find each backend's own error in all cases. A joined
+error with both a refusal and a failure has no `Unwrap() []error` method.
+
+A failed destroy is joined after this decision and does not change it: a refused
+login still matches `ErrRejected`, and an accepted one does not.
+
+A custom `Handler` reports a refusal by returning or wrapping `ErrRejected`. Any
+other error that it returns counts as a failure, even a backend's own value such
+as `otp.ErrInvalidCode`, unless an adapter produced it.
+
 ## HOTP
 
 `OTP` calls the authenticator's `Authenticate`, which checks an HOTP code
@@ -122,9 +178,9 @@ a successful `Login` says nothing about how it succeeded: not which backend
 accepted, nor that earlier ones failed. If you need that, name the backend in
 each request, or wrap each `Handler` and record its result.
 
-Record the username, the requested backend, the duration and the outcome. A
-login that every selected backend refused joins one error per backend, each
-prefixed with the backend's name. The text after the prefix comes from the
+Record the username, the requested backend, the duration and the outcome:
+refused when the error matches `ErrRejected`, and not decided otherwise. A login
+that no selected backend accepted joins one error per backend, each prefixed with the backend's name. The text after the prefix comes from the
 backend, and can include text from its server.
 
 `Login` can also return an error after a backend accepted, when a credential
@@ -138,8 +194,12 @@ and credential ownership on success and failure. `pkg/api/adapters_test.go`
 covers what the TACACS+ and OAuth adapters forward: the username, and the
 password or, without a live one, the OTP. `pkg/api/newservice_test.go` covers each
 `ErrInvalidBackend` refusal of `NewService`, and every adapter over a nil
-authenticator. The `ErrNoBackends` of `NewService` and a failed destroy are not
-tested. The tests need no server:
+authenticator. `pkg/api/rejection_test.go` covers `ErrRejected`: a refusal and
+the failures of each backend through its real authenticator, missing input, the
+joined-error rule and custom handlers. Its servers are on loopback. In FIPS
+140-only mode it skips RADIUS, TACACS+ and YubiKey, which refuse to work there.
+The `ErrNoBackends` of `NewService` is not tested. The tests need no external
+server:
 
 ```bash
 CGO_ENABLED=0 go test ./pkg/api/
