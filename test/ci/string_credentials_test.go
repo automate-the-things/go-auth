@@ -599,6 +599,52 @@ func TestStringCredentialScannerCallbackContainers(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerReachedThrough holds that an unexported type of
+// this module is reached through every kind of exported declaration and every
+// shape of its type, each declaration alone in its module: an alias, a defined
+// type, a variable and a constant. An alias of a pointer to a dependency's
+// type lists none of the dependency's methods.
+func TestStringCredentialScannerReachedThrough(t *testing.T) {
+	const client = "type client struct{}\n\nfunc (*client) Login(password string) {}\n\ntype level int\n\nfunc (level) Check(password string) {}\n\n"
+	const login, check = "pkg/g/g.go:client.Login param1=password string", "pkg/g/g.go:level.Check param1=password string"
+	for _, tc := range []struct{ decl, want string }{
+		{"type C = *client", login},
+		{"type C = []*client", login},
+		{"type C = map[string]client", login},
+		{"type C = func() *client", login},
+		{"type C = chan [2]*client", login},
+		{"type C []*client", login},
+		{"type C map[string]client", login},
+		{"type C *client", login},
+		{"type C [1]level", check},
+		{"var V *client", login},
+		{"var V []*client", login},
+		{"var V map[string]client", login},
+		{"var V func() *client", login},
+		{"const Admin level = 1", check},
+		{"const Admins = level(2)", check},
+	} {
+		t.Run(tc.decl, func(t *testing.T) {
+			got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": "package g\n\n" + client + tc.decl + "\n"}))
+			if err != nil {
+				t.Fatalf("scan fixture: %v", err)
+			}
+			if got[tc.want] != 1 {
+				t.Errorf("missing %q in %v", tc.want, got)
+			}
+		})
+	}
+	t.Run("alias of a pointer to a dependency's type", func(t *testing.T) {
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": "package g\n\nimport \"strings\"\n\ntype B = *strings.Builder\n\ntype S = []*strings.Builder\n"}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		if len(got) != 0 {
+			t.Errorf("want no entry for a dependency's methods, got %v", got)
+		}
+	})
+}
+
 // TestStringCredentialScannerAliases holds that an alias in an entry's type is
 // followed: a change of what it stands for, at any depth, changes the entries.
 func TestStringCredentialScannerAliases(t *testing.T) {
@@ -1311,6 +1357,9 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 					s.methods(rel, name, obj.Type())
 				}
 			}
+		case *types.Const:
+			// A constant of a type of root: its methods are callable on it.
+			s.hasString(obj.Type(), map[types.Type]bool{})
 		case *types.TypeName:
 			switch t := obj.Type().(type) {
 			case *types.Named:
@@ -1327,9 +1376,29 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 			}
 			t := types.Unalias(obj.Type())
 			n, ok := t.(*types.Named)
+			_, isSig := t.Underlying().(*types.Signature)
 			switch {
-			case !ok, !obj.IsAlias():
+			case !ok:
+				// An alias of a type that is not named: walked as a variable
+				// of that type is, so the types of root inside it are reached
+				// and a dependency's methods are not listed. Only an anonymous
+				// struct has methods to list under the alias's name.
+				if !isSig {
+					s.hasString(obj.Type(), map[types.Type]bool{})
+				}
+				if anonymousStruct(t) {
+					s.methods(rel, name, t)
+				}
+			case !obj.IsAlias():
 				s.methods(rel, name, t)
+				switch n.Underlying().(type) {
+				case *types.Struct, *types.Interface, *types.Signature:
+					// Fields are out of scope; methods and signatures are
+					// listed above.
+				default:
+					// A container, pointer or basic type: what it holds.
+					s.hasString(n.Underlying(), map[types.Type]bool{n: true})
+				}
 			case !s.listed(n) && s.inRoot(n.Obj()):
 				// An alias of a type whose methods, with these type
 				// arguments, are not listed under its own name.

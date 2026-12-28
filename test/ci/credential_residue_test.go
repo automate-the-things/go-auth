@@ -221,17 +221,19 @@ func TestCredentialResidueRegisterGroups(t *testing.T) {
 // the reviewed lists goes missing.
 func TestCredentialResidueRegisterNames(t *testing.T) {
 	const registerHeader = "| ID | file:function | Dependency / cause | Bound | Fix |\n|---|---|---|---|---|\n"
-	const source = "package a\n\ntype A struct{}\n\nfunc (A) Do() {}\n\nfunc helper() {}\n\nfunc (*A) mac() {}\n"
+	const source = "package a\n\ntype A struct{}\n\nfunc (A) Do() {}\n\nfunc (A) Undo() {}\n\nfunc helper() {}\n\nfunc (*A) mac() {}\n"
 	row := func(column string) string { return "| R1 | " + column + " | cause | bound | fix |\n" }
-	const site = "`pkg/a/a.go:A.Do`"
+	const site, sibling = "`pkg/a/a.go:A.Do`", "`pkg/a/a.go:A.Undo`"
+	const owner = "R1 pkg/a/a.go:A.Do"
 	const helpers = " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`, argument `code`)"
 	want := map[string]bool{"R1 pkg/a/a.go:A.Do": true}
-	support := [][]string{{"R1", "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}
-	names := []string{"R1 code"}
+	support := [][]string{{owner, "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}
+	names := [][]string{{owner, "code"}}
 	for _, tc := range []struct {
 		name, register, source string
-		support                [][]string
-		names, packages        []string
+		support, names         [][]string
+		packages               [][]string
+		siblings               bool // the register has a second R1 row
 		problem                string
 	}{
 		{name: "site with its supporting functions", register: row(site + helpers)},
@@ -241,18 +243,22 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 		{name: "unqualified name", register: row(site + helpers + " and `mac`"), problem: "names \"mac\", which is not"},
 		{name: "unqualified file", register: row(site + helpers + " in `a.go`"), problem: "names \"a.go\", which is not"},
 		{name: "supporting function on no reviewed list", register: row(site + helpers), support: [][]string{}, problem: "the R1 row for pkg/a/a.go:helper is not a listed site"},
-		{name: "reviewed supporting functions on no row", register: row(site + " (argument `code`)"), problem: "no R1 row names the supporting functions"},
-		{name: "reviewed name on no row", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)"), problem: "no R1 row names `code`"},
-		{name: "site moved to the supporting list", register: row(site + helpers), support: [][]string{{"R1", "pkg/a/a.go:A.Do", "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}, problem: "is a listed site, not a supporting function"},
+		{name: "reviewed supporting functions on no row", register: row(site + " (argument `code`)"), problem: "no row R1 pkg/a/a.go:A.Do names the supporting functions"},
+		{name: "reviewed name on no row", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)"), problem: "no row R1 pkg/a/a.go:A.Do names `code`"},
+		{name: "site moved to the supporting list", register: row(site + helpers), support: [][]string{{owner, "pkg/a/a.go:A.Do", "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}, problem: "is a listed site, not a supporting function"},
 		{name: "supporting functions split in two rows", register: row(site+" (with `pkg/a/a.go:helper`, argument `code`)") + row("`pkg/a/a.go:A.mac`"), problem: "not a reviewed group of supportingRegisterFunctions"},
 		{name: "unknown package beside a valid site", register: row(site + helpers + " and `pkg/removed`"), problem: "names the package \"pkg/removed\", which is not on registerPackages"},
 		{name: "known but unreviewed package", register: row(site + helpers + " in `pkg/a`"), problem: "names the package \"pkg/a\", which is not on registerPackages"},
-		{name: "reviewed package", register: row(site + helpers + " in `pkg/a`"), packages: []string{"R1 pkg/a"}},
-		{name: "reviewed package on no row", register: row(site + helpers), packages: []string{"R1 pkg/a"}, problem: "no R1 row names the package `pkg/a`"},
-		{name: "reviewed package that is gone", register: row(site + helpers + " and `pkg/removed`"), packages: []string{"R1 pkg/removed"}, problem: "pkg/removed is not a directory"},
-		{name: "the pkg/ tree as a reviewed name", register: row(site + helpers + ", no `pkg/` site"), names: []string{"R1 code", "R1 pkg/"}},
+		{name: "reviewed package", register: row(site + helpers + " in `pkg/a`"), packages: [][]string{{owner, "pkg/a"}}},
+		{name: "reviewed package on no row", register: row(site + helpers), packages: [][]string{{owner, "pkg/a"}}, problem: "no row R1 pkg/a/a.go:A.Do names the package `pkg/a`"},
+		{name: "reviewed package that is gone", register: row(site + helpers + " and `pkg/removed`"), packages: [][]string{{owner, "pkg/removed"}}, problem: "pkg/removed is not a directory"},
+		{name: "the pkg/ tree as a reviewed name", register: row(site + helpers + ", no `pkg/` site"), names: [][]string{{owner, "code", "pkg/"}}},
 		{name: "the pkg/ tree unreviewed", register: row(site + helpers + ", no `pkg/` site"), problem: "names \"pkg/\", which is not"},
-		{name: "file of a supporting function missing", register: row(site + " (with `pkg/z/z.go:helper`, argument `code`)"), support: [][]string{{"R1", "pkg/z/z.go:helper"}}, problem: "cannot read pkg/z/z.go"},
+		{name: "sibling rows, each with its own", register: row(site+helpers) + row(sibling), siblings: true},
+		{name: "supporting functions moved to a sibling row", register: row(site+" (argument `code`)") + row(sibling+" (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)"), siblings: true, problem: "not a reviewed group of supportingRegisterFunctions"},
+		{name: "reviewed name moved to a sibling row", register: row(site+" (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)") + row(sibling+" (argument `code`)"), siblings: true, problem: "names \"code\", which is not"},
+		{name: "reviewed package moved to a sibling row", register: row(site+helpers) + row(sibling+" in `pkg/a`"), packages: [][]string{{owner, "pkg/a"}}, siblings: true, problem: "names the package \"pkg/a\", which is not on registerPackages"},
+		{name: "file of a supporting function missing", register: row(site + " (with `pkg/z/z.go:helper`, argument `code`)"), support: [][]string{{owner, "pkg/z/z.go:helper"}}, problem: "cannot read pkg/z/z.go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -274,6 +280,10 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 				review.names = tc.names
 			}
 			review.packages = tc.packages
+			want := want
+			if tc.siblings {
+				want = map[string]bool{"R1 pkg/a/a.go:A.Do": true, "R1 pkg/a/a.go:A.Undo": true}
+			}
 			got := strings.Join(checkRegisterReviewed(registerHeader+tc.register, want, review), "\n")
 			if tc.problem == "" && got != "" {
 				t.Errorf("unexpected problems:\n%s", got)
@@ -282,6 +292,30 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 				t.Errorf("want a problem containing %q, got:\n%s", tc.problem, got)
 			}
 		})
+	}
+}
+
+// TestCredentialResidueRegisterMovedSupport moves the reviewed supporting
+// functions of row R2 intact to the sibling R2 row and requires the check to
+// notice: a reviewed entry belongs to the row that owns it, not to its ID.
+func TestCredentialResidueRegisterMovedSupport(t *testing.T) {
+	_, residues := readResidueAllowlist(t, filepath.Join(repoRoot, "test", "ci", residueAllowlist))
+	data, err := os.ReadFile(filepath.Join(repoRoot, residueRegister))
+	if err != nil {
+		t.Fatalf("read the residue register: %v", err)
+	}
+	const helpers = " (with `pkg/radius/eap.go:setMessageAuthenticator` / `pkg/radius/eap.go:verifyMessageAuthenticator`)"
+	const from = "`pkg/radius/eaptls.go:Authenticator.authenticateEAPTLS`"
+	const to = "`pkg/radius/authenticator.go:Authenticator.Authenticate`"
+	register := string(data)
+	if !strings.Contains(register, from+helpers) || !strings.Contains(register, "| "+to) {
+		t.Fatalf("%s no longer has the R2 rows this test moves between", residueRegister)
+	}
+	register = strings.Replace(register, from+helpers, from, 1)
+	register = strings.Replace(register, "| "+to, "| "+to+helpers, 1)
+	got := strings.Join(checkRegisterReviewed(register, registeredSites(residues), realRegisterReview()), "\n")
+	if !strings.Contains(got, "not a reviewed group of supportingRegisterFunctions") {
+		t.Errorf("moving the R2 supporting functions to the sibling row goes unnoticed:\n%s", got)
 	}
 }
 
@@ -829,34 +863,41 @@ func registeredSites(residues map[string]bool) map[string]bool {
 	return want
 }
 
+// The reviewed lists below each give the row that owns an entry first, as its
+// ID and its sites ("R2 pkg/x/x.go:F", or a reviewed group of
+// multiSiteRegisterRows in any order), then the entry's names. An entry is
+// accepted on its own row only, so it cannot move to a sibling row of the
+// same ID unnoticed.
+
 // supportingRegisterFunctions are the reviewed functions a row names beside
-// its sites, each row's as its ID and the functions in full. They are not
-// sites: each must be declared in the file it names, and all of a row's must be
-// one row, so none is renamed, added or dropped unnoticed.
+// its sites, in full. They are not sites: each must be declared in the file it
+// names, and all of a row's must be on that one row, so none is renamed,
+// added, dropped or moved unnoticed.
 var supportingRegisterFunctions = [][]string{
 	// The Message-Authenticator HMAC, keyed by the shared secret, that the
 	// EAP-TLS conversation computes and checks on every round trip.
-	{"R2", "pkg/radius/eap.go:setMessageAuthenticator", "pkg/radius/eap.go:verifyMessageAuthenticator"},
+	{"R2 pkg/radius/eaptls.go:Authenticator.authenticateEAPTLS", "pkg/radius/eap.go:setMessageAuthenticator", "pkg/radius/eap.go:verifyMessageAuthenticator"},
 }
 
 // registerNames are the reviewed quoted names of the file:function column that
-// are neither a site, a package nor a supporting function, as "ID name".
-var registerNames = []string{
-	"R7 code", // the argument of the two exchange functions that carries the code
-	"R7 pkg/", // the tree, in "no `pkg/` call site": it names no package
+// are neither a site, a package nor a supporting function.
+var registerNames = [][]string{
+	// The argument of the two exchange functions that carries the code.
+	{"R7 pkg/oauth/authenticator.go:Authenticator.ExchangeAuthorizationCode pkg/oauth/pkce.go:Authenticator.ExchangeAuthorizationCodePKCE", "code"},
+	// The tree, in "no `pkg/` call site": it names no package.
+	{"R7 pkg/otp/seed.go:DecodeSeed", "pkg/"},
 }
 
 // registerPackages are the reviewed packages an active row may name beside its
-// sites, as "ID pkg/name". A closed row names its package through
-// closedResidueRows instead.
-var registerPackages = []string{}
+// sites. A closed row names its package through closedResidueRows instead.
+var registerPackages = [][]string{}
 
 // registerReview is what the register is checked against besides its sites.
 type registerReview struct {
 	groups   [][]string // reviewed rows of more than one site
-	support  [][]string // reviewed supporting functions, by row
-	names    []string   // reviewed other names, as "ID name"
-	packages []string   // reviewed packages of active rows, as "ID pkg/name"
+	support  [][]string // reviewed supporting functions, by owning row
+	names    [][]string // reviewed other names, by owning row
+	packages [][]string // reviewed packages of active rows, by owning row
 	root     string     // where the files of the supporting functions are read
 }
 
@@ -883,30 +924,27 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 	for _, group := range review.groups {
 		reviewed[groupKey(group[0], group[1:])] = true
 	}
+	// An entry's key is its owner, as groupKey renders it, and its name.
+	owned := func(list [][]string) map[string]int {
+		keys := map[string]int{}
+		for _, entry := range list {
+			id, sites, _ := strings.Cut(entry[0], " ")
+			for _, name := range entry[1:] {
+				keys[groupKey(id, strings.Fields(sites))+" | "+name] = 0
+			}
+		}
+		return keys
+	}
 	supporting, supported := map[string]bool{}, map[string]int{}
 	for _, group := range review.support {
+		id, sites, _ := strings.Cut(group[0], " ")
 		for _, fn := range group[1:] {
-			supporting[group[0]+" "+fn] = true
+			supporting[id+" "+fn] = true
 		}
-		supported[groupKey(group[0], group[1:])] = 0
+		supported[groupKey(id, strings.Fields(sites))+" | "+strings.Join(slices.Sorted(slices.Values(group[1:])), " ")] = 0
 	}
-	others := map[string]int{}
-	for _, name := range review.names {
-		others[name] = 0
-	}
-	packages := map[string]int{}
-	for _, pkg := range review.packages {
-		packages[pkg] = 0
-	}
+	others, packages := owned(review.names), owned(review.packages)
 	for _, row := range rows {
-		for _, name := range row.others {
-			key := row.id + " " + name
-			if _, ok := others[key]; !ok {
-				problems = append(problems, fmt.Sprintf("%s: this row names %q, which is not a site `pkg/...go:function`, a package, a reviewed supporting function or a reviewed name of registerNames:\n%s", residueRegister, name, row.text))
-				continue
-			}
-			others[key]++
-		}
 		var sites, helpers []string
 		for _, site := range row.sites {
 			if supporting[row.id+" "+site] {
@@ -916,9 +954,18 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 			}
 		}
 		row.sites = sites
+		owner := groupKey(row.id, sites)
+		for _, name := range row.others {
+			key := owner + " | " + name
+			if _, ok := others[key]; !ok {
+				problems = append(problems, fmt.Sprintf("%s: this row names %q, which is not a site `pkg/...go:function`, a package, a reviewed supporting function or a reviewed name of this row in registerNames:\n%s", residueRegister, name, row.text))
+				continue
+			}
+			others[key]++
+		}
 		if !row.closed {
 			for _, pkg := range row.packages {
-				key := row.id + " " + pkg
+				key := owner + " | " + pkg
 				if _, ok := packages[key]; !ok {
 					problems = append(problems, fmt.Sprintf("%s: this active row names the package %q, which is not on registerPackages:\n%s", residueRegister, pkg, row.text))
 					continue
@@ -927,7 +974,7 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 			}
 		}
 		if len(helpers) > 0 {
-			key := groupKey(row.id, helpers)
+			key := owner + " | " + strings.Join(slices.Sorted(slices.Values(helpers)), " ")
 			if _, ok := supported[key]; ok {
 				supported[key]++
 			} else {
@@ -988,14 +1035,15 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 	}
 	declared := map[string]map[string]bool{}
 	for _, group := range review.support {
-		switch n := supported[groupKey(group[0], group[1:])]; {
+		id, sites, _ := strings.Cut(group[0], " ")
+		switch n := supported[groupKey(id, strings.Fields(sites))+" | "+strings.Join(slices.Sorted(slices.Values(group[1:])), " ")]; {
 		case n == 0:
-			problems = append(problems, fmt.Sprintf("%s: no %s row names the supporting functions %s", residueRegister, group[0], strings.Join(group[1:], ", ")))
+			problems = append(problems, fmt.Sprintf("%s: no row %s names the supporting functions %s", residueRegister, group[0], strings.Join(group[1:], ", ")))
 		case n > 1:
-			problems = append(problems, fmt.Sprintf("%s: more than one %s row names the supporting functions %s", residueRegister, group[0], strings.Join(group[1:], ", ")))
+			problems = append(problems, fmt.Sprintf("%s: more than one row %s names the supporting functions %s", residueRegister, group[0], strings.Join(group[1:], ", ")))
 		}
 		for _, fn := range group[1:] {
-			if want[group[0]+" "+fn] {
+			if want[id+" "+fn] {
 				problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: %s is a listed site, not a supporting function", fn))
 			}
 			file, name, ok := strings.Cut(fn, ".go:")
@@ -1018,9 +1066,9 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 		}
 	}
 	for name, n := range packages {
-		id, pkg, _ := strings.Cut(name, " ")
+		owner, pkg, _ := strings.Cut(name, " | ")
 		if n == 0 {
-			problems = append(problems, fmt.Sprintf("%s: no %s row names the package `%s` of registerPackages", residueRegister, id, pkg))
+			problems = append(problems, fmt.Sprintf("%s: no row %s names the package `%s` of registerPackages", residueRegister, owner, pkg))
 		}
 		if info, err := os.Stat(filepath.Join(review.root, filepath.FromSlash(pkg))); err != nil || !info.IsDir() {
 			problems = append(problems, fmt.Sprintf("registerPackages: %s is not a directory", pkg))
@@ -1028,8 +1076,8 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 	}
 	for name, n := range others {
 		if n == 0 {
-			id, other, _ := strings.Cut(name, " ")
-			problems = append(problems, fmt.Sprintf("%s: no %s row names `%s` of registerNames", residueRegister, id, other))
+			owner, other, _ := strings.Cut(name, " | ")
+			problems = append(problems, fmt.Sprintf("%s: no row %s names `%s` of registerNames", residueRegister, owner, other))
 		}
 	}
 	sort.Strings(problems)
