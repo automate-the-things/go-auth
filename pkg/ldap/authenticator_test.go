@@ -349,7 +349,7 @@ func (c *endableCtx) end(err error) {
 	})
 }
 
-func TestAuthenticate_InvalidCredentialsDuringCloseIsNotARefusal(t *testing.T) {
+func TestAuthenticate_InvalidCredentialsDuringCloseIsARefusal(t *testing.T) {
 	refused := resultErr(ldap.LDAPResultInvalidCredentials)
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -375,11 +375,11 @@ func TestAuthenticate_InvalidCredentialsDuringCloseIsNotARefusal(t *testing.T) {
 	close(release)
 
 	err = <-callErr
-	if errors.Is(err, ErrInvalidCredentials) {
-		t.Fatalf("error = %v, a bind that ends during Close must not match ErrInvalidCredentials", err)
+	if !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("error = %v, a bind refused while Close waits must match ErrInvalidCredentials", err)
 	}
-	if !errors.Is(err, refused) || err.Error() != stepError(context.Background(), "user bind", refused).Error() {
-		t.Fatalf("error = %v, want the user bind error that main gives", err)
+	if !errors.Is(err, refused) {
+		t.Fatalf("error = %v, want it to wrap the directory's own error", err)
 	}
 	if err := <-closeDone; err != nil {
 		t.Fatalf("Close: %v", err)

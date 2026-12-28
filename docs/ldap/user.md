@@ -178,13 +178,14 @@ Show users the same message in every case. Log the details.
 
 The backend talks to one server. To fail over, create one authenticator per server and give each its own service-account password.
 
-Try the next server only when the error matches neither `ldapauth.ErrInvalidCredentials` nor result code 49, and does not start with `ldap: user bind failed`; otherwise one mistyped password can count several times towards an account lockout. A code 49 that arrives after the context ended or once `Close` began does not match `ErrInvalidCredentials`, yet the directory did refuse the password; a code 49 from a refused service account is a configuration fault to repair, so stopping there is right too. An error that starts with `ldap: user bind failed` leaves it open whether the server counted the password, so the safe choice is not to try it on another server.
+Try the next server only when the error matches neither `ldapauth.ErrInvalidCredentials` nor result code 49, and does not start with `ldap: user bind failed`; otherwise one mistyped password can count several times towards an account lockout. A code 49 that arrives after the context ended does not match `ErrInvalidCredentials`, yet the directory did refuse the password; a code 49 from a refused service account is a configuration fault to repair, so stopping there is right too. An error that starts with `ldap: user bind failed` leaves it open whether the server counted the password, so the safe choice is not to try it on another server.
 
 ```go
 import "github.com/go-ldap/ldap/v3"
 
 func tryNextServer(err error) bool {
-	return !errors.Is(err, ldapauth.ErrInvalidCredentials) &&
+	return err != nil &&
+		!errors.Is(err, ldapauth.ErrInvalidCredentials) &&
 		!ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) &&
 		!strings.HasPrefix(err.Error(), "ldap: user bind failed")
 }
