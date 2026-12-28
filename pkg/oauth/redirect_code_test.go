@@ -1,11 +1,13 @@
 package oauth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -240,6 +242,149 @@ func TestRedirectCode_ReturnedRedirectStaysWhole(t *testing.T) {
 			}
 			if replies.description != tt.want {
 				t.Errorf("recorded %q, want %q", replies.description, tt.want)
+			}
+		})
+	}
+}
+
+// recordingBody is a reply body that serves data, then err or the end, and
+// keeps each slice of the reader's buffers it filled.
+type recordingBody struct {
+	data   []byte
+	err    error
+	filled [][]byte
+	closed bool
+}
+
+func (b *recordingBody) Read(p []byte) (int, error) {
+	if len(b.data) == 0 {
+		if b.err != nil {
+			return 0, b.err
+		}
+		return 0, io.EOF
+	}
+	n := copy(p, b.data)
+	b.data = b.data[n:]
+	b.filled = append(b.filled, p[:n])
+	return n, nil
+}
+
+func (b *recordingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+// buffers groups the filled slices by the buffer they lie in, in the order
+// the reader first used each: slices of one buffer end their capacity at the
+// same byte.
+func (b *recordingBody) buffers() [][][]byte {
+	var groups [][][]byte
+	var ends []*byte
+	for _, p := range b.filled {
+		end := &p[:cap(p)][cap(p)-1]
+		i := slices.Index(ends, end)
+		if i < 0 {
+			ends = append(ends, end)
+			groups = append(groups, nil)
+			i = len(groups) - 1
+		}
+		groups[i] = append(groups[i], p)
+	}
+	return groups
+}
+
+// wiped reports whether every slice of group is all zero.
+func wiped(group [][]byte) bool {
+	for _, p := range group {
+		if bytes.Count(p, []byte{0}) != len(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// TestRedirectCode_WipesReadAhead covers a followed redirect of an unknown
+// length whose body is longer than 512 bytes, so that the buffer it is read
+// into grows, also one whose body then fails: each buffer outgrown is wiped at
+// once, and the last one once the body was read or closed. Returned by the
+// transport, the body still reads the same bytes, then the same end; followed
+// by net/http, no buffer is left unwiped once the call returns.
+func TestRedirectCode_WipesReadAhead(t *testing.T) {
+	data := []byte(`{"error":"temporarily_unavailable","pad":"` + strings.Repeat("a", 1500) + `"}`)
+	broken := errors.New("the connection broke")
+	for name, cause := range map[string]error{"unknown length": nil, "fails after more than 512 bytes": broken} {
+		redirect := func() *recordingBody {
+			return &recordingBody{data: bytes.Clone(data), err: cause}
+		}
+		t.Run(name+"/returned by the transport", func(t *testing.T) {
+			body := redirect()
+			transport := &retryTransport{base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/target"}}, ContentLength: -1, Body: body, Request: req}, nil
+			})}
+			ctx, replies := withReplyRecorder(context.Background())
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, redirectBase+"/start", nil)
+			if err != nil {
+				t.Fatalf("NewRequest() failed: %v", err)
+			}
+			resp, err := transport.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("RoundTrip() error = %v", err)
+			}
+			groups := body.buffers()
+			if len(groups) < 2 {
+				t.Fatalf("the body was read into %d buffers, want it to grow", len(groups))
+			}
+			for i, group := range groups[:len(groups)-1] {
+				if !wiped(group) {
+					t.Errorf("buffer %d of %d, outgrown, is not wiped", i+1, len(groups))
+				}
+			}
+			last := groups[len(groups)-1]
+			if wiped(last) {
+				t.Errorf("the last buffer is wiped before the body was read")
+			}
+			if want := "status 302: temporarily_unavailable"; replies.description != want {
+				t.Errorf("recorded %q, want %q", replies.description, want)
+			}
+			got, err := io.ReadAll(resp.Body)
+			if !bytes.Equal(got, data) || !errors.Is(err, cause) || (cause == nil) != (err == nil) {
+				t.Errorf("the body read %d bytes, %v, want the %d bytes sent, then %v", len(got), err, len(data), cause)
+			}
+			if err := resp.Body.Close(); err != nil || !body.closed {
+				t.Errorf("Close() = %v, closed the original body: %v", err, body.closed)
+			}
+			if !wiped(last) {
+				t.Errorf("the last buffer is not wiped after the body was read and closed")
+			}
+		})
+		t.Run(name+"/followed by net/http", func(t *testing.T) {
+			var body *recordingBody
+			client := &http.Client{Transport: &retryTransport{base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/target" {
+					return &http.Response{StatusCode: http.StatusOK, ContentLength: 2, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+				}
+				body = redirect()
+				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/target"}}, ContentLength: -1, Body: body, Request: req}, nil
+			})}}
+			resp, err := client.Get(redirectBase + "/start")
+			if err != nil {
+				t.Fatalf("Get() error = %v, want the target's reply", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || body == nil {
+				t.Fatalf("Get() = %d, redirect sent: %v, want the target's 200 after the redirect", resp.StatusCode, body != nil)
+			}
+			groups := body.buffers()
+			if len(groups) < 2 {
+				t.Fatalf("the body was read into %d buffers, want it to grow", len(groups))
+			}
+			for i, group := range groups {
+				if !wiped(group) {
+					t.Errorf("buffer %d of %d is not wiped after the redirect was followed", i+1, len(groups))
+				}
+			}
+			if len(body.data) != 0 || !body.closed {
+				t.Errorf("net/http left %d bytes unread, closed: %v, want all read and closed", len(body.data), body.closed)
 			}
 		})
 	}

@@ -212,13 +212,15 @@ func followedRedirect(req *http.Request, resp *http.Response) bool {
 // A redirect that is followed is not a document, so its size is not decided:
 // a long one is not too large, it only leaves its code unread.
 // It reads what net/http would read (redirectSlurp) and gives it back before
-// the rest of the body; Close closes the original body. A read that fails is
-// taken as a cut body, and nothing read leaves the plain status.
+// the rest of the body; Close closes the original body. It reads by
+// readAtMost, so that no buffer outgrown on the way keeps the start of a reply
+// that can echo a credential. A read that fails is taken as a cut body, and
+// nothing read leaves the plain status.
 func recordRedirectCode(ctx context.Context, resp *http.Response) {
 	if resp.ContentLength > redirectSlurp {
 		return
 	}
-	start, err := io.ReadAll(io.LimitReader(resp.Body, redirectSlurp))
+	start, err := readAtMost(resp.Body, redirectSlurp)
 	resp.Body = &prefixedBody{start: start, rest: resp.Body}
 	recordReply(ctx, resp.StatusCode, replyStatus(resp.StatusCode, start, err != nil || len(start) == redirectSlurp))
 }
