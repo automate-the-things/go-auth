@@ -1,19 +1,19 @@
 // Package otp provides TOTP (RFC 6238) and HOTP (RFC 4226) authentication.
 //
-// TOTP (Time-based One-Time Password) generates codes that change every 30 seconds,
-// commonly used with authenticator apps like Google Authenticator, Authy, etc.
+// TOTP (Time-based One-Time Password) generates codes that change every 30 seconds
+// by default, commonly used with authenticator apps like Google Authenticator, Authy, etc.
 //
 // HOTP (HMAC-based One-Time Password) generates codes based on a counter value,
 // used in hardware tokens and some mobile apps.
 //
 // Both are implemented in this package over the seed's raw bytes, borrowed
 // from a go-enclave memory enclave for the duration of one HMAC; there is no
-// third-party OTP dependency and no plaintext copy of the seed outside locked
-// memory.
+// third-party OTP dependency. crypto/hmac keeps state derived from the seed
+// outside locked memory until the garbage collector reclaims it.
 //
 // # Seeds and ownership
 //
-// The shared key ("seed") lives only in a enclave.ByteAccess. Generate a
+// The shared key ("seed") is held in an enclave.ByteAccess. Generate a
 // new one straight into locked memory, or decode a stored base32 one into it:
 //
 //	seed, err := otp.GenerateProtectedSecret() // or otp.DecodeSeed(stored)
@@ -62,7 +62,7 @@
 //
 //	uri, err := auth.ProvisioningURI()
 //	if err != nil {
-//	    log.Fatal(err) // a name has a colon, or the seed could not be read
+//	    log.Fatal(err) // for example, a name has a colon
 //	}
 //
 // # HOTP Example
@@ -108,12 +108,14 @@
 //
 // The Authenticator type is safe for concurrent use. Multiple goroutines
 // can call its methods simultaneously, and Close waits for in-flight calls
-// to finish with the seed before wiping it.
+// to finish with the seed before wiping it. After Close, every method except
+// Close returns ErrClosed.
 //
 // # Context Support
 //
-// All authentication methods accept a context.Context for cancellation
-// and timeout support:
+// Authenticate and ValidateCounter accept a context.Context. They check it
+// once, before they look at the code, and return its error if it is already
+// canceled or past its deadline. A check that has started is not interrupted:
 //
 //	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 //	defer cancel()
