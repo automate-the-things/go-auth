@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -362,7 +363,7 @@ const (
 )
 
 type fakeEAPTLSServer struct {
-	t      *testing.T
+	t      testing.TB
 	secret []byte
 	state  []byte
 
@@ -509,7 +510,7 @@ const (
 // shared secret.
 var wrongSecret = []byte("not-the-shared-secret")
 
-func newFakeEAPTLSServer(t *testing.T, secret []byte, serverCfg *tls.Config, decision finalDecision) *fakeEAPTLSServer {
+func newFakeEAPTLSServer(t testing.TB, secret []byte, serverCfg *tls.Config, decision finalDecision) *fakeEAPTLSServer {
 	t.Helper()
 	clientPipe, serverPipe := net.Pipe()
 
@@ -617,7 +618,7 @@ func (s *fakeEAPTLSServer) exchange(ctx context.Context, packet *radiuslib.Packe
 		return s.lastResponse, nil
 	}
 
-	resp, err := s.respond(msg)
+	resp, err := s.respond(ctx, msg)
 	if resp != nil {
 		s.lastHandledIdentifier = msg.Identifier
 		s.lastResponse = resp
@@ -627,8 +628,9 @@ func (s *fakeEAPTLSServer) exchange(ctx context.Context, packet *radiuslib.Packe
 }
 
 // respond produces the server's answer to a client EAP response it has not
-// already seen.
-func (s *fakeEAPTLSServer) respond(msg *eapMessage) (*radiuslib.Packet, error) {
+// already seen. When ctx ends while it waits on the TLS server, it fails the
+// test.
+func (s *fakeEAPTLSServer) respond(ctx context.Context, msg *eapMessage) (*radiuslib.Packet, error) {
 	s.verifyIdentifier(msg.Identifier)
 
 	if s.otherMethodOffered {
@@ -667,7 +669,7 @@ func (s *fakeEAPTLSServer) respond(msg *eapMessage) (*radiuslib.Packet, error) {
 	// replying with another empty challenge and leaving both sides waiting
 	// for each other.
 	if len(msg.Data) == 0 && msg.Flags == 0 {
-		s.captureServerData(len(s.pendingServer) == 0 && len(s.currentServer) == 0)
+		s.captureServerData(ctx, len(s.pendingServer) == 0 && len(s.currentServer) == 0)
 		if pkt := s.emitServerFragment(); pkt != nil {
 			return pkt, nil
 		}
@@ -691,14 +693,14 @@ func (s *fakeEAPTLSServer) respond(msg *eapMessage) (*radiuslib.Packet, error) {
 	}
 
 	if len(data) > 0 {
-		s.writeToServer(data)
+		s.writeToServer(ctx, data)
 	}
 
 	// A complete client flight has just been delivered, so the server either
 	// answers it or finishes the handshake. Waiting for one of those two
 	// events keeps the conversation in lock step without guessing how long
 	// the server's crypto takes.
-	s.captureServerData(true)
+	s.captureServerData(ctx, true)
 
 	if pkt := s.emitServerFragment(); pkt != nil {
 		return pkt, nil
@@ -888,11 +890,18 @@ func (s *fakeEAPTLSServer) decisionPacket(code radiuslib.Code, eapCode uint8, ma
 	return pkt
 }
 
-func (s *fakeEAPTLSServer) writeToServer(payload []byte) {
+func (s *fakeEAPTLSServer) writeToServer(ctx context.Context, payload []byte) {
 	s.t.Helper()
+	// The TLS server reads the pipe only while it expects input. When the
+	// login ends first, the write deadline ends the write.
+	stop := context.AfterFunc(ctx, func() { _ = s.pipe.SetWriteDeadline(time.Now()) })
+	defer stop()
 	remaining := payload
 	for len(remaining) > 0 {
 		n, err := s.pipe.Write(remaining)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.t.Fatalf("the login ended (%v) while the server was writing a client flight to its TLS server, which did not read it", context.Cause(ctx))
+		}
 		if err != nil {
 			s.t.Fatalf("write to tls server: %v", err)
 		}
@@ -902,9 +911,9 @@ func (s *fakeEAPTLSServer) writeToServer(payload []byte) {
 
 // captureServerData queues the TLS records the server has produced. When
 // waitForFlight is set the server is known to owe an answer, so the call
-// blocks until it produces one or the handshake goroutine returns; otherwise
-// it takes only what is already queued.
-func (s *fakeEAPTLSServer) captureServerData(waitForFlight bool) {
+// blocks until it produces one, the handshake goroutine returns or ctx ends,
+// which fails the test; otherwise it takes only what is already queued.
+func (s *fakeEAPTLSServer) captureServerData(ctx context.Context, waitForFlight bool) {
 	if waitForFlight {
 		select {
 		case record, ok := <-s.serverOut:
@@ -913,6 +922,8 @@ func (s *fakeEAPTLSServer) captureServerData(waitForFlight bool) {
 			}
 			s.pendingServer = append(s.pendingServer, record)
 		case <-s.handshakeDone:
+		case <-ctx.Done():
+			s.t.Fatalf("the login ended (%v) while the server waited for its TLS server to answer or end the handshake: the client flight it needs never came", context.Cause(ctx))
 		}
 	}
 	for {
