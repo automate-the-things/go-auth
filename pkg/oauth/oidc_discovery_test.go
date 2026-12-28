@@ -6,10 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func TestNewDiscoveryClient(t *testing.T) {
@@ -346,6 +349,128 @@ func TestDiscoveryExpiredCache_BrokenRedirect(t *testing.T) {
 				t.Errorf("the expired document's userinfo endpoint got %d requests, want none", n)
 			}
 		})
+	}
+}
+
+// malformedReplySecret stands for text of a reply that is not valid HTTP,
+// which no error may hold.
+const malformedReplySecret = "malformed-reply-secret-6b2e"
+
+// unparsableReply writes reply on the raw connection and closes it. A write
+// that fails, because the client gave up reading, is not an error of the test.
+func unparsableReply(t *testing.T, reply string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("Hijack() failed: %v", err)
+			return
+		}
+		defer conn.Close()
+		conn.Write([]byte(reply))
+	}
+}
+
+// TestDiscoveryExpiredCache_MalformedReply covers a discovery reply that is
+// not valid HTTP while the cached document has expired, with the real default
+// client. It is a fault of the provider: GetUserInfo and ValidateIDToken
+// return the discovery error without the reply's text, also when it is the
+// newest reply before network failures or the client's own timeout, and the
+// expired document's userinfo endpoint gets no request. A refused or broken
+// connection, a timeout and a 5xx still let the expired document stand in.
+func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
+	statusLine := unparsableReply(t, malformedReplySecret+"\r\n\r\n")
+	header := unparsableReply(t, "HTTP/1.1 200 OK\r\n"+malformedReplySecret+"\r\n\r\n")
+	// The transport reads at most 10 MiB of headers by default.
+	largeHeaders := unparsableReply(t, "HTTP/1.1 200 OK\r\nX-Pad: "+malformedReplySecret+strings.Repeat("a", 11<<20)+"\r\n\r\n")
+	unavailable := statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`)
+	cases := map[string]struct {
+		steps    func(t *testing.T, done <-chan struct{}) []http.HandlerFunc
+		refused  bool // discovery goes to a port that refuses connections
+		wantUsed bool
+	}{
+		"malformed status line": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc { return []http.HandlerFunc{statusLine} }},
+		"malformed header line": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc { return []http.HandlerFunc{header} }},
+		"headers above the limit": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{largeHeaders}
+		}},
+		"503 then malformed": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{unavailable, statusLine}
+		}},
+		"malformed then a hang-up": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{statusLine, hangUp(t)}
+		}},
+		"malformed then a stall until the client's timeout": {steps: func(_ *testing.T, done <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{header, stallUntil(done)}
+		}},
+		"refused connection": {refused: true, wantUsed: true},
+		"a hang-up": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{hangUp(t)}
+		}, wantUsed: true},
+		"a stall until the client's timeout": {steps: func(_ *testing.T, done <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{stallUntil(done)}
+		}, wantUsed: true},
+		"503": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc { return []http.HandlerFunc{unavailable} }, wantUsed: true},
+		"503 then a hang-up": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{unavailable, hangUp(t)}
+		}, wantUsed: true},
+	}
+	calls := map[string]func(t *testing.T, auth *Authenticator, issuer string) error{
+		"GetUserInfo": func(t *testing.T, auth *Authenticator, _ string) error {
+			_, err := auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token-9c4a"))
+			return err
+		},
+		"ValidateIDToken": func(t *testing.T, auth *Authenticator, issuer string) error {
+			idToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": issuer, "sub": "u"}).SignedString([]byte("test-key-for-hs256-at-least-32-bytes"))
+			if err != nil {
+				t.Fatalf("signing the ID token: %v", err)
+			}
+			_, err = auth.ValidateIDToken(context.Background(), sealedForTest(t, idToken), "", nil)
+			return err
+		},
+	}
+	for callName, call := range calls {
+		for name, tt := range cases {
+			t.Run(callName+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				userInfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
+				}))
+				defer userInfo.Close()
+				var auth *Authenticator
+				var issuer string
+				if tt.refused {
+					auth, issuer = clientTimeoutDiscovery(t, func(<-chan struct{}) []http.HandlerFunc { return []http.HandlerFunc{unavailable} })
+					auth.discoveryClient.config.DiscoveryURL = closedURL(t)
+				} else {
+					auth, issuer = clientTimeoutDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc { return tt.steps(t, done) })
+				}
+				expiredDiscovery(t, auth, issuer, userInfo.URL)
+
+				err := call(t, auth, issuer)
+				if tt.wantUsed {
+					// The stale document is used, so the call fails later, if
+					// at all, never on discovery.
+					if errors.Is(err, ErrOIDCDiscoveryFailed) {
+						t.Errorf("%s() error = %v, want the expired document used", callName, err)
+					}
+					if callName == "GetUserInfo" && requests.Load() != 1 {
+						t.Errorf("the expired document's userinfo endpoint got %d requests, want 1", requests.Load())
+					}
+					return
+				}
+				if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+					t.Errorf("%s() error = %v, want ErrOIDCDiscoveryFailed", callName, err)
+				}
+				if err != nil && strings.Contains(err.Error(), malformedReplySecret) {
+					t.Errorf("%s() error = %.200q, want it without the reply's text", callName, err)
+				}
+				if n := requests.Load(); n != 0 {
+					t.Errorf("the expired document's userinfo endpoint got %d requests, want none", n)
+				}
+			})
+		}
 	}
 }
 

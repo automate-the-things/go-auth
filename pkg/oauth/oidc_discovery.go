@@ -121,11 +121,11 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 		// the newest reply is not transient, also when a network failure or
 		// the HTTP client's own timeout ended a later attempt or the reading
 		// of that reply. A redirect that cannot be followed is a fault of the
-		// reply too.
-		if status := replies.newest(); status >= 400 && status < 500 || replies.unusableRedirect() {
+		// reply too, and so is a reply that is not valid HTTP.
+		if status := replies.newest(); status >= 400 && status < 500 || replies.unusableRedirect() || replies.malformedReply() {
 			return nil, err
 		}
-		return nil, transientUnlessEnded(ctx, err)
+		return nil, transientUnlessEnded(ctx, err, false)
 	}
 	defer resp.Body.Close()
 
@@ -133,7 +133,7 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	if resp.StatusCode != http.StatusOK {
 		err := readStatusError(ErrOIDCDiscoveryFailed, resp)
 		if resp.StatusCode >= http.StatusInternalServerError {
-			return nil, transientUnlessEnded(ctx, err)
+			return nil, transientUnlessEnded(ctx, err, true)
 		}
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 		return nil, err // the provider sent it: not a network failure
 	}
 	if err != nil {
-		return nil, transientUnlessEnded(ctx, err)
+		return nil, transientUnlessEnded(ctx, err, false)
 	}
 
 	// An error member fails the fetch before the document is looked at. It is
@@ -189,16 +189,18 @@ func malformedCompression(resp *http.Response, err error) bool {
 }
 
 // transientDiscoveryError marks a failed fetch that an expired cached document
-// may stand in for: a 5xx reply, a network failure or the HTTP client's own
-// timeout that no reply came before or whose newest earlier reply was a 5xx,
-// or a 200 reply within the size limit whose plain body breaks off or times
-// out. A 4xx, also one followed by network failures or the client's timeout,
-// a redirect that cannot be followed,
-// an oversized reply (also one whose read failed with its last byte, or one
-// that declares a length above the limit and breaks off before it) and a 200
-// reply with malformed compressed data are not transient. The newest status
-// comes from the replyRecorder of the request, not from the client's error. Its text and
-// errors.Is are those of the error it carries.
+// may stand in for: a 5xx reply, or a known failure of the connection (refused
+// or broken, a host name that cannot be resolved, a timeout, the HTTP client's
+// own included, or a TLS failure) that no reply came before or whose newest
+// earlier reply was a 5xx, also while a 200 reply within the size limit is
+// read. Every other failure is not transient: a 4xx, a reply that is not valid
+// HTTP, also either one followed by network failures or the client's timeout,
+// a redirect that cannot be followed, an oversized reply (also one whose read
+// failed with its last byte, or one that declares a length above the limit and
+// breaks off before it), a 200 reply with malformed compressed data, and any
+// error that failureKind does not recognize as a failure of the connection.
+// The newest reply comes from the replyRecorder of the request, not from the
+// client's error. Its text and errors.Is are those of the error it carries.
 type transientDiscoveryError struct {
 	err error
 }
@@ -207,12 +209,15 @@ func (e *transientDiscoveryError) Error() string { return e.err.Error() }
 
 func (e *transientDiscoveryError) Unwrap() error { return e.err }
 
-// transientUnlessEnded marks err as transient unless ctx has ended: a caller
-// that canceled or ran out of time gets the error. The HTTP client's own
-// timeout leaves ctx alive and counts as a network failure; the caller must
-// first rule out a 4xx as the newest reply.
-func transientUnlessEnded(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
+// transientUnlessEnded marks err as transient when ctx has not ended and err
+// comes from a 5xx (serverFault) or is a known failure of the connection, as
+// transportFailure tells; any other error, and the error of a caller that
+// canceled or ran out of time, is returned as it is. The HTTP client's own
+// timeout leaves ctx alive and counts as a failure of the connection; the
+// caller must first rule out a 4xx, a reply that is not valid HTTP and an
+// unusable redirect as the newest reply.
+func transientUnlessEnded(ctx context.Context, err error, serverFault bool) error {
+	if ctx.Err() != nil || !serverFault && !transportFailure(err) {
 		return err
 	}
 	return &transientDiscoveryError{err: err}
