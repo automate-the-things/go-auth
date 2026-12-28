@@ -882,9 +882,11 @@ func TestStringCredentialScannerSilentArgs(t *testing.T) {
 		return got
 	}
 	const types = "type Hook[T any] func()\n\ntype Alias[T any] = func()\n\ntype Box[T any] struct{ V T }\n\n" +
-		"type Iface[T any] interface{ Get() }\n\ntype Two[A, B any] func()\n\ntype G[T any] string\n\n" +
+		"type Iface[T any] interface{ Get() }\n\ntype Two[A, B any] func()\n\ntype gen[T any] string\n\n" +
 		"type Getter[T any] struct{}\n\nfunc (Getter[T]) Get() (v T) { return }\n\n" +
-		"type client[T any] struct{}\n\nfunc (*client[T]) Login() {}\n\n"
+		"type client[T any] struct{}\n\nfunc (*client[T]) Login() {}\n\n" +
+		"type R[T any] struct{}\n\nfunc (R[T]) M() {}\n\ntype I[T any] interface{ M() }\n\n" +
+		"type outer[T any] struct{ R[T] }\n\n"
 	t.Run("the example: one entry for string, none for int", func(t *testing.T) {
 		before := scan("package g\n\n" + types + "func Register(h Hook[int]) {}\n")
 		after := scan("package g\n\n" + types + "func Register(h Hook[string]) {}\n")
@@ -923,7 +925,18 @@ func TestStringCredentialScannerSilentArgs(t *testing.T) {
 		"type Inner = Hook[%s]\n\ntype Public Inner",
 		"type Public struct{ Getter[%s] }",
 		"func New() *client[%s] { return nil }",
-		"const Public G[%s] = \"x\"",
+		"const Public gen[%s] = \"x\"",
+		"type Public []Hook[%s]",
+		"type Public map[int]Hook[%s]",
+		"type Public *Box[%s]",
+		"type Public []%s",
+		"type Public struct{ R[%s] }",
+		"type Public struct{ *R[%s] }",
+		"type Public interface{ I[%s] }",
+		"type Public struct{ outer[%s] }",
+		"type Public struct{ outer2 }\n\ntype outer2 struct{ R[%s] }",
+		"type Public = struct{ R[%s] }",
+		"var Public struct{ R[%s] }",
 	} {
 		t.Run(decl, func(t *testing.T) {
 			before := scan("package g\n\n" + types + strings.ReplaceAll(decl, "%s", "int") + "\n")
@@ -935,6 +948,20 @@ func TestStringCredentialScannerSilentArgs(t *testing.T) {
 				t.Errorf("the type argument changed, the entries did not: %v", after)
 			}
 		})
+	}
+}
+
+// TestStringCredentialScannerPlainFields holds the boundary of the embedded
+// types: the type of a plain field is out of scope, so a string in its type
+// arguments gives no entry.
+func TestStringCredentialScannerPlainFields(t *testing.T) {
+	got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": "package g\n\n" +
+		"type R[T any] struct{}\n\ntype Public struct{ F R[string] }\n"}))
+	if err != nil {
+		t.Fatalf("scan fixture: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("a plain field's type is an entry: %v", got)
 	}
 }
 
@@ -1690,13 +1717,15 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				if anonymousStruct(obj.Type()) {
 					// The methods its embedded types promote, under its name.
 					s.methods(rel, name, obj.Type())
+					s.embeds(s.at, obj.Type(), "", map[string]bool{})
 				}
 			}
 		case *types.Const:
 			// A constant of a type of root: its methods are callable on it.
 			// A constant's own string is a value, not an API: it has no
 			// entry, except a string in its type's type arguments, which the
-			// type's basic underlying type does not show.
+			// type's basic underlying type does not show. The string its type
+			// is built from is the type's entry, which define makes here.
 			s.hasString(obj.Type(), map[types.Type]bool{})
 			if s.typeArgs(types.Unalias(obj.Type())) {
 				s.found[s.at+" value "+types.TypeString(obj.Type(), s.qualifier)]++
@@ -1709,7 +1738,8 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.addTypeParams(s.at+" ", t.TypeParams())
 			}
 			if s.foreign(obj.Type()) {
-				// An alias of a dependency's type: its own entry names it.
+				// An alias of a dependency's type: its own entry names it,
+				// which defineAlias makes.
 				s.hasString(obj.Type(), map[types.Type]bool{})
 			} else if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
 				s.reach(obj.Type())
@@ -1734,10 +1764,12 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				// = func(), has its own entry when only its type arguments
 				// hold the string.
 				if sig, _ := t.Underlying().(*types.Signature); sig == nil || !s.asks(sig) {
+					// The alias's own entry, which defineAlias makes.
 					s.hasString(obj.Type(), map[types.Type]bool{})
 				}
 				if anonymousStruct(t) {
 					s.methods(rel, name, t)
+					s.embeds(s.at, t, "", map[string]bool{})
 				}
 			case !obj.IsAlias():
 				s.methods(rel, name, t)
@@ -1752,9 +1784,12 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 						s.hasString(s.rhs[obj], map[types.Type]bool{}) // an alias's entry
 						s.found[s.at+" type "+types.TypeString(s.rhs[obj], s.qualifier)] = 1
 					}
+					s.embeds(s.at, n, "", map[string]bool{})
 				default:
-					// A container, pointer or basic type: what it holds.
-					s.hasString(n.Underlying(), map[types.Type]bool{n: true})
+					// A container, pointer or basic type: its definition is
+					// its entry, the one define makes when a signature uses
+					// it, made once.
+					s.define(n)
 				}
 			case s.inRoot(n.Obj()):
 				if !s.listed(n) {
@@ -1774,6 +1809,7 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 					// As for a defined type above: the alias's own entry
 					// names the instantiated type.
 					s.hasString(obj.Type(), map[types.Type]bool{})
+					s.embeds(s.at, n, "", map[string]bool{})
 				default:
 					// A container, pointer or basic type: the alias's own
 					// entry names what it stands for.
@@ -1781,6 +1817,49 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				}
 			}
 		}
+	}
+}
+
+// embeds records each type embedded in t, a struct or interface or a pointer
+// to a struct, whose type arguments hold a string, as "key embeds R[string]",
+// also below an embedded type of root, as "key embeds Outer > R[string]". An
+// embedded type is part of the API, unlike the type of a plain field, and its
+// type arguments may show in none of the methods it promotes; when they do,
+// the promoted methods' keys list the string too, under their own names. Plain
+// fields stay out of scope, and a dependency's type is not entered.
+func (s *signatureScan) embeds(key string, t types.Type, path string, seen map[string]bool) {
+	t = types.Unalias(t)
+	if p, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(p.Elem())
+	}
+	var embedded []types.Type
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if f := u.Field(i); f.Embedded() {
+				embedded = append(embedded, f.Type())
+			}
+		}
+	case *types.Interface:
+		for i := range u.NumEmbeddeds() {
+			embedded = append(embedded, u.EmbeddedType(i))
+		}
+	}
+	for _, e := range embedded {
+		x := types.Unalias(e)
+		if p, ok := x.(*types.Pointer); ok {
+			x = types.Unalias(p.Elem())
+		}
+		step := path + types.TypeString(e, s.qualifier)
+		if s.typeArgs(x) {
+			s.found[key+" embeds "+step] = 1
+		}
+		n, ok := x.(*types.Named)
+		if !ok || !s.inRoot(n.Obj()) || seen[types.TypeString(n, nil)] {
+			continue
+		}
+		seen[types.TypeString(n, nil)] = true
+		s.embeds(key, n, step+" > ", seen)
 	}
 }
 
@@ -1869,8 +1948,14 @@ func (s *signatureScan) reach(t types.Type) {
 	}
 	s.reached[key] = n
 	// Its type arguments are walked here, in the one place every branch that
-	// stops at a type passes (callbacks, aliases, variables, hasString), so a
-	// string reached only through the instantiation is not lost.
+	// stops at a type passes, so the types of root among them are reached.
+	// Whether one holds a string is the caller's entry, which names the
+	// instantiated type: hasString returns it with its own walk of the type
+	// arguments, so the parameter, result, variable or definition that holds
+	// the type is the entry; a callback, a variable of callback type and an
+	// alias of one put the instantiated type in their keys (callbackName) or,
+	// when the signature shows no string, are an entry of their own
+	// (silentString); a defined callback type is "Name type <declared as>".
 	s.typeArgs(n)
 }
 
