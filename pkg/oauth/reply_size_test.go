@@ -52,7 +52,7 @@ func replyEndpoints() map[string]replyEndpoint {
 		"userinfo": {func(t *testing.T, ctx context.Context, client HTTPClient, url string) error {
 			_, err := newUserInfoClient(client, &Config{
 				Provider: &mockUserInfoProvider{userInfoURL: url},
-				OIDC:     &OIDCConfig{Enabled: true, UserInfo: UserInfoConfig{Enabled: true}},
+				OIDC:     &OIDCConfig{Enabled: true, UserInfo: UserInfoConfig{Enabled: true, Timeout: endpointTimeout}},
 			}, nil).GetUserInfo(ctx, sealedForTest(t, "test-token"), "https://example.com")
 			return err
 		}, ErrOIDCUserInfoFailed, ErrOIDCInvalidUserInfo},
@@ -150,35 +150,53 @@ func TestErrorReplySize(t *testing.T) {
 }
 
 // replyEnder ends the reading of a reply that stalls: end does it, if the
-// test must act, and cause reports whether an error carries its cause.
+// test must act, and cause reports whether the call ended by it: err carries
+// its cause, ctx is the caller's context and elapsed the time the call took
+// on the bubble's clock, retries included. Every timeout runs from the start
+// of the call.
 type replyEnder struct {
 	end   func(cancel context.CancelFunc, breakOff chan<- struct{})
-	cause func(error) bool
+	cause func(err error, ctx context.Context, elapsed time.Duration) bool
 }
 
 // replyEnders are the ways the reading of a reply ends before the reply does.
-// The caller's deadline and the client's timeout pass on the bubble's clock.
+// The caller's deadline and the client's timeout pass on the bubble's clock
+// and are told apart by the caller's context and by the time that passed, not
+// by the text of the error: net/http's error for its own timeout matches
+// context.DeadlineExceeded too, and context.DeadlineExceeded is a net.Error
+// whose Timeout is true.
 func replyEnders() map[string]replyEnder {
 	return map[string]replyEnder{
 		"the caller cancels": {
-			end:   func(cancel context.CancelFunc, _ chan<- struct{}) { cancel() },
-			cause: func(err error) bool { return errors.Is(err, context.Canceled) },
+			end: func(cancel context.CancelFunc, _ chan<- struct{}) { cancel() },
+			cause: func(err error, ctx context.Context, _ time.Duration) bool {
+				return errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled)
+			},
 		},
 		"the caller's deadline ends": {
-			cause: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) },
+			cause: func(err error, ctx context.Context, elapsed time.Duration) bool {
+				return errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) && elapsed == time.Minute
+			},
 		},
 		"the client's own timeout": {
-			cause: func(err error) bool {
+			cause: func(err error, ctx context.Context, elapsed time.Duration) bool {
 				var netErr net.Error
-				return errors.As(err, &netErr) && netErr.Timeout()
+				return errors.As(err, &netErr) && netErr.Timeout() && ctx.Err() == nil && elapsed == time.Minute
 			},
 		},
 		"the connection breaks": {
-			end:   func(_ context.CancelFunc, breakOff chan<- struct{}) { close(breakOff) },
-			cause: func(err error) bool { return errors.Is(err, io.ErrUnexpectedEOF) },
+			end: func(_ context.CancelFunc, breakOff chan<- struct{}) { close(breakOff) },
+			cause: func(err error, ctx context.Context, _ time.Duration) bool {
+				return errors.Is(err, io.ErrUnexpectedEOF) && ctx.Err() == nil
+			},
 		},
 	}
 }
+
+// endpointTimeout is the timeout of an endpoint's own, the UserInfo
+// request's, in these tests: strictly longer than every timeout of
+// enderSetup, so that it never ends a call before them.
+const endpointTimeout = 48 * time.Hour
 
 // enderSetup is the context and the client's timeout for ender: the caller's
 // deadline and the client's timeout are a minute, the other a day.
@@ -265,6 +283,7 @@ func TestReadReply_Endings(t *testing.T) {
 							stalled, breakOff := make(chan struct{}), make(chan struct{})
 							server := httptest.NewTestServer(t, stallingReply(status, sh.declared, sh.sent, stalled, breakOff))
 							ctx, cancel, timeout := enderSetup(t, enderName)
+							start := time.Now()
 							go func() {
 								<-stalled
 								synctest.Wait()
@@ -274,6 +293,7 @@ func TestReadReply_Endings(t *testing.T) {
 							}()
 
 							err := e.call(t, ctx, memoryClient(server, timeout, false), "http://provider.test")
+							elapsed := time.Since(start)
 							sentinel := e.sentinel
 							if status == http.StatusOK {
 								sentinel = e.okSentinel
@@ -287,13 +307,13 @@ func TestReadReply_Endings(t *testing.T) {
 							}
 							if sh.declared > maxReply || sh.sent > maxReply {
 								if !errors.Is(err, errReplyTooLarge) || !strings.Contains(text, statusText+": the reply is too large") ||
-									strings.Contains(text, "invalid_request") || ender.cause(err) {
+									strings.Contains(text, "invalid_request") || ender.cause(err, ctx, elapsed) {
 									t.Errorf("error = %v, want errReplyTooLarge, %q, no code and no cause", err, statusText)
 								}
 								return
 							}
-							if errors.Is(err, errReplyTooLarge) || !ender.cause(err) {
-								t.Errorf("error = %v, want the cause of the end and not too large", err)
+							if errors.Is(err, errReplyTooLarge) || !ender.cause(err, ctx, elapsed) {
+								t.Errorf("error = %v after %v (caller's context: %v), want the cause of the end and not too large", err, elapsed, ctx.Err())
 							}
 							want := statusText + ": reading the reply: "
 							if status != http.StatusOK {
@@ -341,6 +361,7 @@ func TestReadReply_EndsWhileRetriedReplyIsRead(t *testing.T) {
 						}
 					}))
 					ctx, cancel, timeout := enderSetup(t, enderName)
+					start := time.Now()
 					go func() {
 						<-stalled
 						synctest.Wait()
@@ -350,6 +371,7 @@ func TestReadReply_EndsWhileRetriedReplyIsRead(t *testing.T) {
 					}()
 
 					err := e.call(t, ctx, memoryClient(server, timeout, false), "http://provider.test")
+					elapsed := time.Since(start)
 					if err == nil || !errors.Is(err, e.sentinel) || errors.Is(err, errReplyTooLarge) {
 						t.Fatalf("error = %v, want %v and not too large", err, e.sentinel)
 					}
@@ -360,8 +382,8 @@ func TestReadReply_EndsWhileRetriedReplyIsRead(t *testing.T) {
 						}
 						return
 					}
-					if !strings.Contains(text, "last reply: status 503; then: ") || strings.Contains(text, "invalid_request") || !ender.cause(err) {
-						t.Errorf("error = %v, want %q, no code and the cause", err, "last reply: status 503; then: ")
+					if !strings.Contains(text, "last reply: status 503; then: ") || strings.Contains(text, "invalid_request") || !ender.cause(err, ctx, elapsed) {
+						t.Errorf("error = %v after %v (caller's context: %v), want %q, no code and the cause", err, elapsed, ctx.Err(), "last reply: status 503; then: ")
 					}
 					if n := requests.Load(); n != 1 {
 						t.Errorf("the endpoint got %d requests, want 1", n)
