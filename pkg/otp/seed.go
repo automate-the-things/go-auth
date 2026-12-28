@@ -54,23 +54,21 @@ func GenerateProtectedSecret() (enclave.ByteAccess, error) {
 // DecodeSeed decodes a base32 seed — the form a provisioning URI carries and
 // the form most stores persist — into a locked enclave.
 //
-// Nothing about the key reaches ordinary heap: the encoded text is copied into
-// a locked scratch enclave, upper-cased there, and decoded from there straight
-// into the locked pages of the enclave that is returned. base32.DecodeString
-// would instead hand back a plaintext slice for the collector to keep — and so
-// would the strings.ToUpper and []byte conversion an ordinary normalization
-// step needs.
+// The encoded text is copied into a locked scratch enclave, upper-cased there,
+// and decoded into the locked pages of the enclave that is returned. The
+// scratch enclave is destroyed before DecodeSeed returns. The caller owns the
+// result until it hands it to NewAuthenticator.
 //
-// encoded itself is a Go string and cannot be wiped. That is the one residue,
-// and it is the caller's: a seed read from a configuration file or a database
-// already exists in that form. Use GenerateProtectedSecret for a seed this
-// process is creating, which has no string form at all until something asks
-// for one.
+// encoded itself is a Go string and cannot be wiped: a seed read from a
+// configuration file or a database already exists in that form. Use
+// GenerateProtectedSecret for a seed this process is creating, which has no
+// string form at all until something asks for one.
 //
-// Padding is optional and the input is case-insensitive, matching what
-// provisioning tools emit. An unpadded final group that encodes whole bytes is
-// accepted for the same reason; one too short to encode a whole byte is not,
-// and is the one case Go's unpadded decoder would discard silently.
+// Padding is optional, surrounding whitespace is trimmed and the input is
+// case-insensitive, matching what provisioning tools emit. Empty input,
+// embedded whitespace, any other character outside the alphabet, and a length
+// that no whole number of bytes encodes to are refused with ErrInvalidConfig.
+// A refusal to lock memory surfaces as enclave.ErrLockedMemoryUnavailable.
 func DecodeSeed(encoded string) (enclave.ByteAccess, error) {
 	trimmed := trimBase32(encoded)
 	if trimmed == "" {
@@ -163,6 +161,10 @@ func DecodeSeed(encoded string) (enclave.ByteAccess, error) {
 // form — showing a newly generated seed to the user to enroll, and persisting
 // it — and is the documented residue of both. The encoding itself happens in a
 // locked scratch enclave, so the string is the only unprotected copy.
+//
+// A nil seed is refused with ErrInvalidConfig. A destroyed one returns
+// enclave.ErrEnclaveDestroyed, and a refusal to lock memory for the scratch
+// enclave surfaces as enclave.ErrLockedMemoryUnavailable.
 func EncodeSecret(seed enclave.ByteAccess) (string, error) {
 	if seed == nil {
 		return "", fmt.Errorf("%w: seed must not be nil", ErrInvalidConfig)

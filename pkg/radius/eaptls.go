@@ -167,6 +167,11 @@ type eapTLSSession struct {
 	pendingTLS [][]byte
 	currentTLS []byte
 	offset     int
+
+	// afterEmptyDrain, when set, runs after collectTLSOutbound finds the
+	// outbound queue empty. Only tests set it, to write a record and end the
+	// handshake at that moment.
+	afterEmptyDrain func()
 }
 
 func (s *eapTLSSession) run(ctx context.Context) error {
@@ -493,19 +498,26 @@ func (s *eapTLSSession) collectTLSOutbound(ctx context.Context) {
 			return
 		}
 
+		if s.afterEmptyDrain != nil {
+			s.afterEmptyDrain()
+		}
+
 		// Once the handshake goroutine has returned, the TLS stack writes
 		// again only when this session asks it to, so there is nothing to
 		// wait for. Blocking anyway consumes the caller's whole remaining
 		// deadline on the last round of every successful conversation.
+		// The goroutine may have written its last record, a Finished or an
+		// alert, after the drain above and then returned, so the queue is
+		// drained again once its return is seen.
 		s.checkHandshakeResult()
 		if s.handshakeDone {
-			return
-		}
-
-		var err error
-		if buffers, err = s.awaitAndDrainOutbound(ctx); err != nil {
-			s.handshakeErr = err
-			s.handshakeDone = true
+			buffers = s.transport.DrainOutbound()
+		} else {
+			var err error
+			if buffers, err = s.awaitAndDrainOutbound(ctx); err != nil {
+				s.handshakeErr = err
+				s.handshakeDone = true
+			}
 		}
 	}
 	if len(buffers) == 0 {
