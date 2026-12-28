@@ -734,6 +734,42 @@ func readStatusError(sentinel error, resp *http.Response) error {
 	return statusError(sentinel, resp.StatusCode, body, cut)
 }
 
+// readSizedErrorReply reads the error reply resp as readErrorReply does. With
+// measure it also decides whether the reply is longer than maxReply, which
+// refuses it at every status: a declared length above the limit decides
+// without reading, and a 5xx of unknown length (chunked, or decompressed by
+// the transport) is read on to maxReply+1 bytes, of which no more than the
+// first maxErrorReply are kept. A connection that breaks before the limit
+// leaves the reply as read so far. Without measure, as for a token,
+// introspection or userinfo call, at most maxErrorReply+1 bytes are read, so
+// that a retry is not slowed.
+func readSizedErrorReply(sentinel error, resp *http.Response, measure bool) (body []byte, cut, tooLarge bool, err error) {
+	if measure && resp.ContentLength > maxReply {
+		return nil, false, true, nil
+	}
+	body, cut, err = readErrorReply(sentinel, resp.StatusCode, resp.Body)
+	if err != nil || !cut || !measure || resp.ContentLength >= 0 || !serverError(resp.StatusCode) {
+		return body, cut, false, err
+	}
+	// readErrorReply read maxErrorReply+1 bytes; the rest up to maxReply+1 is
+	// read into buf and wiped.
+	rest := int64(maxReply - maxErrorReply)
+	buf := make([]byte, 32<<10)
+	defer enclave.Wipe(buf)
+	for rest > 0 {
+		n, readErr := resp.Body.Read(buf[:min(int64(len(buf)), rest)])
+		rest -= int64(n)
+		if readErr != nil {
+			break
+		}
+	}
+	if rest == 0 {
+		enclave.Wipe(body)
+		return nil, false, true, nil
+	}
+	return body, cut, false, nil
+}
+
 // newFormRequest builds a POST carrying body as an
 // application/x-www-form-urlencoded request body that the transport can read
 // only until the returned requestBody is released. The caller must release it

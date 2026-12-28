@@ -43,16 +43,23 @@
   connection), a redirect that cannot be followed (no `Location` or a
   malformed one, a target that is not an http or https URL with a host and a
   valid port, or too many redirects), and a context that was canceled or ran
-  out of time. A plain reply whose connection breaks still counts as a
-  network failure, and so does a redirect to a valid target that cannot be
-  reached ([#133]).
+  out of time. A reply longer than 1 MiB is refused at every status, a 5xx
+  included, also when it was retried and network failures followed it; a
+  newer 5xx within the limit is transient again. A plain reply whose
+  connection breaks still counts as a network failure, also a 5xx of unknown
+  length that breaks before 1 MiB, and so does a redirect to a valid target
+  that cannot be reached, whatever the length of the redirect ([#133]).
 - `pkg/oauth`: a token, introspection, userinfo or discovery reply longer
   than 1 MiB is refused without being parsed. The error matches the
   endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
   `ErrOIDCInvalidUserInfo` or `ErrOIDCDiscoveryFailed`), names the status and
   says "the reply is too large", also when the read fails with the byte past
   the limit. Of a reply with an error status, or one that
-  is retried, the first 64 KiB are read. Of a redirect that is followed, the
+  is retried, the first 64 KiB are kept; a discovery reply that declares
+  more than 1 MiB is refused without being read, and one with status 500 to
+  599 and no declared length is read on to 1 MiB to know its size, while a
+  token, introspection or userinfo reply that is retried is read to 64 KiB
+  at most. Of a redirect that is followed, the
   code comes from the first 2 KiB, which net/http reads before it follows
   the redirect, and only when the declared length is at most that ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,

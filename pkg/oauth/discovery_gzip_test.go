@@ -9,9 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 
@@ -205,29 +209,124 @@ func TestDiscoveryExpiredCache_MalformedGzip(t *testing.T) {
 
 // TestDiscoveryExpiredCache_NoBearerAfterMalformedGzip checks that GetUserInfo
 // sends no request with the bearer token to the userinfo endpoint of the
-// expired document when the discovery reply has a bad gzip checksum.
+// expired document when the newest discovery reply refuses the fetch: a bad
+// gzip checksum, or a reply longer than the limit at any status, declared or
+// not, also when refused connections follow it. A 5xx within the limit as the
+// newest reply, one that breaks before the limit, and a followed redirect,
+// whatever its length, leave the failure to the connection, and the expired
+// document stands in. The discovery endpoint never gets the bearer token.
 func TestDiscoveryExpiredCache_NoBearerAfterMalformedGzip(t *testing.T) {
-	var mu sync.Mutex
-	var bearers []string
-	userInfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		bearers = append(bearers, r.Header.Get("Authorization"))
-		mu.Unlock()
-		statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
-	}))
-	defer userInfo.Close()
-
-	auth, issuer := discoveryAuthenticator(t, gzipCases(t)["bad gzip checksum"].reply(nil))
-	expiredDiscovery(t, auth, issuer, userInfo.URL)
-
-	_, err := auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token-9b2c"))
-	if !errors.Is(err, ErrOIDCDiscoveryFailed) || !errors.Is(err, gzip.ErrChecksum) {
-		t.Errorf("GetUserInfo() error = %v, want ErrOIDCDiscoveryFailed and gzip.ErrChecksum", err)
+	const serverError = `{"error":"server_error"}`
+	// declaredLarge declares a length above the limit and sends only a code.
+	declaredLarge := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", strconv.Itoa(maxReply+1))
+			w.WriteHeader(status)
+			io.WriteString(w, serverError)
+		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(bearers) != 0 {
-		t.Errorf("the expired document's userinfo endpoint got %d requests, want none", len(bearers))
+	// undeclared sends a code and n bytes of padding of unknown length, then
+	// breaks the connection when broken is set.
+	undeclared := func(status, n int, broken bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			io.WriteString(w, `{"error":"server_error","pad":"`+strings.Repeat("a", n)+`"}`)
+			w.(http.Flusher).Flush()
+			if broken {
+				panic(http.ErrAbortHandler)
+			}
+		}
+	}
+	unavailable := statusReply(http.StatusServiceUnavailable, serverError)
+	followed := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/.well-known/openid-configuration")
+		w.WriteHeader(http.StatusFound)
+		io.WriteString(w, strings.Repeat("a", maxReply+1))
+	}
+	cases := map[string]struct {
+		steps []http.HandlerFunc
+		// refuseAfter refuses every dial of the provider after that many.
+		refuseAfter int
+		wantUsed    bool // the expired document stands in
+	}{
+		"bad gzip checksum":                         {steps: []http.HandlerFunc{gzipCases(t)["bad gzip checksum"].reply(nil)}},
+		"200 that declares more than the limit":     {steps: []http.HandlerFunc{declaredLarge(http.StatusOK)}},
+		"200 above the limit of unknown length":     {steps: []http.HandlerFunc{undeclared(http.StatusOK, maxReply, false)}},
+		"404 that declares more than the limit":     {steps: []http.HandlerFunc{declaredLarge(http.StatusNotFound)}},
+		"600 that declares more than the limit":     {steps: []http.HandlerFunc{declaredLarge(600)}},
+		"503 that declares more than the limit":     {steps: []http.HandlerFunc{declaredLarge(http.StatusServiceUnavailable)}},
+		"503 above the limit of unknown length":     {steps: []http.HandlerFunc{undeclared(http.StatusServiceUnavailable, maxReply, false)}},
+		"500 above the limit of unknown length":     {steps: []http.HandlerFunc{undeclared(http.StatusInternalServerError, maxReply, false)}},
+		"429 that declares more, then refused":      {steps: []http.HandlerFunc{declaredLarge(http.StatusTooManyRequests)}, refuseAfter: 1},
+		"503 that declares more, then refused":      {steps: []http.HandlerFunc{declaredLarge(http.StatusServiceUnavailable)}, refuseAfter: 1},
+		"503 of unknown length above, then refused": {steps: []http.HandlerFunc{undeclared(http.StatusServiceUnavailable, maxReply, false)}, refuseAfter: 1},
+		"503 that declares more, then a normal 503": {steps: []http.HandlerFunc{declaredLarge(http.StatusServiceUnavailable), unavailable}, wantUsed: true},
+		"a normal 503, then one that declares more": {steps: []http.HandlerFunc{unavailable, declaredLarge(http.StatusServiceUnavailable)}},
+		"503 just below the limit, then refused":    {steps: []http.HandlerFunc{undeclared(http.StatusServiceUnavailable, maxReply-64, false)}, refuseAfter: 1, wantUsed: true},
+		"503 that breaks before the limit":          {steps: []http.HandlerFunc{undeclared(http.StatusServiceUnavailable, 128<<10, true)}, wantUsed: true},
+		"503 with an error member, then refused":    {steps: []http.HandlerFunc{unavailable}, refuseAfter: 1, wantUsed: true},
+		"a long followed redirect, then refused":    {steps: []http.HandlerFunc{followed}, refuseAfter: 1, wantUsed: true},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				userInfoRequests, discoveryBearers := 0, 0
+				auth, issuer := bubbleDiscovery(t, func(<-chan struct{}) []http.HandlerFunc {
+					steps := make([]http.HandlerFunc, len(tt.steps))
+					for i, step := range tt.steps {
+						steps[i] = func(w http.ResponseWriter, r *http.Request) {
+							if r.Header.Get("Authorization") != "" {
+								mu.Lock()
+								discoveryBearers++
+								mu.Unlock()
+							}
+							step(w, r)
+						}
+					}
+					return steps
+				}, func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					userInfoRequests++
+					mu.Unlock()
+					statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
+				})
+				// The expired document's userinfo endpoint is on another host,
+				// which is never refused.
+				transport := baseTransport(auth.discoveryClient.httpClient)
+				inMemory := transport.DialContext
+				var dials atomic.Int32
+				transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if addr == "127.0.0.1:80" && tt.refuseAfter > 0 && int(dials.Add(1)) > tt.refuseAfter {
+						return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+					}
+					return inMemory(ctx, network, addr)
+				}
+				expiredDiscovery(t, auth, issuer, "http://userinfo.test/userinfo")
+
+				_, err := auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token-9b2c"))
+				mu.Lock()
+				defer mu.Unlock()
+				if discoveryBearers != 0 {
+					t.Errorf("the discovery endpoint got the bearer token %d times", discoveryBearers)
+				}
+				if tt.wantUsed {
+					if errors.Is(err, ErrOIDCDiscoveryFailed) || userInfoRequests != 1 {
+						t.Errorf("GetUserInfo() error = %v with %d userinfo requests, want the expired document used once", err, userInfoRequests)
+					}
+					return
+				}
+				if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+					t.Errorf("GetUserInfo() error = %v, want ErrOIDCDiscoveryFailed", err)
+				}
+				if userInfoRequests != 0 {
+					t.Errorf("the expired document's userinfo endpoint got %d requests, want none", userInfoRequests)
+				}
+			})
+		})
 	}
 }
 

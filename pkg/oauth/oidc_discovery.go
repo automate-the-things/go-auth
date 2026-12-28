@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-enclave"
 )
 
 // discoveryClient handles OIDC discovery document fetching and caching.
@@ -106,6 +108,7 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	// uses this recorder for the call, so that the newest reply is known
 	// whatever error the HTTP client returns.
 	reqCtx, replies := withReplyRecorder(ctx)
+	replies.sized = true // a too large 5xx refuses the fetch, also before a retry
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, discoveryURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to create discovery request: %v", ErrOIDCDiscoveryFailed, err)
@@ -121,9 +124,10 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 		// the newest reply is not transient, also when a network failure or
 		// the HTTP client's own timeout ended a later attempt or the reading
 		// of that reply. A redirect that cannot be followed is a fault of the
-		// reply too, and so is a reply that is not valid HTTP. Only a 5xx or
-		// a redirect that was followed leaves the failure to the connection.
-		if !transientStatus(replies.newest()) || replies.unusableRedirect() || replies.malformedReply() {
+		// reply too, and so is a reply that is not valid HTTP or too large.
+		// Only a 5xx or a redirect that was followed leaves the failure to
+		// the connection.
+		if !transientStatus(replies.newest()) || replies.unusableRedirect() || replies.malformedReply() || replies.tooLargeReply() {
 			return nil, err
 		}
 		return nil, transientUnlessEnded(ctx, err, false)
@@ -132,7 +136,15 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 
 	// Check status code
 	if resp.StatusCode != http.StatusOK {
-		err := readStatusError(ErrOIDCDiscoveryFailed, resp)
+		// An oversized reply is a refusal at every status, a 5xx included.
+		body, cut, tooLarge, err := readSizedErrorReply(ErrOIDCDiscoveryFailed, resp, true)
+		if tooLarge {
+			return nil, fmt.Errorf("%w: status %d: %w", ErrOIDCDiscoveryFailed, resp.StatusCode, errReplyTooLarge)
+		}
+		if err == nil {
+			err = statusError(ErrOIDCDiscoveryFailed, resp.StatusCode, body, cut)
+			enclave.Wipe(body)
+		}
 		if serverError(resp.StatusCode) {
 			return nil, transientUnlessEnded(ctx, err, true)
 		}
@@ -197,9 +209,11 @@ func malformedCompression(resp *http.Response, err error) bool {
 // reply within the size limit is read. Every other failure is not transient: a
 // 4xx (429 included), a status from 600 to 999, a reply that is not valid HTTP,
 // also either one followed by network failures or the client's timeout, a
-// redirect that cannot be followed, an oversized reply (also one whose read
-// failed with its last byte, or one that declares a length above the limit and
-// breaks off before it), a 200 reply with malformed compressed data, and any
+// redirect that cannot be followed, an oversized reply at any status, 5xx
+// included, also as the newest reply before network failures or the client's
+// timeout (also one whose read failed with its last byte, or one that declares
+// a length above the limit and breaks off before it; see readSizedErrorReply),
+// a 200 reply with malformed compressed data, and any
 // error that failureKind does not recognize as a failure of the connection.
 // The newest reply comes from the replyRecorder of the request, not from the
 // client's error. Its text and errors.Is are those of the error it carries.

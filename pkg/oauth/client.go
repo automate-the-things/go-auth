@@ -153,8 +153,13 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, err
 		}
 		if resp != nil {
-			// The same reply, now with its known error code.
-			recordReply(ctx, resp.StatusCode, drainReply(resp))
+			// The same reply, now with its known error code, or the fact
+			// that it is too large.
+			description, tooLarge := drainReply(resp, sizesReplies(ctx))
+			recordReply(ctx, resp.StatusCode, description)
+			if tooLarge {
+				recordTooLarge(ctx)
+			}
 		}
 
 		timer := time.NewTimer(backoff)
@@ -204,6 +209,8 @@ func followedRedirect(req *http.Request, resp *http.Response) bool {
 
 // recordRedirectCode records resp, a redirect that net/http is about to
 // follow and then close, with its known error code, as replyStatus gives it.
+// A redirect that is followed is not a document, so its size is not decided:
+// a long one is not too large, it only leaves its code unread.
 // It reads what net/http would read (redirectSlurp) and gives it back before
 // the rest of the body; Close closes the original body. A read that fails is
 // taken as a cut body, and nothing read leaves the plain status.
@@ -248,15 +255,20 @@ func (b *prefixedBody) Close() error {
 // drainReply reads and closes a reply that is about to be retried and returns
 // its status and error code as replyStatus describes them; the rest of the
 // body is left out. At most maxErrorReply bytes are read, and a known code
-// before that cutoff is kept.
-func drainReply(resp *http.Response) string {
+// before that cutoff is kept. With measure, the reply's size is decided as
+// readSizedErrorReply decides it, and a reply that is too large is described
+// as such.
+func drainReply(resp *http.Response, measure bool) (description string, tooLarge bool) {
 	defer resp.Body.Close()
-	body, cut, err := readErrorReply(errRetriedReply, resp.StatusCode, resp.Body)
+	body, cut, tooLarge, err := readSizedErrorReply(errRetriedReply, resp, measure)
+	if tooLarge {
+		return fmt.Sprintf("status %d: %v", resp.StatusCode, errReplyTooLarge), true
+	}
 	if err != nil {
-		return fmt.Sprintf("status %d", resp.StatusCode)
+		return fmt.Sprintf("status %d", resp.StatusCode), false
 	}
 	defer enclave.Wipe(body)
-	return replyStatus(resp.StatusCode, body, cut)
+	return replyStatus(resp.StatusCode, body, cut), false
 }
 
 // errRetriedReply is the sentinel readErrorReply needs for a reply that is
@@ -403,6 +415,10 @@ type replyRecorder struct {
 	redirected  bool // a redirect was among the replies
 	unfollowed  bool // the newest reply is a redirect that led to no request
 	malformed   bool // the newest reply is not valid HTTP
+	tooLarge    bool // the newest reply is longer than maxReply
+	// sized makes a retried reply be read as readSizedErrorReply reads it
+	// with measure, so that tooLarge is known; set before the request starts.
+	sized bool
 }
 
 // replyRecorderKey is the context key of a replyRecorder.
@@ -423,6 +439,7 @@ func recordReply(ctx context.Context, status int, description string) {
 		rec.description = description
 		rec.unfollowed = status >= 300 && status < 400
 		rec.malformed = false
+		rec.tooLarge = false
 		rec.redirected = rec.redirected || rec.unfollowed
 		rec.mu.Unlock()
 	}
@@ -524,6 +541,37 @@ func (r *replyRecorder) malformedReply() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.malformed
+}
+
+// tooLargeReply reports, for a request that failed, whether the newest reply
+// was longer than maxReply, also when network failures or the HTTP client's
+// own timeout ended the later attempts.
+func (r *replyRecorder) tooLargeReply() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tooLarge
+}
+
+// sizesReplies reports whether the replyRecorder of ctx, if any, asks for the
+// size of a retried reply.
+func sizesReplies(ctx context.Context) bool {
+	rec, ok := ctx.Value(replyRecorderKey{}).(*replyRecorder)
+	if !ok {
+		return false
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.sized
+}
+
+// recordTooLarge notes in the replyRecorder of ctx, if any, that the newest
+// reply is longer than maxReply. It is a refusal, as a 4xx is.
+func recordTooLarge(ctx context.Context) {
+	if rec, ok := ctx.Value(replyRecorderKey{}).(*replyRecorder); ok {
+		rec.mu.Lock()
+		rec.tooLarge = true
+		rec.mu.Unlock()
+	}
 }
 
 // newest returns the status of the newest recorded reply, or 0 when none was
