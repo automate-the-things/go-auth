@@ -9,7 +9,7 @@ This document is for people who change go-auth. See
 
 ## Exported surface
 
-Four packages export one sentinel error each. There is no FIPS option, function
+Five packages export one sentinel error each. There is no FIPS option, function
 or build tag.
 
 | Error | Returned by |
@@ -18,8 +18,9 @@ or build tag.
 | `tacacs.ErrFIPSUnsupported` | `NewAuthenticator`, `Authenticate` |
 | `yubikey.ErrFIPSUnsupported` | `NewAuthenticator`, `HTTPValidator.Validate` |
 | `otp.ErrFIPSUnsupported` | `NewAuthenticator`; also the check before each code is derived |
+| `tpm2.ErrFIPSUnsupported` | `NewAuthenticator` |
 
-They are four separate values. Match the one from the package you called, with
+They are five separate values. Match the one from the package you called, with
 `errors.Is`. The OTP constructor wraps its refusal in `otp.ErrInvalidConfig`
 too, so test for `otp.ErrFIPSUnsupported` first.
 
@@ -33,10 +34,13 @@ too, so test for `otp.ErrFIPSUnsupported` first.
   floor, so a refusal is never caused by a short key.
 - **Refuse at construction.** The constructor returns an error before the
   runtime can panic on the primitive. The one exception is a wrapped
-  `HTTPValidator`; see [YubiCloud](#yubicloud).
+  `HTTPValidator`; see [YubiCloud](#yubicloud). In `pkg/tpm2` the TPM computes
+  the digest, so nothing would panic and the constructor's check is the only
+  one.
 - **No silent substitute.** A refused primitive is never replaced by another.
 - **The credential is destroyed.** The constructor owns the enclave it was
-  given on every return path, including a refusal.
+  given on every return path, including a refusal. The `pkg/tpm2` constructor
+  takes none.
 
 | Package | Probe | File |
 |---|---|---|
@@ -44,6 +48,7 @@ too, so test for `otp.ErrFIPSUnsupported` first.
 | `pkg/tacacs` | MD5 | `pkg/tacacs/fips.go` |
 | `pkg/yubikey` | HMAC-SHA-1 | `pkg/yubikey/fips.go` |
 | `pkg/otp` | HMAC-SHA-1 | `pkg/otp/fips.go` |
+| `pkg/tpm2` | SHA-1 | `pkg/tpm2/fips.go` |
 
 ## Refusals by component
 
@@ -53,6 +58,7 @@ too, so test for `otp.ErrFIPSUnsupported` first.
 | [TACACS+](#tacacs) | The whole backend | Nothing |
 | [YubiCloud](#yubicloud) | `HTTPValidator` | `pkg/yubikey` with a validator you supply |
 | [OTP](#otp) | SHA-1, an omitted algorithm, seeds under 112 bits | SHA-256 and SHA-512 |
+| [TPM 2.0](#tpm-20) | The SHA-1 PCR bank | SHA-256, SHA-384 and SHA-512 |
 
 ### RADIUS
 
@@ -129,6 +135,25 @@ checks, a login attempt that reached `Generate`, `Authenticate` or
 `ValidateCounter` would crash the process. The derivation repeats the check
 immediately before it keys HMAC.
 
+### TPM 2.0
+
+| | |
+|---|---|
+| Primitive | SHA-1, as the digest of a PCR bank |
+| Required by | Nothing. TPM 2.0 also defines SHA-2 banks. An object sealed to the SHA-1 bank must be sealed again |
+| Scope | `HashAlgorithm: "SHA1"` only |
+| Refusal | `NewAuthenticator` returns `tpm2.ErrFIPSUnsupported`, wrapped with the approved alternatives, and does not call the provider |
+
+The check comes last among the configuration checks, so a configuration with
+another mistake returns that error instead. It comes before the check for a
+missing provider.
+
+An empty `HashAlgorithm` is not refused. It reaches the provider as an empty
+string in both modes, and the
+[provider contract](../tpm2/engineering.md#configuration) says to read it as
+SHA-256. The package checks only the configured name. It does not see which bank
+the provider uses or how the object was sealed.
+
 ## Configuration
 
 go-auth reads no FIPS configuration. The Go toolchain and runtime do:
@@ -175,6 +200,7 @@ ordinary `make test` also exercises the real runtime refusal:
 | `pkg/tacacs` | `TestFIPSActivationRefusesTACACS` |
 | `pkg/yubikey` | `TestFIPSActivationRefusesYubiCloud` |
 | `pkg/otp` | `TestFIPSActivation` |
+| `pkg/tpm2` | `TestFIPSActivation`, which also runs under `fips140=on` and `fips140=off` |
 
 `TestYubiCloudIsTheDefaultValidator` checks that the YubiCloud validator is the
 default, and `TestFIPSActivationRefusesYubiCloud` reaches the refusal through

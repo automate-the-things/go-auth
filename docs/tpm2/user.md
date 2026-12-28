@@ -63,7 +63,10 @@ More PCRs detect more changes and need resealing more often. Start with 7, or
 with 0, 1 and 7. PCRs 0 to 7 do not cover the whole boot chain: 8 and 9 commonly
 cover what the boot loader loads, such as the kernel. Avoid PCRs that change often.
 
-Use the SHA-256 bank unless you have a reason not to; avoid SHA-1.
+Use the SHA-256 bank unless you have a reason not to; avoid SHA-1. With
+`GODEBUG=fips140=only`, `NewAuthenticator` refuses `HashAlgorithm: "SHA1"` with
+`tpm2.ErrFIPSUnsupported`. Before you turn that mode on,
+[seal the object](#seal-an-object) again to a SHA-256, SHA-384 or SHA-512 bank.
 
 ## Log in
 
@@ -174,6 +177,7 @@ Keep another way to log in for the time in between.
 | Message | What to do |
 |---|---|
 | `tpm2: system provider unavailable; …` | Pass your provider, or install it with `tpm2.SetSystemTPMProvider`. |
+| `tpm2: unavailable under FIPS 140-only mode: …` | `HashAlgorithm` is `SHA1`. Seal the object to a SHA-256, SHA-384 or SHA-512 bank and configure that one. See [FIPS 140-3](../fips/user.md). |
 | `tpm2: device unavailable` | Check `ls -l /dev/tpm*`, your group membership, and that firmware enables the TPM. With `/dev/tpm0`, check that no other process holds it. |
 | `tpm2: pcr policy validation failed` | Find out what changed: firmware (PCRs 0–7), boot configuration (1 and 7) or the operating system (8 and 9). Check that `PCRSelection` and `HashAlgorithm` match the ones used for sealing. Reseal if the change is legitimate. |
 | `tpm2: invalid authorization` | Check the password, and that the object was sealed with it. |

@@ -6,7 +6,8 @@
 Some authentication protocols require MD5 or SHA-1, which FIPS 140-3 does not
 approve for these uses. When the Go runtime enforces FIPS 140-3, it panics as
 soon as such code runs. go-auth turns that panic into a typed error, returned
-when the component is created.
+when the component is created. It refuses a SHA-1 PCR bank in the same way,
+although the TPM and not the Go runtime computes that digest.
 
 This document covers how go-auth behaves under the Go runtime's FIPS modes. It
 makes no claim that go-auth is FIPS validated or certified. Validation applies
@@ -62,11 +63,11 @@ plain build run under `fips140=only` refuses the same components.
 constructor
     |
     v
-run the protocol's primitive once per process, over a fixed input
+run the component's primitive once per process, over a fixed input
     |
     +-- the runtime allows it   --> continue with normal construction
     |
-    +-- the runtime refuses it  --> destroy the credential,
+    +-- the runtime refuses it  --> destroy any credential,
                                     return ErrFIPSUnsupported
 ```
 
@@ -77,10 +78,9 @@ go-auth never falls back to the non-approved primitive silently.
 
 ## Detecting activation
 
-Each refusing package runs the one primitive its protocol needs, over a fixed
+Each refusing package runs the one primitive it would refuse, over a fixed
 input that is not secret, once per process. If the runtime refuses, FIPS is
-activated. This measures the condition the backend depends on, however it was
-set.
+activated. This measures the condition itself, however it was set.
 
 `crypto/fips140.Enabled()` answers a different question. Measured on Go 1.27.5:
 
@@ -115,6 +115,9 @@ Four components have one: RADIUS, TACACS+, YubiCloud and OTP with SHA-1.
 [Engineering](engineering.md#refusals-by-component) lists the primitive, the
 specification that requires it and the exact scope of each refusal.
 
+The SHA-1 PCR bank in `pkg/tpm2` is refused too, but it is not an exemption:
+TPM 2.0 also has SHA-2 banks, so nothing requires SHA-1.
+
 ## Credentials in locked memory
 
 go-auth holds credentials as `enclave.ByteAccess` values from go-enclave; see
@@ -122,8 +125,8 @@ go-auth holds credentials as `enclave.ByteAccess` values from go-enclave; see
 application supplies is not held this way. A memory enclave relies on locked
 pages, guard pages, a random canary and a wipe. It uses no cipher, no hash and
 no key, so this layer has nothing for FIPS activation to refuse.
-Activation restricts only the primitive that a backend keys with a borrowed
-credential.
+Activation restricts only the primitives listed in
+[engineering](engineering.md#refusals-by-component).
 
 If the kernel refuses to lock the memory, construction fails with
 `enclave.ErrLockedMemoryUnavailable`. There is no fallback to ordinary memory.

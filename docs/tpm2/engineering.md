@@ -37,7 +37,7 @@ No build installs a system provider. A nil `provider` works only after
 ## Configuration
 
 `NewAuthenticator` checks these in order, before it looks at the provider. The
-errors are untyped. It copies `PCRSelection`, so a later change to the caller's
+errors are untyped, except `ErrFIPSUnsupported`. It copies `PCRSelection`, so a later change to the caller's
 slice has no effect.
 
 | Field | Rule | Error |
@@ -47,9 +47,10 @@ slice has no effect.
 | `PCRSelection` | At least one entry | `tpm2: at least one PCR must be selected` |
 | `PCRSelection` | Each from 0 to 23 | `tpm2: PCR <n> is invalid; must be between 0 and 23` |
 | `HashAlgorithm` | Empty, `SHA1`, `SHA256`, `SHA384` or `SHA512`, in that case | `tpm2: unsupported hash algorithm: <name>` |
+| `HashAlgorithm` | Not `SHA1` when [FIPS is activated](../fips/engineering.md#tpm-20) | `ErrFIPSUnsupported`, wrapped |
 
 An empty `HashAlgorithm` reaches the provider as an empty string. The provider
-must read it as SHA-256.
+must read it as SHA-256. FIPS activation does not change this.
 
 ## Provider contract
 
@@ -95,6 +96,7 @@ See [Credentials](../credential-memory/engineering.md#ownership-rules) for the o
 | Error | Source |
 |---|---|
 | `ErrSystemProviderUnavailable` | `NewAuthenticator`: `provider` is nil and none is installed |
+| `ErrFIPSUnsupported` | `NewAuthenticator`: `HashAlgorithm` is `SHA1` and FIPS is activated |
 | `ErrNilAuthenticator` | `Authenticate` on a nil receiver |
 | `context.Canceled`, `context.DeadlineExceeded` | The context was done before `Open`, or the provider returned it |
 | `ErrEmptyPassword` | The password is nil or destroyed; a destroyed one also matches `enclave.ErrEnclaveDestroyed` |
@@ -121,7 +123,8 @@ unsealed data.
 
 - `make tpm2-test` runs the unit tests against a mock provider. They cover
   validation, error propagation, concurrency, the destruction of unsealed data,
-  and that each session is closed once and a failed `Close` fails the login.
+  that each session is closed once and a failed `Close` fails the login, and
+  that `SHA1` is refused only when FIPS is activated.
 - `make tpm2-integration-test` runs `test/integration/tpm2` (build tag
   `integration`) against a software TPM in Docker. It covers right and wrong
   passwords, a PCR policy, objects sealed with SHA-256 and SHA-384, a bad
