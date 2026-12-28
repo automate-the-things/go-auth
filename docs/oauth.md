@@ -443,11 +443,25 @@ are fixed.
 `Validation.IntrospectionURL`; for Okta and Keycloak, set it to
 `provider.IntrospectionURL()`.
 
-An empty `Validation.Issuer` defaults to `provider.Issuer()`. A JWT, an ID
-token or an introspection reply with another `iss` is then refused. If your
-tokens carry another issuer, set `Validation.Issuer` to the issuer they carry.
-A value you set is never changed. When the provider has no issuer, the field
-stays empty and `iss` is not compared.
+### The issuer default
+
+An empty `Validation.Issuer` defaults to `provider.Issuer()`; a value you set
+is never changed. When the provider has no issuer and you set none, the field
+stays empty and `iss` is not compared. Otherwise the issuer is checked as
+follows:
+
+- JWT validation and ID tokens refuse a token whose `iss` is another issuer or
+  is missing.
+- An introspection reply is refused only when it supplies another `iss` (`""`
+  and `null` included). An active reply without `iss` is accepted, because RFC
+  7662 makes the member optional. This holds also for the reply that hybrid
+  validation falls back to: with `ValidationHybrid` and an
+  `IntrospectionURL`, a JWT that fails validation, also for its issuer, is
+  sent to introspection.
+
+To require the issuer in every reply, put `"iss"` in
+`Validation.RequiredClaims`, or use `ValidationJWT`. If your tokens carry
+another issuer, set `Validation.Issuer` to the issuer they carry.
 
 ### Google
 
@@ -465,7 +479,8 @@ provider := oauth.MicrosoftTenant("9188040d-6c67-4c5b-b112-36a304b66dad")
 
 The argument is the ID (a GUID), not a domain name: the issuer in a token
 carries the ID. It is used as it is given. Its issuer is the default of
-`Validation.Issuer`, so tokens of other tenants are refused.
+`Validation.Issuer`; [the issuer default](#the-issuer-default) says which
+tokens of other tenants that refuses.
 
 Access tokens of version 1.0 carry another issuer,
 `https://sts.windows.net/<tenant ID>/`. To validate those, set
@@ -560,7 +575,9 @@ Validation: oauth.TokenValidationConfig{
 
 ### Hybrid Validation
 
-Try JWT first, fallback to introspection:
+Try JWT first, fallback to introspection. A JWT that fails validation, also
+for its issuer, goes to introspection, and a reply without `iss` is accepted;
+see [the issuer default](#the-issuer-default).
 
 ```go
 Validation: oauth.TokenValidationConfig{

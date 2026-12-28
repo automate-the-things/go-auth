@@ -64,10 +64,12 @@ type TokenValidationConfig struct {
 
 	// Issuer specifies the expected issuer claim. When it is empty, Validate
 	// sets it to Provider.Issuer(); it stays empty, and iss is not compared,
-	// only when the provider has no issuer either. A JWT must carry it in iss. An introspection reply that supplies iss must carry it, so a
-	// supplied "" or null is refused. A reply without the iss member is
-	// accepted, because RFC 7662 makes the member optional. Add "iss" to
-	// RequiredClaims to refuse such a reply.
+	// only when the provider has no issuer either. A JWT must carry it in
+	// iss. An introspection reply, also the one hybrid validation falls back
+	// to, that supplies iss must carry it, so a supplied "" or null is
+	// refused. A reply without the iss member is accepted, because RFC 7662
+	// makes the member optional. Add "iss" to RequiredClaims to refuse such a
+	// reply.
 	Issuer string
 
 	// ClockSkew allows for clock drift between systems.

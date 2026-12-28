@@ -938,6 +938,80 @@ func TestIntrospection_Issuer(t *testing.T) {
 	}
 }
 
+// TestHybrid_DefaultIssuer checks hybrid validation with the issuer defaulted
+// from the provider: a JWT of another issuer falls back to introspection, an
+// active reply without iss is accepted unless RequiredClaims names iss, and a
+// reply with another iss is refused.
+func TestHybrid_DefaultIssuer(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	const wrong = "https://wrong-issuer.com"
+	cases := map[string]struct {
+		reply          string
+		requiredClaims []string
+		wantErr        error
+	}{
+		"no iss":               {reply: `{"active":true,"sub":"u","aud":"api"}`},
+		"no iss, iss required": {reply: `{"active":true,"sub":"u","aud":"api"}`, requiredClaims: []string{"iss"}, wantErr: ErrInvalidClaims},
+		"the other iss":        {reply: `{"active":true,"sub":"u","aud":"api","iss":"` + wrong + `"}`, wantErr: ErrInvalidToken},
+		"the provider's iss":   {reply: `{"active":true,"sub":"u","aud":"api","iss":"https://accounts.google.com"}`},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(tt.reply))
+			}))
+			defer server.Close()
+
+			cfg := &Config{
+				Provider:     Google(),
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+				Flow:         FlowTokenValidation,
+				Validation: TokenValidationConfig{
+					Method:           ValidationHybrid,
+					JWKSURL:          jwksServer.URL,
+					IntrospectionURL: server.URL,
+					Audience:         "api",
+					RequiredClaims:   tt.requiredClaims,
+				},
+			}
+			auth, err := NewAuthenticator(cfg)
+			if err != nil {
+				t.Fatalf("NewAuthenticator() failed: %v", err)
+			}
+			defer auth.Close()
+			if cfg.Validation.Issuer != "https://accounts.google.com" {
+				t.Fatalf("Validation.Issuer = %q, want Google()'s issuer", cfg.Validation.Issuer)
+			}
+
+			// A validly signed JWT of another issuer: JWT validation
+			// refuses it, and hybrid validation falls back to introspection.
+			token := sealedForTest(t, createTestJWT(t, privateKey, jwt.MapClaims{
+				"sub": "u",
+				"iss": wrong,
+				"aud": "api",
+				"exp": time.Now().Add(time.Hour).Unix(),
+				"iat": time.Now().Unix(),
+			}))
+			claims, err := auth.ValidateToken(context.Background(), token)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("ValidateToken() = %v, %v; want %v", claims, err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("ValidateToken() failed: %v", err)
+			}
+		})
+	}
+}
+
 // TestIntrospection_RequiredClaims checks that a 200 introspection reply
 // without a required claim is refused with the status, while the same claim
 // missing from a JWT, which has no reply, keeps its text.
