@@ -27,14 +27,14 @@ type sealedUserInfo struct {
 // locked pages would be a memory-exhaustion path for anyone able to present
 // distinct access tokens.
 type userInfoClient struct {
-	httpClient      *http.Client
+	httpClient      HTTPClient
 	config          *Config
 	cache           *sealedLRU
 	discoveryClient *discoveryClient
 }
 
 // newUserInfoClient creates a new UserInfo client.
-func newUserInfoClient(httpClient *http.Client, config *Config, discoveryClient *discoveryClient) *userInfoClient {
+func newUserInfoClient(httpClient HTTPClient, config *Config, discoveryClient *discoveryClient) *userInfoClient {
 	maxSize := defaultUserInfoCacheMaxSize
 	if config.OIDC != nil && config.OIDC.UserInfo.CacheMaxSize > 0 {
 		maxSize = config.OIDC.UserInfo.CacheMaxSize

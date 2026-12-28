@@ -63,9 +63,11 @@
   call at once ([#133]).
 - `pkg/oauth`: when the retries run out, the error carries the provider's last
   status instead of `http: Handler timeout`. When the last attempts fail in
-  the network after a provider reply, the error carries that reply's status
-  and code as above (`last reply: status 429: temporarily_unavailable; then:`)
-  beside the network error ([#133]).
+  the network or by the HTTP client's own timeout after a provider reply, the
+  error names the newest reply once, by its status and code as above (`last
+  reply: status 429: temporarily_unavailable; then:`), beside the network
+  error, also when that reply was a redirect and the failure came at its
+  target ([#133]).
 - `pkg/oauth`: a token exchange, introspection, userinfo or discovery request
   that fails because its context was canceled or ran out of time, also while
   the reply is read, returns an error that matches `context.Canceled` or
