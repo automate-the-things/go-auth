@@ -5,8 +5,8 @@
 
 The OAuth integration tests run against a real ORY Hydra v2.2.0 server.
 `setup-hydra.sh`, in this directory, registers the clients they use. The tests
-are in `test/integration/oauth`. Some OpenID Connect tests
-[skip as expected](../../../test/integration/COVERAGE.md#oauth-and-oidc).
+are in `test/integration/oauth`; [COVERAGE.md](../../../test/integration/COVERAGE.md#oauth-and-oidc)
+lists what they prove.
 
 ## Run the tests
 
@@ -49,16 +49,16 @@ at `http://127.0.0.1:4445`. It registers three clients, all with the
 | Name | Secret | Grant types | Response types | Scopes |
 |---|---|---|---|---|
 | `test-client-credentials` | `test-client-secret` | `client_credentials` | `token` | `api:read`, `api:write` |
-| `test-password-client` | `test-password-secret` | `password`, `refresh_token`, `client_credentials` | `token` | `openid`, `profile`, `email`, `offline` |
+| `test-password-client` | `test-password-secret` | `refresh_token`, `client_credentials` | `token` | `openid`, `profile`, `email`, `offline` |
 | `test-auth-code-client` | `test-auth-code-secret` | `authorization_code`, `refresh_token` | `code`, `id_token` | `openid`, `profile`, `email`, `offline` |
 
 - The names are not the client IDs. Hydra generates a new ID each time.
-- The OpenID Connect tests, except the discovery test, use
-  `test-password-client`, mostly with the client credentials grant, because Hydra
-  does not support the password grant. That grant returns no ID token, so the
-  tests that need one are skipped.
-- No test uses `test-auth-code-client`. Its redirect URIs are
-  `http://127.0.0.1:8080/callback` and `http://localhost:8080/callback`.
+- `test-password-client` serves the OpenID Connect tests that need no user, with
+  the client credentials grant. That grant returns no ID token.
+- `test-auth-code-client` serves the tests that log a user in. Its redirect URIs
+  are `http://127.0.0.1:8080/callback` and `http://localhost:8080/callback`.
+  Nothing listens there, or at Hydra's login and consent URLs: the tests stop at
+  each redirect and accept the login and the consent at the admin endpoint.
 
 The script writes the IDs and secrets to `/tmp/oauth-test-env.sh`. Source that
 file before you run the tests:
@@ -71,21 +71,34 @@ file before you run the tests:
 
 ## What is tested
 
-These are the seven tests in `oauth_integration_test.go`. Each name starts with
+These are the six tests in `oauth_integration_test.go`. Each name starts with
 `TestOAuthIntegration_`.
 
 | Test | Checks |
 |---|---|
 | `ClientCredentialsFlow` | A valid client gets a token |
 | `ClientCredentialsFlow_InvalidCredentials` | A wrong client secret is refused |
-| `PasswordFlow` | Always skipped: Hydra does not support the password grant |
 | `TokenIntrospection` | A valid token is accepted; an invalid one and a nil one are refused |
 | `WithAPIService` | `Service.Login` accepts a valid token, refuses an invalid one, and destroys the token it was given |
 | `TokenCaching` | A token validates twice, and again after `ClearCache`. Timings are logged, not checked, so a cache hit is not proven |
 | `MultipleScopes` | A token is issued for several scopes. The granted scopes are logged, not checked |
 
-The password grant and token refresh are covered only by the unit tests
-(`make oauth-test`).
+These are the eight tests in `oidc_integration_test.go`. Each name starts with
+`TestOIDC_`.
+
+| Test | Checks |
+|---|---|
+| `Discovery` | The discovery document has the expected issuer and the required fields, and can be refreshed |
+| `IDTokenValidation` | A login with PKCE gives an ID token with the expected issuer, subject, audience, nonce, `iat` and `exp`. A wrong or used nonce, another audience, a changed signature and another access token are refused |
+| `AuthorizationCodeReuse` | A code works once |
+| `WrongCodeVerifier` | A code is refused with another PKCE verifier |
+| `UserInfo` | UserInfo returns the user who logged in and the claims given at consent |
+| `UserInfoWithInvalidToken` | An invalid token and a nil one are refused |
+| `MultipleScopes` | A token is issued for each of several scope lists. The granted scopes are not checked |
+| `IntegrationWithExistingFlow` | Hybrid validation accepts an access token |
+
+Hydra has no password grant. That grant and token refresh are covered only by the
+unit tests (`make oauth-test`).
 
 ## Hydra settings
 
@@ -97,6 +110,7 @@ deployment.
 | Mode | development (`hydra serve all --dev`) |
 | Storage | in memory (`DSN=memory`), lost when Hydra stops |
 | Issuer | `http://127.0.0.1:4444/` |
+| ID token lifetime | one hour, Hydra's default |
 | Public endpoint | `http://127.0.0.1:4444` |
 | Admin endpoint | `http://127.0.0.1:4445`; introspection is at `/admin/oauth2/introspect` |
 | CORS | enabled on both endpoints |
