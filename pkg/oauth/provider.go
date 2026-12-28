@@ -23,9 +23,12 @@ type Provider interface {
 	// Returns empty string if the provider doesn't publish one.
 	IntrospectionURL() string
 
-	// Issuer returns the expected token issuer.
-	// Returns empty string if the provider has no single issuer; OIDC discovery
-	// then needs Validation.Issuer.
+	// Issuer returns the expected token issuer. Config.Validate uses it as
+	// the default of an empty Validation.Issuer, so that a JWT or an
+	// introspection reply with another iss is refused.
+	// Returns empty string if the provider has no single issuer; iss is then
+	// not compared unless Validation.Issuer is set, and OIDC discovery needs
+	// Validation.Issuer.
 	Issuer() string
 
 	// UserInfoURL returns the OIDC UserInfo endpoint URL (optional).
@@ -106,7 +109,8 @@ type microsoftProvider struct{}
 // Its Issuer is empty: a token carries the issuer of the tenant that issued it,
 // and the shared discovery document gives only a template for it. With OIDC
 // discovery on, NewAuthenticator therefore returns ErrInvalidConfiguration
-// unless Validation.Issuer is set. Use MicrosoftTenant for a single tenant.
+// unless Validation.Issuer is set, and without it the iss of a token is not
+// compared. Use MicrosoftTenant for a single tenant.
 func Microsoft() Provider {
 	return &microsoftProvider{}
 }
@@ -136,7 +140,10 @@ type microsoftTenantProvider struct {
 }
 
 // MicrosoftTenant returns a pre-configured Microsoft OAuth provider (Azure AD
-// v2) with the endpoints and the issuer of one tenant.
+// v2) with the endpoints and the issuer of one tenant. The issuer is the
+// default of Validation.Issuer, so a token with another iss is refused. Version 1.0 access tokens carry
+// another issuer (https://sts.windows.net/<tenant ID>/); set
+// Validation.Issuer to validate those.
 // tenantID is the tenant's ID, a GUID (e.g.,
 // "9188040d-6c67-4c5b-b112-36a304b66dad"), and is used as it is given. Do not
 // pass a domain name, "common" or "organizations": the issuer in a token always

@@ -1000,6 +1000,7 @@ func TestClearCache(t *testing.T) {
 
 	token := createTestJWT(t, privateKey, jwt.MapClaims{
 		"sub": "user123",
+		"iss": "https://accounts.google.com", // Google()'s issuer, the default
 		"exp": time.Now().Add(1 * time.Hour).Unix(),
 		"iat": time.Now().Unix(),
 	})

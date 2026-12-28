@@ -443,6 +443,12 @@ are fixed.
 `Validation.IntrospectionURL`; for Okta and Keycloak, set it to
 `provider.IntrospectionURL()`.
 
+An empty `Validation.Issuer` defaults to `provider.Issuer()`. A JWT, an ID
+token or an introspection reply with another `iss` is then refused. If your
+tokens carry another issuer, set `Validation.Issuer` to the issuer they carry.
+A value you set is never changed. When the provider has no issuer, the field
+stays empty and `iss` is not compared.
+
 ### Google
 
 ```go
@@ -458,7 +464,12 @@ provider := oauth.MicrosoftTenant("9188040d-6c67-4c5b-b112-36a304b66dad")
 ```
 
 The argument is the ID (a GUID), not a domain name: the issuer in a token
-carries the ID. It is used as it is given.
+carries the ID. It is used as it is given. Its issuer is the default of
+`Validation.Issuer`, so tokens of other tenants are refused.
+
+Access tokens of version 1.0 carry another issuer,
+`https://sts.windows.net/<tenant ID>/`. To validate those, set
+`Validation.Issuer` to it.
 
 `Microsoft` has the endpoints shared by all tenants:
 
@@ -639,7 +650,7 @@ err := service.Login(ctx, api.LoginRequest{
 - `Timeout`: HTTP client timeout (default: 30s)
 - `TLSConfig`: Custom TLS configuration
 - `InsecureSkipVerify`: Disable TLS verification (not recommended)
-- `Validation.Issuer`: Expected token issuer
+- `Validation.Issuer`: Expected token issuer (default: `Provider.Issuer()`; empty when the provider has none, and then `iss` is not compared)
 - `Validation.Audience`: Expected token audience
 - `Validation.ClockSkew`: Time tolerance (default: 60s)
 - `Validation.RequiredClaims`: Claims that must be present

@@ -16,5 +16,13 @@
   `https://oauth2.googleapis.com/tokeninfo` and
   `https://<domain>/oauth/introspect`: neither provider publishes an RFC 7662
   introspection endpoint ([#133]).
+- `pkg/oauth`: An empty `Validation.Issuer` now defaults to
+  `Provider.Issuer()`. JWTs, ID tokens and introspection replies with another
+  `iss` are now refused when the provider names an issuer; before, `iss` was
+  compared only with an explicit `Validation.Issuer`. To accept tokens with
+  another issuer, such as Microsoft's version 1.0 access tokens
+  (`https://sts.windows.net/<tenant ID>/`), set `Validation.Issuer` to the
+  issuer the tokens carry. An explicit `Validation.Issuer` is never changed
+  ([#133]).
 
 [#133]: https://github.com/jeremyhahn/go-auth/issues/133

@@ -62,8 +62,9 @@ type TokenValidationConfig struct {
 	// such a reply.
 	Audience string
 
-	// Issuer specifies the expected issuer claim (optional). A JWT must carry
-	// it in iss. An introspection reply that supplies iss must carry it, so a
+	// Issuer specifies the expected issuer claim. When it is empty, Validate
+	// sets it to Provider.Issuer(); it stays empty, and iss is not compared,
+	// only when the provider has no issuer either. A JWT must carry it in iss. An introspection reply that supplies iss must carry it, so a
 	// supplied "" or null is refused. A reply without the iss member is
 	// accepted, because RFC 7662 makes the member optional. Add "iss" to
 	// RequiredClaims to refuse such a reply.
@@ -145,6 +146,11 @@ func (c *Config) Validate() error {
 
 	if c.Provider == nil {
 		return fmt.Errorf("%w: provider is required", ErrInvalidConfiguration)
+	}
+
+	// The provider's issuer is the expected issuer unless one is set.
+	if c.Validation.Issuer == "" {
+		c.Validation.Issuer = c.Provider.Issuer()
 	}
 
 	if strings.TrimSpace(c.ClientID) == "" {
@@ -301,22 +307,10 @@ func (c *Config) validateOIDC() error {
 		c.OIDC.UserInfo.Timeout = 10 * time.Second
 	}
 
-	// If discovery is enabled, we need an issuer
-	if !c.OIDC.SkipDiscovery {
-		if c.Validation.Issuer == "" && c.Provider.Issuer() == "" {
-			return fmt.Errorf("%w: issuer required for oidc discovery", ErrInvalidConfiguration)
-		}
-
-		// If no explicit discovery URL, we'll construct it from the issuer
-		if c.OIDC.DiscoveryURL == "" {
-			issuer := c.Validation.Issuer
-			if issuer == "" {
-				issuer = c.Provider.Issuer()
-			}
-			if issuer == "" {
-				return fmt.Errorf("%w: issuer required for oidc discovery", ErrInvalidConfiguration)
-			}
-		}
+	// If discovery is enabled, we need an issuer. Validate has already set
+	// the provider's issuer when none was given.
+	if !c.OIDC.SkipDiscovery && c.Validation.Issuer == "" {
+		return fmt.Errorf("%w: issuer required for oidc discovery", ErrInvalidConfiguration)
 	}
 
 	// If discovery is skipped, manual configuration must be provided
