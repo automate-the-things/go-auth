@@ -3,6 +3,7 @@ package pkcs11
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -150,6 +151,43 @@ func TestAuthenticatePropagatesLoginError(t *testing.T) {
 
 	if err := auth.Authenticate(context.Background(), sealed(t, "1234")); !errors.Is(err, want) {
 		t.Fatalf("expected %v, got %v", want, err)
+	}
+}
+
+// TestAuthenticate_PassesErrInvalidPINThrough: a Session's ErrInvalidPIN reaches
+// the caller with the module's code beside it, joined with a logout error or not.
+func TestAuthenticate_PassesErrInvalidPINThrough(t *testing.T) {
+	code := moduleCode(ckrPINIncorrect)
+	logoutErr := errors.New("logout failed")
+	for _, tt := range []struct {
+		name      string
+		loginErr  error
+		logoutErr error
+	}{
+		{"bare", ErrInvalidPIN, nil},
+		{"with the module's code", pinLoginError(ckrPINIncorrect, code), nil},
+		{"with a logout error", pinLoginError(ckrPINIncorrect, code), logoutErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sess := &fakeSession{loginErr: tt.loginErr, logoutErr: tt.logoutErr}
+			auth, err := NewAuthenticator(Config{ModulePath: "mod.so", TokenLabel: "token"}, &fakeSessionProvider{session: sess})
+			if err != nil {
+				t.Fatalf("NewAuthenticator: %v", err)
+			}
+			err = auth.Authenticate(context.Background(), sealed(t, "1234"))
+			if !errors.Is(err, ErrInvalidPIN) {
+				t.Errorf("errors.Is(%q, ErrInvalidPIN) = false, want true", err)
+			}
+			if tt.loginErr != ErrInvalidPIN && !errors.Is(err, code) {
+				t.Errorf("errors.Is(%q, the module's code) = false, want true", err)
+			}
+			if tt.logoutErr != nil && !errors.Is(err, tt.logoutErr) {
+				t.Errorf("errors.Is(%q, the logout error) = false, want true", err)
+			}
+			if strings.Contains(err.Error(), "1234") {
+				t.Errorf("error text %q holds the PIN", err)
+			}
+		})
 	}
 }
 

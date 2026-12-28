@@ -4,15 +4,18 @@ package auth_integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	enclave "github.com/jeremyhahn/go-enclave"
+	p11 "github.com/miekg/pkcs11"
 
 	"github.com/jeremyhahn/go-auth/pkg/api"
 	"github.com/jeremyhahn/go-auth/pkg/pkcs11"
@@ -72,6 +75,40 @@ func TestPKCS11SoftHSMIntegration(t *testing.T) {
 
 	if err := service.Login(context.Background(), api.LoginRequest{Username: "token-user", Password: sealed(t, pin)}); err != nil {
 		t.Fatalf("expected PKCS#11 login success, got %v", err)
+	}
+}
+
+// TestPKCS11SoftHSMWrongPIN: SoftHSM refuses a wrong PIN with
+// CKR_PIN_INCORRECT, which matches pkcs11.ErrInvalidPIN, and api.ErrRejected
+// through a Service. The right PIN then logs in.
+func TestPKCS11SoftHSMWrongPIN(t *testing.T) {
+	cfg, pin := setupSoftHSMToken(t)
+
+	auth, err := pkcs11.NewAuthenticator(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	if err := auth.Authenticate(context.Background(), sealed(t, pin+"0")); !errors.Is(err, pkcs11.ErrInvalidPIN) ||
+		!errors.Is(err, p11.Error(p11.CKR_PIN_INCORRECT)) {
+		t.Fatalf("wrong PIN: err = %v, want pkcs11.ErrInvalidPIN and CKR_PIN_INCORRECT", err)
+	}
+
+	service, err := api.NewService(api.Config{Backends: []api.Backend{
+		{Name: api.BackendPKCS11, Handler: api.PKCS11(auth)},
+	}})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	err = service.Login(context.Background(), api.LoginRequest{Username: "token-user", Password: sealed(t, pin+"0")})
+	if !errors.Is(err, api.ErrRejected) || !errors.Is(err, pkcs11.ErrInvalidPIN) || !errors.Is(err, p11.Error(p11.CKR_PIN_INCORRECT)) {
+		t.Fatalf("wrong PIN through Login: err = %v, want api.ErrRejected, pkcs11.ErrInvalidPIN and CKR_PIN_INCORRECT", err)
+	}
+	if strings.Contains(err.Error(), pin) {
+		t.Fatalf("error text %q holds the PIN", err)
+	}
+
+	if err := service.Login(context.Background(), api.LoginRequest{Username: "token-user", Password: sealed(t, pin)}); err != nil {
+		t.Fatalf("right PIN after a wrong one: %v", err)
 	}
 }
 

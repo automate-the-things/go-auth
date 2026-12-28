@@ -17,6 +17,6 @@
 - `pkg/tpm2`: changing the `PCRSelection` slice after `NewAuthenticator` no
   longer changes the authenticator ([#135]).
 - `examples/tpm2` runs, with a simulated TPM, and `examples/pkcs11` no longer
-  matches `ErrInvalidPIN`, which the built-in provider never returns ([#135]).
+  matches `ErrInvalidPIN`, which the built-in provider did not return ([#135]).
 
 [#135]: https://github.com/jeremyhahn/go-auth/issues/135

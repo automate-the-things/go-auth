@@ -47,10 +47,12 @@ var (
 	// provider and none is installed. The native one needs cgo and the pkcs11
 	// build tag.
 	ErrSystemProviderUnavailable = errors.New("pkcs11: system provider unavailable; build with PKCS#11 support to use default")
-	// ErrInvalidPIN is for custom providers to report a PIN the token rejected.
-	// This package never returns it: the native provider returns the token's
-	// own code, such as CKR_PIN_INCORRECT, as an Error of
-	// github.com/miekg/pkcs11.
+	// ErrInvalidPIN indicates that the token refused the PIN as wrong. The
+	// native provider wraps the module's CKR_PIN_INCORRECT, CKR_PIN_INVALID and
+	// CKR_PIN_LEN_RANGE with it, so that errors.Is matches both it and the
+	// module's own Error of github.com/miekg/pkcs11. CKR_PIN_LOCKED,
+	// CKR_PIN_EXPIRED and other codes do not match it. A custom Session returns
+	// it, bare or wrapped, for a wrong PIN.
 	ErrInvalidPIN = errors.New("pkcs11: invalid PIN")
 	// ErrNilAuthenticator indicates a method was called on a nil authenticator.
 	ErrNilAuthenticator = errors.New("pkcs11: authenticator is nil")
