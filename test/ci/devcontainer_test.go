@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -45,12 +46,18 @@ func parseDockerfile(text string) []dockerInstr {
 		if line == "" {
 			return
 		}
-		op, args, _ := strings.Cut(line, " ")
+		// Docker ends the opcode at any whitespace, a tab as well as a space.
+		op, args := line, ""
+		if i := strings.IndexFunc(line, unicode.IsSpace); i >= 0 {
+			op, args = line[:i], line[i:]
+		}
 		out = append(out, dockerInstr{op: strings.ToUpper(op), args: strings.TrimSpace(args)})
 	}
 	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "#") {
+		// Docker skips comment lines anywhere, and blank lines inside a
+		// continued instruction, without ending it.
+		if strings.HasPrefix(line, "#") || (line == "" && cur.Len() > 0) {
 			continue
 		}
 		if cont, ok := strings.CutSuffix(line, "\\"); ok {
