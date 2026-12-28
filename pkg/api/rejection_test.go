@@ -791,6 +791,30 @@ func TestLogin_JoinedRejection(t *testing.T) {
 	}
 }
 
+// failingPasswordAuthenticator returns err for every login.
+type failingPasswordAuthenticator struct{ err error }
+
+func (f failingPasswordAuthenticator) Authenticate(context.Context, string, enclave.ByteAccess) error {
+	return f.err
+}
+
+// TestRejection_OAuthUncheckedToken covers a token error that also names a
+// failed request: the token was not checked, so it was not refused.
+func TestRejection_OAuthUncheckedToken(t *testing.T) {
+	for _, cause := range []error{oauth.ErrIntrospectionFailed, oauth.ErrJWKSFetchFailed} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			auth := failingPasswordAuthenticator{fmt.Errorf("%w: %w", oauth.ErrInvalidToken, cause)}
+			err := loginAll(t, sealed(t, "token"), nil, Backend{Name: BackendOAuth, Handler: OAuth(auth)})
+			if !errors.Is(err, cause) || !errors.Is(err, oauth.ErrInvalidToken) {
+				t.Errorf("error = %v, want both OAuth values", err)
+			}
+			if errors.Is(err, ErrRejected) {
+				t.Errorf("errors.Is(%q, ErrRejected) = true, want false", err)
+			}
+		})
+	}
+}
+
 func TestRejection_CustomHandler(t *testing.T) {
 	returning := func(name BackendName, err error) Backend {
 		return Backend{Name: name, Handler: HandlerFunc(func(context.Context, string, enclave.ByteAccess, enclave.ByteAccess) error {
@@ -812,6 +836,8 @@ func TestRejection_CustomHandler(t *testing.T) {
 			"custom: account locked: api: login rejected\npam: pam: login rejected"},
 		{"beside a failure", []Backend{returning("custom", refusal), returning("other", outage)}, false,
 			"custom: account locked: api: login rejected\nother: database unreachable"},
+		{"beside a missing PIN", []Backend{returning("custom", refusal), returning("token", ErrMissingPIN)}, true,
+			"custom: account locked: api: login rejected\ntoken: " + ErrMissingPIN.Error()},
 		{"failure alone", []Backend{returning("other", outage)}, false, "other: database unreachable"},
 	}
 
