@@ -689,6 +689,126 @@ var _ = credential.Require`}, want: map[string]int{"F": 1}},
 	}
 }
 
+// TestCredentialResidueScannerBuilds holds that files of different builds,
+// which the scanner type-checks together, do not hide or add sites for each
+// other. Each file is "pkg/<path>"; want is keyed the same way.
+func TestCredentialResidueScannerBuilds(t *testing.T) {
+	const cgo = "//go:build cgo\n\npackage fixture\n\n"
+	const nocgo = "//go:build !cgo\n\npackage fixture\n\n"
+	const common = "package fixture\n\n"
+	const helperPkg = "package credential\n\n"
+	const dot = "import . `github.com/jeremyhahn/go-auth/pkg/internal/credential`\n"
+	const plain = "import `github.com/jeremyhahn/go-auth/pkg/internal/credential`\n"
+	const use = `func F() {
+	_ = WithTransientString(nil, nil)
+	_ = WithTransientString
+}`
+	const decl = `func WithTransientString(any, any) error { return nil }`
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  map[string]int
+	}{
+		{name: "dot-imported helper, declared at package level by another build", files: map[string]string{
+			"fx/a.go": cgo + dot + use,
+			"fx/b.go": nocgo + decl,
+		}, want: map[string]int{"fx/a.go:F": 2}},
+		{name: "the same in the other name order", files: map[string]string{
+			"fx/a.go": nocgo + decl,
+			"fx/b.go": cgo + dot + use,
+		}, want: map[string]int{"fx/b.go:F": 2}},
+		{name: "declared by another build, hidden by a local", files: map[string]string{
+			"fx/a.go": cgo + dot + `func F() {
+	WithTransientString := 1
+	_ = WithTransientString
+}
+var _ = Require`,
+			"fx/b.go": nocgo + decl,
+		}, want: map[string]int{}},
+		{name: "import name declared at package level by another build", files: map[string]string{
+			"fx/a.go": cgo + plain + `func F() { _ = credential.WithTransientString(nil, nil) }`,
+			"fx/b.go": nocgo + `var credential = struct{ WithTransientString func(any, any) error }{}`,
+		}, want: map[string]int{"fx/a.go:F": 1}},
+		{name: "the same function, method and variable in two builds", files: map[string]string{
+			"fx/t.go": common + `type T struct{}`,
+			"fx/a.go": cgo + plain + `func F() { _ = credential.WithTransientString(nil, nil) }
+func (T) M() { _ = credential.WithTransientString }
+var V = credential.WithTransientString(nil, nil)`,
+			"fx/b.go": nocgo + dot + `func F() { _ = WithTransientString(nil, nil) }
+func (T) M() { _ = WithTransientString }
+var V = WithTransientString(nil, nil)`,
+		}, want: map[string]int{"fx/a.go:F": 1, "fx/a.go:T.M": 1, "fx/a.go:V": 1, "fx/b.go:F": 1, "fx/b.go:T.M": 1, "fx/b.go:V": 1}},
+		{name: "the same type with other fields in two builds, no helper-named key", files: map[string]string{
+			"fx/a.go": cgo + `type T struct{ A int }`,
+			"fx/b.go": nocgo + `type T struct{ B int }`,
+			"fx/c.go": common + dot + `func F() (T, T) { return T{A: 1}, T{B: WithBytes(nil, nil)} }`,
+		}, want: map[string]int{"fx/c.go:F": 1}},
+		{name: "helper package declaring a helper in two builds", files: map[string]string{
+			"internal/credential/a.go": "//go:build cgo\n\n" + helperPkg + `func WithBytes(any, any) error { return nil }
+func G() { _ = WithBytes(nil, nil) }
+func (T) M() { _ = WithBytes }`,
+			"internal/credential/b.go": "//go:build !cgo\n\n" + helperPkg + `func WithBytes(any, any) error { return nil }
+func G() { _ = WithBytes(nil, nil) }
+func (T) M() { WithBytes := 1; _ = WithBytes }`,
+			"internal/credential/t.go": helperPkg + `type T struct{}`,
+		}, want: map[string]int{"internal/credential/a.go:G": 1, "internal/credential/a.go:T.M": 1, "internal/credential/b.go:G": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "pkg")
+			writeFixtureTree(t, root, tc.files)
+			got, err := collectPlaintextSites(root)
+			if err != nil {
+				t.Fatalf("scan fixture: %v", err)
+			}
+			want := map[string]int{}
+			for name, n := range tc.want {
+				want["pkg/"+name] = n
+			}
+			if diff := diffSiteCounts(want, got); diff != "" {
+				t.Errorf("scanner found the wrong sites:\n%s", diff)
+			}
+		})
+	}
+
+	// A key of the helper's name in a literal of a type that two builds
+	// declare cannot be judged: in one build it may be a field name, in the
+	// other a map key. The scan fails, in a package and in the helper package.
+	for name, files := range map[string]map[string]string{
+		"package": {
+			"fx/a.go": cgo + `type T struct{ WithBytes int }`,
+			"fx/b.go": nocgo + `type T map[any]int`,
+			"fx/c.go": common + dot + `var V = T{WithBytes: 1}`,
+		},
+		"helper package": {
+			"internal/credential/a.go": "//go:build cgo\n\n" + helperPkg + `type T struct{ WithBytes int }
+func WithBytes(any, any) error { return nil }`,
+			"internal/credential/b.go": "//go:build !cgo\n\n" + helperPkg + `type T struct{ A int }
+func WithBytes(any, any) error { return nil }`,
+			"internal/credential/c.go": helperPkg + `var V = T{WithBytes: 1}`,
+		},
+	} {
+		root := filepath.Join(t.TempDir(), "pkg")
+		writeFixtureTree(t, root, files)
+		if _, err := collectPlaintextSites(root); err == nil || !strings.Contains(err.Error(), "more than one build") {
+			t.Errorf("%s: a key of a type declared by two builds was judged: %v", name, err)
+		}
+	}
+}
+
+// writeFixtureTree writes each file, by its path under root.
+func writeFixtureTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, src := range files {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(src+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestCredentialResidueScannerUnjudged holds that a name the scanner cannot
 // judge fails the scan instead of being skipped: here the key of a literal
 // whose type comes from an unresolved package, in a file that dot-imports the
@@ -721,9 +841,11 @@ func TestCredentialResidueImportPathUndecodable(t *testing.T) {
 // package (one directory and package name), of every build, are type-checked
 // together with go/types and an empty importer, so a local or package-level
 // declaration that hides a helper or the helper package's import name is told
-// from the helper. Selecting the plaintext method WithBytes stays by name, on
-// any value: a local variable that hides the import name and has a method
-// WithBytes counts once, as the method.
+// from the helper. Files of different builds can declare the same names; how
+// each case is judged is stated at helper and at twoBuilds, and a name that
+// cannot be judged fails the scan. Selecting the plaintext method WithBytes
+// stays by name, on any value: a local variable that hides the import name
+// and has a method WithBytes counts once, as the method.
 func collectPlaintextSites(root string) (map[string]int, error) {
 	type unit struct {
 		rel     string
@@ -760,8 +882,9 @@ func collectPlaintextSites(root string) (map[string]int, error) {
 		}
 		conf := types.Config{Importer: emptyImporter{}, FakeImportC: true, Error: func(error) {}}
 		pkg, _ := conf.Check(strings.Fields(key)[0], fset, files, info)
+		twoBuilds := redeclaresType(files)
 		for _, u := range units {
-			c := &siteCounter{helperNames: u.helpers, info: info, pkg: pkg, rel: u.rel, sites: sites, problems: &problems, literals: map[*ast.KeyValueExpr]types.Type{}}
+			c := &siteCounter{helperNames: u.helpers, info: info, pkg: pkg, rel: u.rel, sites: sites, problems: &problems, literals: map[*ast.KeyValueExpr]types.Type{}, twoBuilds: twoBuilds}
 			c.declarations(u.file)
 		}
 	}
@@ -769,6 +892,28 @@ func collectPlaintextSites(root string) (map[string]int, error) {
 		return sites, errors.New(strings.Join(problems, "\n"))
 	}
 	return sites, nil
+}
+
+// redeclaresType reports whether more than one of files declares the same
+// package-level type name, as files of different builds can.
+func redeclaresType(files []*ast.File) bool {
+	seen := map[string]bool{}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				name := spec.(*ast.TypeSpec).Name.Name
+				if seen[name] && name != "_" {
+					return true
+				}
+				seen[name] = true
+			}
+		}
+	}
+	return false
 }
 
 // walkGoFiles parses every non-test .go file under root, whatever its build
@@ -844,6 +989,9 @@ type siteCounter struct {
 	sites    map[string]int
 	problems *[]string
 	literals map[*ast.KeyValueExpr]types.Type // the literal each key belongs to
+	// twoBuilds: a package-level type name is declared by more than one file,
+	// so the joint check gives a literal the type of one build only.
+	twoBuilds bool
 }
 
 // declarations counts every part of each declaration of the file: receiver,
@@ -916,6 +1064,13 @@ func (c *siteCounter) count(site string, node ast.Node) {
 			if !ok {
 				break
 			}
+			if c.bare && plaintextHelpers[id.Name] && c.twoBuilds {
+				// The literal's type may be a struct in one build and a map
+				// in another: the key cannot be judged from one of them.
+				c.problem(id, "a key of a literal whose type more than one build declares")
+				c.count(site, n.Value)
+				return false
+			}
 			switch kind := c.literalKind(n).(type) {
 			case *types.Map:
 			case *types.Struct:
@@ -939,9 +1094,13 @@ func (c *siteCounter) count(site string, node ast.Node) {
 
 // helper reports whether a bare name refers to a helper. A declared name does
 // not. In a file that dot-imports the helper package, the empty importer gives
-// that package no names, so a reference to a helper resolves to nothing, and a
-// name that resolves to an object is a declaration of this package hiding it.
-// In the helper package, the name must resolve to its package-level function.
+// that package no names, so a reference to a helper resolves to nothing. The
+// files of every build are checked together, so a name there can also resolve
+// to a package-level declaration of another file; Go refuses a package-level
+// declaration of a name that a file of the same build dot-imports, so that
+// declaration is of another build and the name is still the helper. Only an
+// object of an inner scope (a function, a block) hides it. In the helper
+// package, the name must resolve to its package-level declaration, of any build.
 func (c *siteCounter) helper(id *ast.Ident) bool {
 	if _, declared := c.info.Defs[id]; declared {
 		return false
@@ -954,8 +1113,7 @@ func (c *siteCounter) helper(id *ast.Ident) bool {
 		c.problem(id, "a name that does not resolve")
 		return false
 	}
-	_, isFunc := obj.(*types.Func)
-	return isFunc && !c.dot && obj.Parent() == c.pkg.Scope()
+	return obj.Parent() == c.pkg.Scope()
 }
 
 // helperPackage reports whether x is the import name of the helper package,
