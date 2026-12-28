@@ -142,6 +142,7 @@ func TestWithServiceAccountTwiceDestroysTheReplacedPassword(t *testing.T) {
 	first := pw(t, "first")
 	second := pw(t, "second")
 	auth, err := NewAuthenticator("ldap://example.com",
+		WithUserDNTemplate("cn=%s"),
 		WithServiceAccount("cn=admin", first),
 		WithServiceAccount("cn=admin", second))
 	if err != nil {
