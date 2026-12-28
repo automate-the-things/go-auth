@@ -852,8 +852,10 @@ func TestBuildAuthURL_MaxAgeAndACRValues(t *testing.T) {
 		maxAge    string
 		acrValues string
 	}{
-		"configured":    {oidc: &OIDCConfig{Enabled: true, MaxAge: 300, ACRValues: []string{"silver", "gold"}}, maxAge: "300", acrValues: "silver gold"},
-		"overridden":    {oidc: &OIDCConfig{Enabled: true, MaxAge: 300}, extra: map[string]string{"max_age": "0"}, maxAge: "0"},
+		"configured": {oidc: &OIDCConfig{Enabled: true, MaxAge: 300, ACRValues: []string{"silver", "gold"}}, maxAge: "300", acrValues: "silver gold"},
+		"overridden": {oidc: &OIDCConfig{Enabled: true, MaxAge: 300}, extra: map[string]string{"max_age": "0"}, maxAge: "0"},
+		"acr_values overridden": {oidc: &OIDCConfig{Enabled: true, MaxAge: 300, ACRValues: []string{"silver", "gold"}},
+			extra: map[string]string{"acr_values": "platinum"}, maxAge: "300", acrValues: "platinum"},
 		"not set":       {oidc: &OIDCConfig{Enabled: true}},
 		"OIDC disabled": {oidc: &OIDCConfig{MaxAge: 300, ACRValues: []string{"gold"}}},
 		"no OIDC":       {},
@@ -871,8 +873,12 @@ func TestBuildAuthURL_MaxAgeAndACRValues(t *testing.T) {
 			}
 
 			for param, want := range map[string]string{"max_age": tt.maxAge, "acr_values": tt.acrValues} {
-				if got := parsed.Query().Get(param); got != want || parsed.Query().Has(param) != (want != "") {
-					t.Errorf("%s = %q, want %q", param, got, want)
+				got := parsed.Query()[param]
+				if want == "" && len(got) == 0 {
+					continue
+				}
+				if len(got) != 1 || got[0] != want {
+					t.Errorf("%s = %q, want %q once", param, got, want)
 				}
 			}
 		})

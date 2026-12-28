@@ -35,9 +35,12 @@
   and breaks off before it), a 200 reply whose
   gzip data cannot be decoded (a bad header or checksum, corrupt deflate data,
   or a gzip stream that ends early, which cannot be told apart from a broken
-  connection), and a context that was canceled or ran out of time now reach
+  connection), a redirect that cannot be followed (no `Location` or a
+  malformed one, a target that is not an http or https URL with a host and a
+  valid port, or too many redirects), and a context that was canceled or ran out of time now reach
   the callers of `GetUserInfo` and `ValidateIDToken`. A plain reply whose
-  connection breaks still counts as a network failure ([#133]).
+  connection breaks still counts as a network failure, and so does a redirect
+  to a valid target that cannot be reached ([#133]).
 - `pkg/oauth`: a token, introspection, userinfo or discovery reply longer
   than 1 MiB is refused without being parsed. The error matches the
   endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
@@ -60,7 +63,11 @@
   still reported. `error_description`,
   any other reply text and the JSON decoder's text are left out, since a
   provider or gateway can repeat the submitted secret, password or token
-  there ([#133]).
+  there. After a redirect, when a reply is not valid HTTP and when a reply
+  cannot be read, the error names only the kind of failure (`last reply:
+  status 302; then: connection refused`, or `unusable redirect`), without the
+  redirect's URL or any header; `errors.Is` and `errors.As` still reach the
+  cause ([#133]).
 
 ### Fixed
 

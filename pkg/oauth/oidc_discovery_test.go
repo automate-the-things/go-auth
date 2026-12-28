@@ -3,8 +3,10 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -301,6 +303,50 @@ func TestDiscoveryClient_GetDiscovery(t *testing.T) {
 			t.Fatalf("getDiscovery() error = %v", err)
 		}
 	})
+}
+
+// TestDiscoveryExpiredCache_BrokenRedirect covers a discovery reply that
+// redirects while the cached document has expired. A redirect net/http cannot
+// follow is a fault of the reply: it fails the call, and the expired
+// document's userinfo endpoint gets no request. A valid target that cannot be
+// reached is a network failure, and the expired document is used. Without a
+// cached document both fail, and no error holds the redirect's text.
+func TestDiscoveryExpiredCache_BrokenRedirect(t *testing.T) {
+	for name, tt := range brokenRedirects(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			userInfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
+			}))
+			defer userInfo.Close()
+			auth, issuer := discoveryAuthenticator(t, tt.reply)
+
+			_, err := auth.GetDiscovery(context.Background())
+			if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+				t.Errorf("GetDiscovery() error = %v, want ErrOIDCDiscoveryFailed", err)
+			}
+			checkLeavesOutTheRedirect(t, err, tt.want, tt.noCause)
+
+			expiredDiscovery(t, auth, issuer, userInfo.URL)
+			_, err = auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token"))
+			if !tt.unusable {
+				if err != nil || requests.Load() != 1 {
+					t.Errorf("GetUserInfo() error = %v with %d userinfo requests, want the expired document used", err, requests.Load())
+				}
+				return
+			}
+			if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+				t.Errorf("GetUserInfo() error = %v, want ErrOIDCDiscoveryFailed", err)
+			} else {
+				checkLeavesOutTheRedirect(t, err, tt.want, tt.noCause)
+			}
+			if n := requests.Load(); n != 0 {
+				t.Errorf("the expired document's userinfo endpoint got %d requests, want none", n)
+			}
+		})
+	}
 }
 
 func TestBuildDiscoveryURL(t *testing.T) {

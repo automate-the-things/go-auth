@@ -1,13 +1,19 @@
 package oauth
 
 import (
+	"compress/flate"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -73,7 +79,8 @@ func newDefaultHTTPClient(timeout time.Duration, tlsConfig *tls.Config, insecure
 // Do executes the HTTP request. The request's context carries a
 // replyRecorder, the one the caller put there or a new one, so that the newest
 // provider reply is known across all retries and redirects of the call. An
-// error that follows a reply names that reply here, and only here.
+// error that follows a reply names that reply here, and only here. The text of
+// an error holds nothing a provider's reply said beyond that.
 func (c *defaultHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	replies, ok := req.Context().Value(replyRecorderKey{}).(*replyRecorder)
 	if !ok {
@@ -99,8 +106,8 @@ type retryTransport struct {
 // gets the last response or error. Every reply is recorded in the replyRecorder
 // of the request's context, if any; net/http calls RoundTrip again for each
 // redirect, so the newest reply is kept there and not here, and the errors
-// returned here do not name it. A context that ends during the wait ends the
-// call at once.
+// returned here do not name it. A redirect whose target cannot be requested is
+// tried once. A context that ends during the wait ends the call at once.
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	const maxAttempts = 3
 	const initialBackoff = 100 * time.Millisecond
@@ -108,6 +115,12 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	canReplay := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
 	backoff := initialBackoff
+
+	// net/http sets Response on a request that follows a redirect.
+	usable := req.Response == nil || usableTarget(req.URL)
+	if usable {
+		recordFollowed(ctx)
+	}
 
 	for attempt := 1; ; attempt++ {
 		resp, err := t.base.RoundTrip(req)
@@ -119,7 +132,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if err == nil && !shouldRetry(resp) {
 			return resp, nil
 		}
-		if attempt == maxAttempts || !canReplay || (err != nil && ctx.Err() != nil) {
+		if attempt == maxAttempts || !canReplay || !usable || (err != nil && ctx.Err() != nil) {
 			return resp, err
 		}
 		if resp != nil {
@@ -170,8 +183,8 @@ var errRetriedReply = errors.New("oauth: retried reply")
 // afterReplyError is the error of a client request that failed after the
 // provider had replied to an earlier attempt or redirect of it. Its text names
 // the newest reply once, by its status and known error code as replyStatus
-// gives them, and it unwraps to the error of http.Client, so that errors.Is
-// and errors.As reach the cause. A caller that must act on the newest status
+// gives them, and what failed then. It unwraps to the error of http.Client, so
+// that errors.Is and errors.As reach the cause. A caller that must act on the newest status
 // reads it from the replyRecorder.
 type afterReplyError struct {
 	description string
@@ -184,6 +197,92 @@ func (e *afterReplyError) Error() string {
 
 func (e *afterReplyError) Unwrap() error { return e.err }
 
+// redactedError replaces the text of an error that can quote a provider's
+// reply, such as the URL of a redirect or a malformed header. The error itself
+// stays reachable by unwrapping.
+type redactedError struct {
+	text string
+	err  error
+}
+
+func (e *redactedError) Error() string { return e.text }
+
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redact gives err a text that names only the kind of its failure.
+func redact(err error) error {
+	kind, _ := failureKind(err)
+	return &redactedError{text: kind, err: err}
+}
+
+// redactUnlessLocal keeps the text of err, an error of http.Client for a
+// request that was not redirected, when the text comes from this side of the
+// connection. Any other, such as one that quotes a malformed reply, is
+// replaced by the request's method and URL and the kind of failure.
+func redactUnlessLocal(err error) error {
+	kind, local := failureKind(err)
+	if local {
+		return err
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		kind = fmt.Sprintf("%s %q: %s", urlErr.Op, urlErr.URL, kind)
+	}
+	return &redactedError{text: kind, err: err}
+}
+
+// failureKind describes the kind of a failed request or read in fixed words.
+// local reports whether the text of err, apart from a redirect's URL, is known
+// to hold nothing of a reply.
+func failureKind(err error) (kind string, local bool) {
+	var (
+		netErr  net.Error
+		dnsErr  *net.DNSError
+		opErr   *net.OpError
+		certErr *tls.CertificateVerificationError
+		tlsErr  tls.RecordHeaderError
+		corrupt flate.CorruptInputError
+	)
+	isOp := errors.As(err, &opErr)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "context canceled", true
+	case errors.As(err, &netErr) && netErr.Timeout():
+		// The timeout of http.Client copies the text of the error it replaces.
+		return "timeout", isOp
+	case errors.As(err, &dnsErr):
+		return "the host name cannot be resolved", true
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused", true
+	case errors.As(err, &certErr), errors.As(err, &tlsErr), errors.Is(err, http.ErrSchemeMismatch):
+		return "TLS failure", true
+	case isOp:
+		return "network failure", true
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "the connection ended early", true
+	case errors.Is(err, gzip.ErrHeader), errors.Is(err, gzip.ErrChecksum), errors.As(err, &corrupt):
+		return "corrupt compressed data", true
+	}
+	return "unrecognized failure", false
+}
+
+// unusableRedirectText is the text of a failed call whose newest reply is a
+// redirect that cannot be followed.
+const unusableRedirectText = "unusable redirect"
+
+// usableTarget reports whether a redirect's target can be requested at all:
+// an http or https URL with a host and, if any, a valid port.
+func usableTarget(target *url.URL) bool {
+	if (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" {
+		return false
+	}
+	if target.Port() == "" {
+		return true
+	}
+	_, err := strconv.ParseUint(target.Port(), 10, 16)
+	return err == nil
+}
+
 // replyRecorder keeps the newest reply that retryTransport received for a
 // request whose context carries it, redirects and retries included: its
 // status, and its description as replyStatus gives it, which has the known
@@ -194,6 +293,8 @@ type replyRecorder struct {
 	mu          sync.Mutex
 	status      int
 	description string
+	redirected  bool // a redirect was among the replies
+	unfollowed  bool // the newest reply is a redirect that led to no request
 }
 
 // replyRecorderKey is the context key of a replyRecorder.
@@ -212,18 +313,48 @@ func recordReply(ctx context.Context, status int, description string) {
 		rec.mu.Lock()
 		rec.status = status
 		rec.description = description
+		rec.unfollowed = status >= 300 && status < 400
+		rec.redirected = rec.redirected || rec.unfollowed
 		rec.mu.Unlock()
 	}
 }
 
-// afterReply adds the newest recorded reply, if any, to err.
+// recordFollowed notes in the replyRecorder of ctx, if any, that a request is
+// sent after the newest reply.
+func recordFollowed(ctx context.Context) {
+	if rec, ok := ctx.Value(replyRecorderKey{}).(*replyRecorder); ok {
+		rec.mu.Lock()
+		rec.unfollowed = false
+		rec.mu.Unlock()
+	}
+}
+
+// afterReply adds the newest recorded reply, if any, to err, whose text is
+// replaced where it can quote a reply.
 func (r *replyRecorder) afterReply(err error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	switch {
+	case r.unfollowed:
+		err = &redactedError{text: unusableRedirectText, err: err}
+	case r.redirected:
+		err = redact(err)
+	default:
+		err = redactUnlessLocal(err)
+	}
 	if r.status == 0 {
 		return err
 	}
 	return &afterReplyError{description: r.description, err: err}
+}
+
+// unusableRedirect reports, for a request that failed, whether the newest
+// reply is a redirect that could not be followed: its Location is malformed,
+// its target cannot be requested, or it is one redirect too many.
+func (r *replyRecorder) unusableRedirect() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.unfollowed
 }
 
 // newest returns the status of the newest recorded reply, or 0 when none was
