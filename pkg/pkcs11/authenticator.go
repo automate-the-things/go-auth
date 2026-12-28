@@ -1,3 +1,11 @@
+// Package pkcs11 authenticates a user by logging in to a PKCS#11 token with a
+// PIN.
+//
+// The native provider needs cgo and the pkcs11 build tag. It loads the module
+// named in Config, logs in as the normal user, logs out and finalizes the
+// module. It runs one login at a time in the process. In any other build, pass a
+// SessionProvider to NewAuthenticator or install one with
+// SetSystemSessionProvider.
 package pkcs11
 
 import (
@@ -17,12 +25,20 @@ import (
 // through WithBytes (or, where the binding only takes a string, through a
 // copy it wipes), must not retain it, and must not destroy it.
 type Session interface {
+	// Login presents the PIN to the token. A nil error means that the token
+	// accepted it.
 	Login(ctx context.Context, pin enclave.ByteAccess) error
+	// Logout ends the session and releases what Open acquired. Authenticate
+	// calls it once after each successful Open, also when Login failed, and
+	// with the login's context, which may already be done. An error fails the
+	// authentication.
 	Logout(ctx context.Context) error
 }
 
 // SessionProvider abstracts creation of PKCS#11 sessions from configuration.
 type SessionProvider interface {
+	// Open returns a session on the token that cfg selects. When it returns an
+	// error, Logout is not called.
 	Open(ctx context.Context, cfg Config) (Session, error)
 }
 
@@ -53,10 +69,15 @@ var (
 
 // Config supplies the parameters required to locate and access a PKCS#11 token.
 type Config struct {
+	// ModulePath is the path of the PKCS#11 shared library. It is required.
 	ModulePath string
+	// TokenLabel is the label of the token. It is required unless Slot is set.
+	// The native provider ignores case and surrounding spaces, and uses the
+	// first token that matches.
 	TokenLabel string
-	// Slot is a decimal PKCS#11 slot ID that fits in 32 bits. It wins over
-	// TokenLabel when both are set.
+	// Slot is a decimal PKCS#11 slot ID that fits in 32 bits. It is required
+	// unless TokenLabel is set. The native provider uses it, and not
+	// TokenLabel, when both are set.
 	Slot string
 }
 
@@ -89,19 +110,28 @@ var systemSessionProvider SessionProvider
 // SetSystemSessionProvider installs the default session provider used when callers
 // pass nil to NewAuthenticator. Primarily useful for tests or wiring concrete
 // implementations from hosting applications.
+//
+// It replaces the native provider, and affects only authenticators built
+// afterwards. It is not synchronized: call it during start-up.
 func SetSystemSessionProvider(p SessionProvider) {
 	systemSessionProvider = p
 }
 
 // Authenticator validates PIN-based credentials against a PKCS#11 token.
+// Build it with NewAuthenticator. It is safe for concurrent use if its provider
+// is; the native provider is.
 type Authenticator struct {
 	cfg      Config
 	provider SessionProvider
 }
 
 // NewAuthenticator constructs a PKCS#11 authenticator using the supplied configuration.
-// If provider is nil the package-level system provider is used, which requires linking
-// against a real PKCS#11 implementation.
+// If provider is nil the package-level system provider is used: the one installed with
+// SetSystemSessionProvider or, in a build with cgo and the pkcs11 tag, the native one.
+// Without either it returns ErrSystemProviderUnavailable.
+//
+// It checks only the form of the configuration, and does so before the provider. The
+// native provider loads the module at each login, so a wrong path fails in Authenticate.
 func NewAuthenticator(cfg Config, provider SessionProvider) (*Authenticator, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -118,7 +148,12 @@ func NewAuthenticator(cfg Config, provider SessionProvider) (*Authenticator, err
 // Authenticate opens a PKCS#11 session and attempts to log in with the provided PIN.
 //
 // The PIN is BORROWED: it is lent to the session's Login and never destroyed
-// here; the caller still owns it.
+// here; the caller still owns it. A nil or destroyed PIN returns ErrMissingPIN.
+//
+// A nil ctx counts as context.Background(). A ctx that is already done returns its
+// error before a session is opened. Provider errors are returned unchanged. A failed
+// Logout fails the authentication even when the login succeeded; when both fail, the
+// two errors are joined.
 func (a *Authenticator) Authenticate(ctx context.Context, pin enclave.ByteAccess) (err error) {
 	if a == nil {
 		return ErrNilAuthenticator
