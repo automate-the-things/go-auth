@@ -72,8 +72,6 @@ import (
 
 const stringSignatures = "testdata/string-signatures.allow"
 
-// stringCredentials are the credentials that cross the exported API as a
-// string.
 // stringCredential is one reviewed string credential of the exported API.
 type stringCredential struct {
 	function string // path:function
@@ -83,6 +81,8 @@ type stringCredential struct {
 	reason   string
 }
 
+// stringCredentials are the credentials that cross the exported API as a
+// string.
 var stringCredentials = []stringCredential{
 	{
 		"pkg/otp/seed.go:DecodeSeed", "param1=encoded", "string", "R7",
