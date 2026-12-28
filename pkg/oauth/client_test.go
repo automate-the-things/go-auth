@@ -681,6 +681,29 @@ func TestDefaultClient_MalformedReply(t *testing.T) {
 	}
 }
 
+// TestDefaultClient_TimeoutLeavesOutTheReply covers a malformed reply that
+// arrives as the client's own timeout expires: http.Client then copies the
+// text that quotes the reply into its timeout error.
+func TestDefaultClient_TimeoutLeavesOutTheReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := stubClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			time.Sleep(time.Millisecond) // http.Client sees its deadline as past
+			return nil, errors.New("malformed HTTP response " + redirectSecret)
+		}))
+		client.client.Timeout = time.Second
+		req, err := http.NewRequest(http.MethodGet, "http://provider.test", nil)
+		if err != nil {
+			t.Fatalf("Failed to create request: %v", err)
+		}
+		_, err = client.Do(req)
+		const want = `Get "http://provider.test": timeout`
+		if err == nil || err.Error() != want {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+	})
+}
+
 // nextCause unwraps err once; of several causes it takes the last.
 func nextCause(err error) error {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
