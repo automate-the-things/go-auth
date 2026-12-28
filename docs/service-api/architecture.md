@@ -49,10 +49,11 @@ The service persists nothing and opens no connections of its own.
   login. A password meant for the directory can reach a RADIUS server.
 - **Any one backend is enough.** Backends are alternatives, not factors, so a
   login is as strong as the weakest backend it may reach.
-- **Some backends do not check the username.** The OAuth, OTP, PKCS #11,
-  TPM 2.0 and YubiKey adapters drop it. Success there proves that the token,
-  code or PIN is valid, not that it belongs to the named user. The caller must
-  make that link.
+- **Some backends do not check the username.** The OTP, PKCS #11, TPM 2.0 and
+  YubiKey adapters drop it. The OAuth adapter forwards it, but
+  `oauth.Authenticator` ignores it. Success there proves that the token, code or
+  PIN is valid, not that it belongs to the named user. The caller must make that
+  link.
 
 ## Alternatives not taken
 

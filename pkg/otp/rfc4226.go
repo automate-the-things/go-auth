@@ -20,12 +20,11 @@ import (
 // This file is the RFC 4226 / RFC 6238 core: HOTP and TOTP derived in-repo
 // from the seed's raw bytes.
 //
-// It takes the seed as a []byte borrowed from the enclave's WithBytes, so the
-// plaintext key is never anywhere but the enclave's locked pages: the
-// authenticator opens the enclave, derives a code, and the borrow ends before
-// the call returns. A dependency that took the seed as a string — as
-// github.com/pquerna/otp did — would have put a fresh decoded copy on the heap
-// per authentication; that is why this package derives codes itself.
+// It takes the seed as a []byte borrowed from the enclave's WithBytes and makes
+// no copy of it: the authenticator opens the enclave, derives a code, and the
+// borrow ends before the call returns. A dependency that took the seed as a
+// string — as github.com/pquerna/otp did — would have put a fresh decoded copy
+// on the heap per authentication; that is why this package derives codes itself.
 //
 // The one copy that remains is crypto/hmac's: New derives its ipad/opad blocks
 // from the key and holds them in the hash state until the collector reclaims
@@ -53,16 +52,16 @@ var digitsModulus = map[uint]uint32{
 }
 
 // deriveCode implements the HOTP construction of RFC 4226 §5.3: HMAC the
-// counter as a 8-byte big-endian value under the shared seed, take the
+// counter as an 8-byte big-endian value under the shared seed, take the
 // dynamic-truncation offset from the low nibble of the last byte of the MAC,
 // read a 31-bit integer from there, and render it modulo 10^digits.
 //
-// key is borrowed for the duration of the call and is neither retained nor
-// copied.
+// key is borrowed for the duration of the call. This function neither retains
+// nor copies it; for what crypto/hmac keeps, see the top of this file.
 //
 // The FIPS check runs here as well as in NewAuthenticator. Construction is
-// where a refused configuration is reported, but this is the only place HMAC
-// is keyed, so the guard sits beside it: no path that reaches crypto/hmac —
+// where a refused configuration is reported, but this is the only place a
+// seed keys HMAC, so the guard sits beside it: no path that reaches HMAC here —
 // including one added later that forgets to validate — can reach the panic
 // fips140=only raises for SHA-1 or a short key.
 func deriveCode(key []byte, counter uint64, digits uint, algo Algorithm) (string, error) {
@@ -93,7 +92,7 @@ func deriveCode(key []byte, counter uint64, digits uint, algo Algorithm) (string
 
 	// RFC 4226 §5.4: the offset is the low nibble of the final byte, and the
 	// four bytes read from it are always within the digest — SHA-1's 20 bytes
-	// are the shortest case and 15+4 is the furthest this can reach.
+	// are the shortest case and index 15+3 is the furthest this can reach.
 	offset := sum[len(sum)-1] & 0x0f
 	truncated := uint32(sum[offset]&0x7f)<<24 |
 		uint32(sum[offset+1])<<16 |
