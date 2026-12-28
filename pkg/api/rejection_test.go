@@ -119,6 +119,15 @@ func (s pkcs11Session) Open(context.Context, pkcs11.Config) (pkcs11.Session, err
 func (s pkcs11Session) Login(context.Context, enclave.ByteAccess) error             { return s.err }
 func (s pkcs11Session) Logout(context.Context) error                                { return nil }
 
+// moduleCode has the shape of an Error of github.com/miekg/pkcs11, which
+// pkg/api does not import.
+type moduleCode struct {
+	code uint
+	name string
+}
+
+func (c moduleCode) Error() string { return fmt.Sprintf("pkcs11: 0x%X: %s", c.code, c.name) }
+
 func pkcs11Handler(t *testing.T, answer error) Handler {
 	t.Helper()
 	auth, err := pkcs11.NewAuthenticator(pkcs11.Config{ModulePath: "module.so", TokenLabel: "token"}, pkcs11Session{answer})
@@ -466,6 +475,10 @@ func yubikeyAttempt(body string) func(*testing.T) attempt {
 func TestRejection_NineBackends(t *testing.T) {
 	errPAM := errors.New("pam: module unknown")
 	errToken := errors.New("pkcs11: device removed")
+	// The shape of the native provider's errors: a module code, which it wraps
+	// with ErrInvalidPIN for a wrong PIN.
+	pinIncorrect := moduleCode{0xA0, "CKR_PIN_INCORRECT"}
+	pinLocked := moduleCode{0xA4, "CKR_PIN_LOCKED"}
 
 	tests := []struct {
 		name     string
@@ -547,6 +560,12 @@ func TestRejection_NineBackends(t *testing.T) {
 		{name: "PKCS11 wrong PIN", backend: BackendPKCS11, rejected: true,
 			attempt: pkcs11Attempt(pkcs11.ErrInvalidPIN),
 			own:     pkcs11.ErrInvalidPIN, text: "pkcs11: invalid PIN"},
+		{name: "PKCS11 wrong PIN from a module", backend: BackendPKCS11, rejected: true,
+			attempt: pkcs11Attempt(fmt.Errorf("%w: %w", pkcs11.ErrInvalidPIN, pinIncorrect)),
+			own:     pinIncorrect, text: "pkcs11: invalid PIN: pkcs11: 0xA0: CKR_PIN_INCORRECT"},
+		{name: "PKCS11 locked PIN", backend: BackendPKCS11,
+			attempt: pkcs11Attempt(pinLocked),
+			own:     pinLocked, text: "pkcs11: 0xA4: CKR_PIN_LOCKED"},
 		{name: "PKCS11 other error", backend: BackendPKCS11,
 			attempt: pkcs11Attempt(errToken),
 			own:     errToken, text: "pkcs11: device removed"},
