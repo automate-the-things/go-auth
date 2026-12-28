@@ -136,6 +136,9 @@ type stubServer struct {
 	closed    bool
 	closeOnce sync.Once
 	entries   []stubEntry
+	// refusedHandshakeOK is set by tests whose client is meant to refuse the
+	// server's certificate; the failed handshake is then not a stub error.
+	refusedHandshakeOK bool
 
 	// binds records every bind DN the server answered, in order, so tests
 	// can assert which bind paths the client actually exercised.
@@ -178,6 +181,20 @@ func withEntries(entries ...stubEntry) stubOption {
 func withStartTLS(cfg *tls.Config) stubOption {
 	return func(s *stubServer) {
 		s.startTLS = cfg
+	}
+}
+
+// withRefusedHandshake expects the client to abandon the StartTLS handshake.
+func withRefusedHandshake() stubOption {
+	return func(s *stubServer) {
+		s.refusedHandshakeOK = true
+	}
+}
+
+// withHandler replaces the handler for one protocol op.
+func withHandler(tag ber.Tag, h opHandler) stubOption {
+	return func(s *stubServer) {
+		s.handlers[tag] = h
 	}
 }
 
@@ -368,6 +385,9 @@ func handleExtended(s *stubServer, sess *session, messageID int64, op *ber.Packe
 	}
 	tlsConn := tls.Server(sess.conn, s.startTLS)
 	if err := tlsConn.Handshake(); err != nil {
+		if s.refusedHandshakeOK {
+			return errUnbind
+		}
 		return fmt.Errorf("ldap stub: StartTLS handshake: %w", err)
 	}
 	sess.conn = tlsConn
