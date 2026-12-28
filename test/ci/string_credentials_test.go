@@ -986,13 +986,39 @@ func TestStringCredentialScannerShownCallbackArgs(t *testing.T) {
 			}
 		})
 	}
+	// The type argument is the builtin itself, behind an unexported alias,
+	// so that no key shows it: the alias's definition is the entry.
+	for _, chain := range []string{
+		"type hook[T any] = func(user string)\n\ntype login = hook[%s]",
+		"type hook[T any] = func(user string)\n\ntype login0 = hook[%s]\n\ntype login = login0",
+		"type Hook[T any] func(user string)\n\ntype login = Hook[%s]",
+		"type Hook[T any] func(user string)\n\ntype login Hook[%s]",
+	} {
+		for _, use := range []string{
+			"func Register(h login) {}",
+			"func Make() login { return nil }",
+			"var Public login",
+			"type Public = login",
+			"type Public login",
+		} {
+			decl := chain + "\n\n" + use
+			t.Run(decl, func(t *testing.T) {
+				before := scan("package g\n\n" + strings.ReplaceAll(decl, "%s", "int") + "\n")
+				after := scan("package g\n\n" + strings.ReplaceAll(decl, "%s", "string") + "\n")
+				if diffSiteCounts(before, after) == "" {
+					t.Errorf("the type argument became string, the entries did not change: %v", after)
+				}
+			})
+		}
+	}
 }
 
 // TestStringCredentialScannerWrappers composes wrappers around a leaf type, to
 // depth two, in each kind of exported declaration, and holds that changing the
 // leaf from int to string changes the entries of every one. Each declaration
 // has its own leaf and helper types, named with its number, so an entry is
-// its declaration's when it names that number. The rules that leave a
+// its declaration's when it names that number. The leaf is a declared type, or
+// the builtin itself, bare or behind an unexported alias or an alias of one. The rules that leave a
 // combination out are those of Go: a map key must be comparable. No
 // combination is out of scope by the scan's rules: none puts the leaf in a
 // plain field of a named struct or inside a dependency's type.
@@ -1049,38 +1075,61 @@ func TestStringCredentialScannerWrappers(t *testing.T) {
 			chains = append(chains, []wrapper{w, outer})
 		}
 	}
+	// leaves are the leaf of a declaration and what stands around the
+	// wrapped type: a declared leaf type, or the builtin itself, also behind
+	// an unexported alias and an alias of one, where no key shows it.
+	leaves := []struct {
+		name     string
+		declared bool
+		aliases  int
+	}{
+		{"a declared leaf", true, 0},
+		{"the builtin", false, 0},
+		{"the builtin behind an alias", false, 1},
+		{"the builtin behind an alias of an alias", false, 2},
+	}
 	var body strings.Builder
 	var names []string
 	for _, chain := range chains {
-		for _, kind := range kinds {
-			n := fmt.Sprint(len(names))
-			typ, comparable, valid := "s_"+n, true, true
-			var helpers []string
-			for level, w := range chain {
-				if w.key && !comparable {
-					valid = false // not Go: a map key must be comparable
-					break
+		for _, leaf := range leaves {
+			for _, kind := range kinds {
+				n := fmt.Sprint(len(names))
+				typ, comparable, valid := "%[1]s", true, true
+				var helpers []string
+				if leaf.declared {
+					typ = "s_" + n
+					helpers = append(helpers, "type s_"+n+" %[1]s")
 				}
-				var helper string
-				typ, helper = w.wrap(typ, fmt.Sprintf("%d_%s", level+1, n))
-				comparable = w.comparable(comparable)
-				if helper != "" {
-					helpers = append(helpers, helper)
+				for level, w := range chain {
+					if w.key && !comparable {
+						valid = false // not Go: a map key must be comparable
+						break
+					}
+					var helper string
+					typ, helper = w.wrap(typ, fmt.Sprintf("%d_%s", level+1, n))
+					comparable = w.comparable(comparable)
+					if helper != "" {
+						helpers = append(helpers, helper)
+					}
 				}
+				if !valid {
+					continue
+				}
+				for i := range leaf.aliases {
+					alias := fmt.Sprintf("u%d_%s", i+1, n)
+					helpers = append(helpers, "type "+alias+" = "+typ)
+					typ = alias
+				}
+				var label []string
+				for _, w := range chain {
+					label = append(label, w.name)
+				}
+				names = append(names, kind.name+" of "+strings.Join(label, " in ")+", "+leaf.name)
+				for _, h := range helpers {
+					body.WriteString(h + "\n\n")
+				}
+				body.WriteString(kind.decl(typ, n) + "\n\n")
 			}
-			if !valid {
-				continue
-			}
-			var label []string
-			for _, w := range chain {
-				label = append(label, w.name)
-			}
-			names = append(names, kind.name+" of "+strings.Join(label, " in "))
-			fmt.Fprintf(&body, "type s_%s %%[1]s\n\n", n)
-			for _, h := range helpers {
-				body.WriteString(h + "\n\n")
-			}
-			body.WriteString(kind.decl(typ, n) + "\n\n")
 		}
 	}
 	const shared = "package g\n\ntype Box[T any] struct{ V T }\n\ntype Hook[T any] func()\n\n" +
@@ -1094,29 +1143,39 @@ func TestStringCredentialScannerWrappers(t *testing.T) {
 		}
 		return got
 	}
-	// of returns the entries that name declaration n.
-	of := func(entries map[string]int, n string) map[string]int {
-		mine := map[string]int{}
+	// byDecl indexes the entries by the declarations they name: each number
+	// that follows an underscore.
+	byDecl := func(entries map[string]int) map[string]map[string]int {
+		index := map[string]map[string]int{}
 		for key, count := range entries {
 			for rest := key; ; {
-				i := strings.Index(rest, "_"+n)
+				i := strings.Index(rest, "_")
 				if i < 0 {
 					break
 				}
-				rest = rest[i+1+len(n):]
-				if rest == "" || rest[0] < '0' || rest[0] > '9' {
-					mine[key] = count
-					break
+				rest = rest[i+1:]
+				end := 0
+				for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+					end++
 				}
+				if end == 0 {
+					continue
+				}
+				n := rest[:end]
+				if index[n] == nil {
+					index[n] = map[string]int{}
+				}
+				index[n][key] = count
+				rest = rest[end:]
 			}
 		}
-		return mine
+		return index
 	}
-	before, after := scan("int"), scan("string")
+	before, after := byDecl(scan("int")), byDecl(scan("string"))
 	for i, name := range names {
 		n := fmt.Sprint(i)
-		if diffSiteCounts(of(before, n), of(after, n)) == "" {
-			t.Errorf("%s (s_%s): the leaf became a string, its entries did not change", name, n)
+		if diffSiteCounts(before[n], after[n]) == "" {
+			t.Errorf("%s (#%s): the leaf became a string, its entries did not change", name, n)
 		}
 	}
 }
@@ -2056,11 +2115,24 @@ func (s *signatureScan) typeArgs(t types.Type) bool {
 	for {
 		switch x := t.(type) {
 		case *types.Alias:
+			// A key prints the alias's name, not what it stands for:
+			// its definition is recorded, once.
+			s.defineAlias(x)
 			walk(x.TypeArgs())
 			t = x.Rhs()
 			continue
 		case *types.Named:
 			walk(x.TypeArgs())
+			switch x.Underlying().(type) {
+			case *types.Struct, *types.Interface:
+				// Its fields are out of scope, its methods reached.
+			default:
+				if !s.listed(x) {
+					// A key prints its name; a listed type's own
+					// declaration is scanned under that name.
+					s.define(x)
+				}
+			}
 		}
 		return found
 	}
@@ -2544,6 +2616,12 @@ func (s *signatureScan) define(n *types.Named) {
 	s.defined[key] = true
 	if s.hasString(o.Underlying(), map[types.Type]bool{o: true}) {
 		s.found[key] = 1
+	}
+	// What it is declared as, when a string is in its type arguments, which
+	// the underlying type need not show: type login Hook[string] for type
+	// Hook[T any] func(user string).
+	if rhs := s.rhs[o.Obj()]; rhs != nil && s.typeArgs(rhs) {
+		s.found[s.rel(o.Obj().Pos())+":"+o.Obj().Name()+" type "+types.TypeString(rhs, s.qualifier)] = 1
 	}
 }
 
