@@ -52,7 +52,9 @@
   `ErrOIDCInvalidUserInfo` or `ErrOIDCDiscoveryFailed`), names the status and
   says "the reply is too large", also when the read fails with the byte past
   the limit. Of a reply with an error status, or one that
-  is retried, the first 64 KiB are read ([#133]).
+  is retried, the first 64 KiB are read. Of a redirect that is followed, the
+  code comes from the first 2 KiB, which net/http reads before it follows
+  the redirect, and only when the declared length is at most that ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,
   introspection, userinfo, discovery) names the status, 200 included, also
   when the reply cannot be read or decoded or lacks its access token or `sub`,

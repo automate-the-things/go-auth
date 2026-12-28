@@ -144,6 +144,9 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				return resp, err
 			}
 		} else if !shouldRetry(resp) {
+			if followedRedirect(req, resp) {
+				recordRedirectCode(ctx, resp)
+			}
 			return resp, nil
 		}
 		if attempt == maxAttempts || !canReplay || !usable {
@@ -174,6 +177,72 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			req.Body = body
 		}
 	}
+}
+
+// redirectSlurp is the most of a redirect's body that net/http reads before it
+// follows the redirect, and it reads it only when the declared length is
+// unknown or at most that: maxBodySlurpSize in Client.do of net/http/client.go
+// (Go 1.27). Reading no more keeps a working redirect as fast as before.
+const redirectSlurp = 2 << 10
+
+// followedRedirect reports whether net/http follows resp, the reply to req, as
+// redirectBehavior and Client.do of net/http/client.go decide: a 301, 302 or
+// 303, or a 307 or 308 whose request body can be sent again, with a Location.
+// Any other redirect, such as a 304 or a 300, is returned to the caller.
+func followedRedirect(req *http.Request, resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther:
+	case http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		if req.GetBody == nil && req.Body != nil && req.Body != http.NoBody {
+			return false
+		}
+	default:
+		return false
+	}
+	return resp.Header.Get("Location") != ""
+}
+
+// recordRedirectCode records resp, a redirect that net/http is about to
+// follow and then close, with its known error code, as replyStatus gives it.
+// It reads what net/http would read (redirectSlurp) and gives it back before
+// the rest of the body; Close closes the original body. A read that fails is
+// taken as a cut body, and nothing read leaves the plain status.
+func recordRedirectCode(ctx context.Context, resp *http.Response) {
+	if resp.ContentLength > redirectSlurp {
+		return
+	}
+	start, err := io.ReadAll(io.LimitReader(resp.Body, redirectSlurp))
+	resp.Body = &prefixedBody{start: start, rest: resp.Body}
+	recordReply(ctx, resp.StatusCode, replyStatus(resp.StatusCode, start, err != nil || len(start) == redirectSlurp))
+}
+
+// prefixedBody is a reply body whose start was read ahead: it reads start,
+// then rest, and wipes start once it was read or the body closed.
+type prefixedBody struct {
+	mu    sync.Mutex
+	start []byte
+	rest  io.ReadCloser
+}
+
+func (b *prefixedBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	if len(b.start) > 0 {
+		n := copy(p, b.start)
+		enclave.Wipe(b.start[:n])
+		b.start = b.start[n:]
+		b.mu.Unlock()
+		return n, nil
+	}
+	b.mu.Unlock()
+	return b.rest.Read(p)
+}
+
+func (b *prefixedBody) Close() error {
+	b.mu.Lock()
+	enclave.Wipe(b.start)
+	b.start = nil
+	b.mu.Unlock()
+	return b.rest.Close()
 }
 
 // drainReply reads and closes a reply that is about to be retried and returns
