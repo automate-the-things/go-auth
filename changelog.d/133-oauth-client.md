@@ -18,6 +18,13 @@
   for its issuer when introspection vouches for it with another `iss`. A reply
   without `iss` is still accepted; add `iss` to `RequiredClaims` to refuse it
   ([#133]).
+- `pkg/oauth`: a required `email_verified` (in `RequiredClaims`) that a JWT
+  or an introspection reply leaves out or sets to `null`, or that a JWT gives
+  as a non-bool, now returns `ErrInvalidClaims`; it used to count as present.
+  An explicit `false` is still accepted. When the member is repeated in an
+  introspection reply, the last occurrence decides. Callers that require
+  `email_verified` from a provider that omits it now see the token refused
+  ([#133]).
 - `pkg/oauth`: when the cached discovery document has expired, it stands in
   for a failed fetch only after a network failure or a 5xx. A 4xx, also one
   followed by network failures on the retries (the newest reply decides), a
