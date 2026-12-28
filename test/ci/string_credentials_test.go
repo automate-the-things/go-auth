@@ -63,6 +63,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -407,9 +408,9 @@ type Secret string
 func Keep(s Secret) {}
 `)
 	for _, want := range []string{
-		"pkg/g/g.go:client.Set param1=value string",
-		"pkg/g/g.go:Strings.Put param1=value string",
-		"pkg/g/g.go:Outer.Put param1=value []string",
+		"pkg/g/g.go:client[string].Set param1=value string",
+		"pkg/g/g.go:Strings.Put(pkg/g.Box[string]) param1=value string",
+		"pkg/g/g.go:Outer.Put(pkg/g.Box[[]string]) param1=value []string",
 		"pkg/g/g.go:Wrapped.WriteString param1=s string",
 		"pkg/g/g.go:Wrapped.String result1 string",
 		"pkg/g/g.go:Keep param1=s pkg/g.Secret",
@@ -793,6 +794,68 @@ func TestStringCredentialScannerInterfaceAliases(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerInstanceKeys holds that a method reached through
+// an instantiated type of root is keyed by its type arguments, with aliases
+// resolved: a change of an argument that holds no string is a new entry when
+// a method that takes a string is reachable through it, at any depth, through
+// an alias of the instantiated type, an embedding struct or interface, a
+// variable, an anonymous struct or a defined interface type.
+func TestStringCredentialScannerInstanceKeys(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	const types = "type client[T any] struct{}\n\nfunc (client[T]) Login(password string) {}\n\n" +
+		"type iface[T any] interface{ Login(password string) }\n\ntype id = %s\n\n"
+	for _, decl := range []string{
+		"func New() client[%s] { return client[%s]{} }",
+		"func New() *client[%s] { return nil }",
+		"type Public = client[%s]",
+		"type Public = *client[%s]",
+		"type Public struct{ client[%s] }",
+		"type Public struct{ *client[%s] }",
+		"type Public interface{ iface[%s] }",
+		"var Public client[%s]",
+		"var Public struct{ client[%s] }",
+		"type Public iface[%s]",
+		"func New() iface[%s] { return nil }",
+		"func New() client[id] { return client[id]{} }",
+		"func New() client[[]id] { return client[[]id]{} }",
+		"func New() client[map[int]func(id)] { return client[map[int]func(id)]{} }",
+		"type Public = client[[]id]",
+		"type Public struct{ client[id] }",
+	} {
+		src := types + decl + "\n"
+		t.Run(decl, func(t *testing.T) {
+			before := scan("package g\n\n" + strings.ReplaceAll(src, "%s", "int"))
+			after := scan("package g\n\n" + strings.ReplaceAll(src, "%s", "bool"))
+			if len(before) == 0 {
+				t.Fatalf("no entry")
+			}
+			if diffSiteCounts(before, after) == "" {
+				t.Errorf("the type argument changed, the entries did not: %v", after)
+			}
+		})
+	}
+	t.Run("two spellings of one instance are one entry", func(t *testing.T) {
+		got := scan("package g\n\n" + strings.ReplaceAll(types, "%s", "int") +
+			"func A() client[int] { return client[int]{} }\n\nfunc B() client[id] { return client[id]{} }\n")
+		if len(got) != 1 {
+			t.Errorf("want one entry for client[int].Login: %v", got)
+		}
+	})
+	t.Run("a type without type arguments keeps its key", func(t *testing.T) {
+		got := scan("package g\n\ntype client struct{}\n\nfunc (client) Login(password string) {}\n\nfunc New() client { return client{} }\n")
+		if _, ok := got["pkg/g/g.go:client.Login param1=password string"]; !ok || len(got) != 1 {
+			t.Errorf("want only client.Login: %v", got)
+		}
+	})
+}
+
 // TestStringCredentialScannerInstantiatedArgs holds that the type arguments
 // of an exported alias, defined type or variable of an instantiated struct,
 // interface or function type are walked, as a parameter's are: a string
@@ -1078,15 +1141,21 @@ func TestStringCredentialScannerWrappers(t *testing.T) {
 	// leaves are the leaf of a declaration and what stands around the
 	// wrapped type: a declared leaf type, or the builtin itself, also behind
 	// an unexported alias and an alias of one, where no key shows it.
+	// A generic leaf, g_N[int] with a method that takes a string, changes
+	// its type argument from int to bool, bare or behind an alias.
 	leaves := []struct {
 		name     string
 		declared bool
 		aliases  int
+		generic  bool
+		argAlias bool
 	}{
-		{"a declared leaf", true, 0},
-		{"the builtin", false, 0},
-		{"the builtin behind an alias", false, 1},
-		{"the builtin behind an alias of an alias", false, 2},
+		{"a declared leaf", true, 0, false, false},
+		{"the builtin", false, 0, false, false},
+		{"the builtin behind an alias", false, 1, false, false},
+		{"the builtin behind an alias of an alias", false, 2, false, false},
+		{"a generic leaf with a string method", false, 0, true, false},
+		{"a generic leaf with a string method, its argument an alias", false, 0, true, true},
 	}
 	var body strings.Builder
 	var names []string
@@ -1099,6 +1168,15 @@ func TestStringCredentialScannerWrappers(t *testing.T) {
 				if leaf.declared {
 					typ = "s_" + n
 					helpers = append(helpers, "type s_"+n+" %[1]s")
+				}
+				if leaf.generic {
+					arg := "%[2]s"
+					if leaf.argAlias {
+						arg = "b_" + n
+						helpers = append(helpers, "type b_"+n+" = %[2]s")
+					}
+					typ = "g_" + n + "[" + arg + "]"
+					helpers = append(helpers, "type g_"+n+"[T any] struct{}", "func (g_"+n+"[T]) Login(password string) {}")
 				}
 				for level, w := range chain {
 					if w.key && !comparable {
@@ -1135,9 +1213,9 @@ func TestStringCredentialScannerWrappers(t *testing.T) {
 	const shared = "package g\n\ntype Box[T any] struct{ V T }\n\ntype Hook[T any] func()\n\n" +
 		"type HookS[T any] func(user string)\n\ntype AHook[T any] = func()\n\n" +
 		"type AHookS[T any] = func(user string)\n\ntype R[T any] struct{}\n\ntype Recv struct{}\n\n"
-	scan := func(leaf string) map[string]int {
+	scan := func(leaf, arg string) map[string]int {
 		t.Helper()
-		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": shared + fmt.Sprintf(body.String(), leaf)}))
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": shared + fmt.Sprintf(body.String(), leaf, arg)}))
 		if err != nil {
 			t.Fatalf("scan fixture: %v", err)
 		}
@@ -1171,11 +1249,11 @@ func TestStringCredentialScannerWrappers(t *testing.T) {
 		}
 		return index
 	}
-	before, after := byDecl(scan("int")), byDecl(scan("string"))
+	before, after := byDecl(scan("int", "int")), byDecl(scan("string", "bool"))
 	for i, name := range names {
 		n := fmt.Sprint(i)
 		if diffSiteCounts(before[n], after[n]) == "" {
-			t.Errorf("%s (#%s): the leaf became a string, its entries did not change", name, n)
+			t.Errorf("%s (#%s): the leaf changed, its entries did not", name, n)
 		}
 	}
 }
@@ -1684,7 +1762,8 @@ func scanBuildSignatures(root string, build scanBuild) (map[string]int, map[stri
 		sort.Strings(next)
 		for _, key := range next {
 			n := scan.reached[key]
-			scan.methods(scan.rel(n.Obj().Pos()), n.Obj().Name(), n)
+			// An instantiated type is named with its type arguments.
+			scan.methods(scan.rel(n.Obj().Pos()), n.Obj().Name()+scan.canonArgs(n), n)
 		}
 	}
 
@@ -2198,7 +2277,7 @@ func (s *signatureScan) reach(t types.Type) {
 	if !ok || !s.inRoot(n.Obj()) || s.listed(n) {
 		return
 	}
-	key := types.TypeString(n, nil)
+	key := s.canon(n) // two spellings of one instance are one
 	if s.reached[key] != nil {
 		return
 	}
@@ -2300,7 +2379,7 @@ func (s *signatureScan) methods(rel, name string, t types.Type) {
 		set = types.NewMethodSet(types.NewPointer(t))
 	}
 	n, _ := t.(*types.Named)
-	own := n != nil && name == n.Obj().Name() && rel == s.rel(n.Obj().Pos())
+	own := n != nil && name == n.Obj().Name()+s.canonArgs(n) && rel == s.rel(n.Obj().Pos())
 	for i := range set.Len() {
 		sel := set.At(i)
 		m, ok := sel.Obj().(*types.Func)
@@ -2310,10 +2389,16 @@ func (s *signatureScan) methods(rel, name string, t types.Type) {
 		key := rel + ":" + name + "." + m.Name()
 		from := receiver(m)
 		switch {
-		case n != nil && from != nil && from.Origin() == n.Origin():
-			if own {
-				key = s.rel(m.Pos()) + ":" + name + "." + m.Name()
-			}
+		case n != nil && from != nil && from.Origin() == n.Origin() && own:
+			// The type's own method, under its name, which carries its
+			// type arguments.
+			key = s.rel(m.Pos()) + ":" + name + "." + m.Name()
+		case from != nil && from.TypeArgs().Len() > 0:
+			// A method of an instantiated type listed under another
+			// name, an alias, an embedding type or a variable: the
+			// instance it comes from, so that a changed type argument
+			// is a new entry.
+			key += "(" + s.canon(from) + ")"
 		}
 		sig, ok := sel.Type().(*types.Signature)
 		if !ok {
@@ -2323,6 +2408,116 @@ func (s *signatureScan) methods(rel, name string, t types.Type) {
 		s.at = rel + ":" + name
 		s.record(key, sig)
 	}
+}
+
+// canon prints t as types.TypeString does, with every alias resolved at any
+// depth. A method of an instantiated type is keyed by its type arguments
+// printed so, and so is the reached type: two spellings of one type, as
+// client[int] and client[id] for type id = int, are one entry, and a changed
+// alias, type id = bool, is a new one. An alias's definition would not do:
+// it is an entry only when what it stands for holds a string.
+func (s *signatureScan) canon(t types.Type) string {
+	list := func(ts []types.Type, sep string) string {
+		var parts []string
+		for _, x := range ts {
+			parts = append(parts, s.canon(x))
+		}
+		return strings.Join(parts, sep)
+	}
+	switch t := t.(type) {
+	case *types.Alias:
+		return s.canon(types.Unalias(t))
+	case *types.Named:
+		name := t.Obj().Name()
+		if pkg := t.Obj().Pkg(); pkg != nil {
+			name = s.qualifier(pkg) + "." + name
+		}
+		return name + s.canonArgs(t)
+	case *types.Pointer:
+		return "*" + s.canon(t.Elem())
+	case *types.Slice:
+		return "[]" + s.canon(t.Elem())
+	case *types.Array:
+		return fmt.Sprintf("[%d]%s", t.Len(), s.canon(t.Elem()))
+	case *types.Map:
+		return "map[" + s.canon(t.Key()) + "]" + s.canon(t.Elem())
+	case *types.Chan:
+		prefix := map[types.ChanDir]string{types.SendRecv: "chan ", types.SendOnly: "chan<- ", types.RecvOnly: "<-chan "}[t.Dir()]
+		return prefix + "(" + s.canon(t.Elem()) + ")"
+	case *types.Signature:
+		return "func" + s.canonSignature(t)
+	case *types.Struct:
+		var fields []string
+		for i := range t.NumFields() {
+			f := t.Field(i)
+			field := s.canon(f.Type())
+			if !f.Embedded() {
+				field = f.Name() + " " + field
+			}
+			if tag := t.Tag(i); tag != "" {
+				field += " " + strconv.Quote(tag)
+			}
+			fields = append(fields, field)
+		}
+		return "struct{" + strings.Join(fields, "; ") + "}"
+	case *types.Interface:
+		var elems []string
+		for i := range t.NumExplicitMethods() {
+			m := t.ExplicitMethod(i)
+			elems = append(elems, m.Name()+s.canonSignature(m.Signature()))
+		}
+		for i := range t.NumEmbeddeds() {
+			elems = append(elems, s.canon(t.EmbeddedType(i)))
+		}
+		return "interface{" + strings.Join(elems, "; ") + "}"
+	case *types.Union:
+		var terms []string
+		for i := range t.Len() {
+			term := s.canon(t.Term(i).Type())
+			if t.Term(i).Tilde() {
+				term = "~" + term
+			}
+			terms = append(terms, term)
+		}
+		return strings.Join(terms, " | ")
+	case *types.Tuple:
+		var ts []types.Type
+		for i := range t.Len() {
+			ts = append(ts, t.At(i).Type())
+		}
+		return "(" + list(ts, ", ") + ")"
+	}
+	return types.TypeString(t, s.qualifier)
+}
+
+// canonArgs prints the type arguments of n, resolved as canon does, or
+// nothing for a type without them.
+func (s *signatureScan) canonArgs(n *types.Named) string {
+	if n.TypeArgs().Len() == 0 {
+		return ""
+	}
+	var args []string
+	for i := range n.TypeArgs().Len() {
+		args = append(args, s.canon(n.TypeArgs().At(i)))
+	}
+	return "[" + strings.Join(args, ", ") + "]"
+}
+
+// canonSignature prints a signature's parameters and results as canon
+// prints types, without names: a name is not part of the type.
+func (s *signatureScan) canonSignature(sig *types.Signature) string {
+	params := s.canon(sig.Params())
+	if sig.Variadic() {
+		last := sig.Params().At(sig.Params().Len() - 1).Type().(*types.Slice)
+		params = strings.TrimSuffix(params, "[]"+s.canon(last.Elem())+")") + "..." + s.canon(last.Elem()) + ")"
+	}
+	switch sig.Results().Len() {
+	case 0:
+		return params
+	case 1:
+		return params + " " + s.canon(sig.Results().At(0).Type())
+	}
+	return params + " " + s.canon(sig.Results())
 }
 
 // receiver returns the named type that declares m, with its type arguments, or
