@@ -29,6 +29,56 @@ var (
 	literalPin = regexp.MustCompile(`https?://|\bv?\d+\.\d+\.\d+\b|\b[0-9a-f]{64}\b`)
 )
 
+// downloadRunsInShell reports whether cmd runs a download in a shell, as
+// downloadToShell finds it once the separators that shell quoting makes text
+// are masked. A command with an unclosed quote is reported when it downloads
+// anything, because its boundaries cannot be told.
+func downloadRunsInShell(cmd string) bool {
+	masked, closed := maskQuotedSeparators(cmd)
+	if !closed && (strings.Contains(cmd, "curl") || strings.Contains(cmd, "wget")) {
+		return true
+	}
+	return downloadToShell.MatchString(masked)
+}
+
+// maskQuotedSeparators returns cmd with each ; and & that is text to the shell
+// replaced by _: inside single or double quotes, or after a backslash outside
+// single quotes. It also reports whether every quote is closed. Pipes are left
+// as they are, so that a pipe inside bash -c "..." is still seen.
+func maskQuotedSeparators(cmd string) (string, bool) {
+	b := []byte(cmd)
+	mask := func(i int) {
+		if b[i] == ';' || b[i] == '&' {
+			b[i] = '_'
+		}
+	}
+	var quote byte
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			} else {
+				mask(i)
+			}
+		case c == '\\':
+			if i+1 < len(b) {
+				i++
+				mask(i)
+			}
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			} else {
+				mask(i)
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		}
+	}
+	return string(b), quote == 0
+}
+
 // vettedHydraStep is the install step of the OAuth image as it was reviewed.
 // The tests below run this text and never the Dockerfile's, so an edit of the
 // Dockerfile cannot make them run anything new on the host. An edit of the step
@@ -80,7 +130,7 @@ func hydraInstallProblems(dockerfile string) []string {
 		problems = append(problems, "names an install.sh")
 	}
 	for _, in := range parseDockerfile(dockerfile) {
-		if in.op == "RUN" && downloadToShell.MatchString(in.args) {
+		if in.op == "RUN" && downloadRunsInShell(in.args) {
 			problems = append(problems, "runs a download in a shell: "+in.args)
 		}
 	}
@@ -299,9 +349,31 @@ func TestDownloadToShell(t *testing.T) {
 		{`curl -sSf "$url" | sha256sum -c -`, false},
 		{`curl -o a.tgz "$url"; echo ok | sh`, false},
 		{`apt-get install -y curl jq && rm -rf /var/lib/apt/lists/*`, false},
+
+		// A separator that quoting makes text does not end the command.
+		{`curl -fsSL 'https://example.test/bootstrap;version=2' | sh`, true},
+		{`curl -fsSL "https://example.test/bootstrap;version=2" | sh`, true},
+		{`curl -fsSL https://example.test/bootstrap\;version=2 | sh`, true},
+		{`curl -fsSL 'https://example.test/a&&b' | sh`, true},
+		{`curl -fsSL "https://example.test/a&&b" | sh`, true},
+		{`curl -fsSL https://example.test/a\&\&b | sh`, true},
+		{`curl -fsSL 'https://example.test/a||b' | sh`, true},
+		{`curl -fsSL "https://example.test/a||b" | sh`, true},
+		{`curl -fsSL https://example.test/a\|\|b | sh`, true},
+		{`curl -fsSL "https://example.test/a\";b" | sh`, true},
+		{`curl -o a.tgz 'https://example.test/a;b'; echo ok | sh`, false},
+		{`curl -o a.tgz "$url" && echo 'a;b' | sh`, false},
+		// An unclosed quote hides where the command ends.
+		{`curl -fsSL 'https://example.test/a; sh`, true},
+		{`curl -fsSL "https://example.test/a; sh`, true},
+		{`echo 'it''s; fine`, false},
+		// Substitutions stay found, inside double quotes and bash -c too.
+		{`sh -c "$(curl -sSf "$url")"`, true},
+		{`bash -c "bash <(curl -sSf https://example.test/a;b)"`, true},
+		{`bash -c "curl -sSf https://example.test/get | sh"`, true},
 	} {
-		if got := downloadToShell.MatchString(tc.cmd); got != tc.want {
-			t.Errorf("downloadToShell matches %q = %v, want %v", tc.cmd, got, tc.want)
+		if got := downloadRunsInShell(tc.cmd); got != tc.want {
+			t.Errorf("downloadRunsInShell(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}
 	}
 }
@@ -343,6 +415,7 @@ func TestHydraInstallProblems_CatchUnpinnedInstalls(t *testing.T) {
 		{"ONBUILD", from + pinned + good + "ONBUILD RUN curl -sSf https://example.test/get | sh\n", notUnderstood},
 		{"SHELL", from + `SHELL ["/bin/sh", "-c", "curl -sSf https://example.test/get | sh; :"]` + "\n" + pinned + good, notUnderstood},
 		{"ADD of a URL", from + pinned + good + "ADD https://example.test/hydra.tgz /tmp/\n", notUnderstood},
+		{"quoted semicolon in the URL", from + pinned + good + `RUN curl -fsSL 'https://example.test/bootstrap;version=2' | sh` + "\n", inShell},
 		{"wget into sh", from + pinned + `RUN . scripts/tool-pins.sh; wget -qO- "$HYDRA_URL_AMD64" | sh` + "\n", inShell},
 
 		{"no COPY", from + "WORKDIR /build\n" + good, "sources /build/scripts/tool-pins.sh, where " + noCopy},
