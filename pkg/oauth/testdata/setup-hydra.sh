@@ -18,20 +18,20 @@ CLIENT_CC=$(hydra create oauth2-client \
 CLIENT_CC_ID=$(echo "$CLIENT_CC" | jq -r '.client_id')
 echo "Created client credentials client: $CLIENT_CC_ID"
 
-# Create OAuth client for password flow with client_credentials support for OIDC tests
-# This allows testing OIDC discovery and configuration without needing interactive auth
+# Create OAuth client for the OpenID Connect tests that need no user. They get
+# their tokens with the client credentials grant
 CLIENT_PW=$(hydra create oauth2-client \
     --endpoint http://127.0.0.1:4445 \
     --name test-password-client \
     --secret test-password-secret \
-    --grant-type password,refresh_token,client_credentials \
+    --grant-type refresh_token,client_credentials \
     --response-type token \
     --scope "openid,profile,email,offline" \
     --token-endpoint-auth-method client_secret_post \
     --format json)
 
 CLIENT_PW_ID=$(echo "$CLIENT_PW" | jq -r '.client_id')
-echo "Created password flow client: $CLIENT_PW_ID"
+echo "Created OpenID Connect client without a user: $CLIENT_PW_ID"
 
 # Create OAuth client for authorization code flow with PKCE
 CLIENT_AC=$(hydra create oauth2-client \
