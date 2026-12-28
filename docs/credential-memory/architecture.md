@@ -101,10 +101,11 @@ go-auth deliberately does not:
 Some dependencies accept a credential only as a `string`, or keep their own
 copy. Those places are finite. The
 [credential residue register](../security/credential-residues.md) describes
-each one: its cause, how long the plaintext lives and what would remove it. A
-CI test compares the call sites in `pkg/` with a checked-in allow list, which
-gives each site a residue ID or marks it `internal`; see
-[the residue gate](engineering.md#the-residue-gate).
+each one: its cause, how long the plaintext lives and what would remove it. CI
+tests compare each use of `WithBytes` and `credential.WithTransientString` in
+`pkg/` with a checked-in allow list, which gives it a residue ID or marks it
+`internal`. They also check the strings in the exported API and the rows of the
+register; see [the residue gate](engineering.md#the-residue-gate).
 
 For LDAP binds, the TACACS+ password reply, PAM conversations, PKCS #11 logins
 and YubiCloud requests, go-auth lends the dependency a `string` backed by a heap
