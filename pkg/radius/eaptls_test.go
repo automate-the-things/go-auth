@@ -431,6 +431,11 @@ type fakeEAPTLSServer struct {
 	// a client that refuses the server's certificate on purpose.
 	tolerateHandshakeError bool
 
+	// flightWaits, when set, receives a value each time the server starts
+	// to wait for a client flight it has not yet received. The send never
+	// blocks: a full or nil channel drops the signal.
+	flightWaits chan<- struct{}
+
 	// The last answer sent, replayed when the client retransmits — the RADIUS
 	// server's duplicate-detection cache.
 	lastHandledIdentifier uint8
@@ -915,6 +920,10 @@ func (s *fakeEAPTLSServer) writeToServer(ctx context.Context, payload []byte) {
 // which fails the test; otherwise it takes only what is already queued.
 func (s *fakeEAPTLSServer) captureServerData(ctx context.Context, waitForFlight bool) {
 	if waitForFlight {
+		select {
+		case s.flightWaits <- struct{}{}:
+		default:
+		}
 		select {
 		case record, ok := <-s.serverOut:
 			if !ok {
