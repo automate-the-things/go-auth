@@ -1,3 +1,9 @@
+// Package api puts the go-auth backends behind one Login call.
+//
+// An adapter such as LDAP or OAuth turns an authenticator into a Handler, and
+// a Service tries its named handlers in order. The caller keeps ownership of
+// the authenticators: a Service never closes them. The package logs nothing;
+// the returned error is its only report.
 package api
 
 import (
@@ -24,8 +30,8 @@ import (
 // The implementation should return nil on success or an error on failure.
 //
 // password and otp are BORROWED for the length of the call and either may be
-// nil. A Handler reads them only through the backend it delegates to, must
-// not retain them, and must not destroy them: Service.Login owns them.
+// nil. A Handler must not retain them and must not destroy them: they belong to
+// the caller, which is Service.Login for a login through a Service.
 type Handler interface {
 	Authenticate(ctx context.Context, username string, password, otp enclave.ByteAccess) error
 }
@@ -74,7 +80,8 @@ var (
 	ErrNoBackends = errors.New("api: no authentication backends configured")
 	// ErrInvalidBackend indicates that a configured backend cannot be used: it
 	// has no handler, a nil HandlerFunc, an adapter over a nil authenticator,
-	// no name, or the name of an earlier backend.
+	// no name, or the name of an earlier backend. An adapter over a nil
+	// authenticator also returns it when it is called directly.
 	ErrInvalidBackend = errors.New("api: invalid backend")
 	// ErrBackendNotFound indicates a requested backend name does not exist.
 	ErrBackendNotFound = errors.New("api: requested backend not configured")
@@ -93,7 +100,11 @@ var (
 // It returns ErrNoBackends for an empty list. It returns ErrInvalidBackend,
 // with the backend's index and the reason, for a backend with no handler, a
 // nil HandlerFunc, an adapter over a nil authenticator, an empty name, or a
-// name that an earlier backend has.
+// name that an earlier backend has. The first fault is the one reported. A nil
+// authenticator is an untyped nil or a nil pointer. A nil pointer of the
+// caller's own Handler type is not detected.
+//
+// The list is copied, so a later change to cfg.Backends has no effect.
 func NewService(cfg Config) (*Service, error) {
 	if len(cfg.Backends) == 0 {
 		return nil, ErrNoBackends
@@ -128,12 +139,16 @@ func NewService(cfg Config) (*Service, error) {
 
 // LoginRequest contains the credentials and optional target backend.
 //
+// Username and Password are always required, also for a backend that ignores
+// them. An empty Backend selects every backend, in order.
+//
 // Password and OTP are go-enclave locked memory. Password carries whatever
 // single credential the target backend takes — a password, a PKCS#11 PIN, a
 // TPM authorization value or an OAuth bearer token — and OTP the one-time
 // password for backends that take one. Build them with
 // enclave.NewMemory (which wipes the caller's slice) or, at a boundary
-// that hands out strings, enclave.NewMemory([]byte(s)).
+// that hands out strings, enclave.NewMemory([]byte(s)), which leaves the
+// string itself in memory.
 //
 // Service.Login TAKES OWNERSHIP of both: it destroys them when the attempt
 // completes, whether it succeeds, fails or is refused. Do not use or destroy
@@ -147,6 +162,16 @@ type LoginRequest struct {
 }
 
 // Login attempts authentication using the configured backends.
+//
+// It tries the backend named in req.Backend, or every backend in order when
+// that is empty, and returns nil at the first success. When every one of them
+// fails, it returns their errors joined, each with its backend's name.
+//
+// A nil or empty Service returns ErrNoBackends, an empty username or a password
+// that is nil or destroyed returns ErrMissingCredentials, and an unknown
+// backend name returns ErrBackendNotFound. A nil ctx counts as
+// context.Background(). A ctx that is done before a backend is tried ends the
+// login with the context's error alone.
 //
 // It owns req.Password and req.OTP and destroys them before returning, on
 // every path. Backends borrow them for the length of their attempt. A failed
@@ -262,6 +287,9 @@ func isNil(auth any) bool {
 }
 
 // PAM creates a Handler that delegates to a PAM authenticator.
+// It forwards the username and the password, or the OTP when there is no live
+// password.
+// NewService refuses the Handler when auth is nil.
 func PAM(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("PAM")
@@ -272,6 +300,10 @@ func PAM(auth passwordAuthenticator) Handler {
 }
 
 // RADIUS creates a Handler that delegates to a RADIUS authenticator.
+// It forwards the username and the password, or the OTP when there is no live
+// password.
+// With EAP-TLS, radius.Authenticator ignores the password.
+// NewService refuses the Handler when auth is nil.
 func RADIUS(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("RADIUS")
@@ -282,6 +314,9 @@ func RADIUS(auth passwordAuthenticator) Handler {
 }
 
 // TACACS creates a Handler that delegates to a TACACS+ authenticator.
+// It forwards the username and the password, or the OTP when there is no live
+// password.
+// NewService refuses the Handler when auth is nil.
 func TACACS(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("TACACS")
@@ -292,6 +327,8 @@ func TACACS(auth passwordAuthenticator) Handler {
 }
 
 // LDAP creates a Handler that delegates to an LDAP authenticator.
+// It forwards the username and the password, and ignores the OTP.
+// NewService refuses the Handler when auth is nil.
 func LDAP(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("LDAP")
@@ -302,23 +339,29 @@ func LDAP(auth passwordAuthenticator) Handler {
 }
 
 // OAuth creates a Handler that delegates to an OAuth authenticator.
-// The token should be passed as the password or OTP field.
-// Username is ignored for OAuth token validation.
+// The token is taken from the password, or from the OTP when there is no live
+// password. Service.Login requires a live password, so pass it the token there.
+// The username is forwarded, but oauth.Authenticator ignores it, so a valid
+// token does not prove that it belongs to that user.
+// NewService refuses the Handler when auth is nil.
 func OAuth(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("OAuth")
 	}
-	return HandlerFunc(func(ctx context.Context, _ string, password, otp enclave.ByteAccess) error {
-		// Username is ignored for OAuth - token is validated directly
-		return auth.Authenticate(ctx, "", firstLive(password, otp))
+	return HandlerFunc(func(ctx context.Context, username string, password, otp enclave.ByteAccess) error {
+		return auth.Authenticate(ctx, username, firstLive(password, otp))
 	})
 }
 
 // OTP creates a Handler that delegates to an OTP authenticator.
-// The OTP code should be passed in the OTP field, or the Password field as a fallback.
-// Username is ignored for standalone OTP validation.
+// The code is taken from the OTP, or from the password when there is no live
+// OTP. With neither, the Handler returns ErrMissingOTP.
+// The username is not forwarded, so a valid code does not prove that it belongs
+// to that user.
 // For TOTP, the code is validated against the current time with skew tolerance.
-// For HOTP, the code is validated against the configured counter value.
+// For HOTP, the code is validated against the configured counter value, which
+// the Handler never advances. Use otp.Authenticator.ValidateCounter for HOTP.
+// NewService refuses the Handler when auth is nil.
 func OTP(auth otpAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("OTP")
@@ -333,6 +376,11 @@ func OTP(auth otpAuthenticator) Handler {
 }
 
 // PKCS11 adapts a PIN-based authenticator into a Handler.
+// The PIN is taken from the password, or from the OTP when there is no live
+// password. With neither, the Handler returns ErrMissingPIN.
+// The username is not forwarded, so a valid PIN does not prove that the token
+// belongs to that user.
+// NewService refuses the Handler when auth is nil.
 func PKCS11(auth pinAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("PKCS11")
@@ -347,6 +395,10 @@ func PKCS11(auth pinAuthenticator) Handler {
 }
 
 // YubiKey adapts an OTP-based authenticator into a Handler.
+// It forwards only the OTP, and returns ErrMissingOTP without a live one.
+// The username and the password are not forwarded, so a valid OTP does not prove
+// that the YubiKey belongs to that user.
+// NewService refuses the Handler when auth is nil.
 func YubiKey(auth otpAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("YubiKey")
@@ -359,8 +411,14 @@ func YubiKey(auth otpAuthenticator) Handler {
 	})
 }
 
-// TPM2 adapts a password-based TPM 2.0 authenticator into a Handler.
-// The password is used to authorize unsealing of data from the TPM.
+// TPM2 adapts a TPM 2.0 authenticator into a Handler.
+// The authorization value for the unseal is taken from the password, or from
+// the OTP when there is no live password. With neither, the Handler returns
+// ErrMissingPIN. Whether the TPM verifies the value depends on how the object
+// was sealed.
+// The username is not forwarded, so a success does not prove that the sealed
+// object belongs to that user.
+// NewService refuses the Handler when auth is nil.
 func TPM2(auth pinAuthenticator) Handler {
 	if isNil(auth) {
 		return nilAuthenticatorHandler("TPM2")
