@@ -30,7 +30,9 @@
   followed by network failures on the retries or by the HTTP client's own
   timeout (`Config.Timeout`) while a retry or the 4xx reply itself is read
   (the newest reply decides, across redirects too), a 200 reply that carries
-  an `error`, an invalid, undecodable or oversized document, a 200 reply whose
+  an `error`, an invalid, undecodable or oversized document (also one whose
+  connection breaks after more than 1 MiB, or that declares a longer length
+  and breaks off before it), a 200 reply whose
   gzip data cannot be decoded (a bad header or checksum, corrupt deflate data,
   or a gzip stream that ends early, which cannot be told apart from a broken
   connection), and a context that was canceled or ran out of time now reach
@@ -40,7 +42,8 @@
   than 1 MiB is refused without being parsed. The error matches the
   endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
   `ErrOIDCInvalidUserInfo` or `ErrOIDCDiscoveryFailed`), names the status and
-  says "the reply is too large". Of a reply with an error status, or one that
+  says "the reply is too large", also when the read fails with the byte past
+  the limit. Of a reply with an error status, or one that
   is retried, the first 64 KiB are read ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,
   introspection, userinfo, discovery) names the status, 200 included, also

@@ -137,6 +137,12 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 		return nil, err
 	}
 
+	// A declared length above the limit is refused before the body is read:
+	// the provider announced a reply that is refused in any case, so a
+	// connection that breaks before the limit does not make it transient.
+	if resp.ContentLength > maxReply {
+		return nil, fmt.Errorf("%w: status %d: %w", ErrOIDCDiscoveryFailed, resp.StatusCode, errReplyTooLarge)
+	}
 	body, err := readReply(ErrOIDCDiscoveryFailed, resp.StatusCode, resp.Body)
 	if errors.Is(err, errReplyTooLarge) || malformedCompression(resp, err) {
 		return nil, err // the provider sent it: not a network failure
@@ -184,10 +190,12 @@ func malformedCompression(resp *http.Response, err error) bool {
 // transientDiscoveryError marks a failed fetch that an expired cached document
 // may stand in for: a 5xx reply, a network failure or the HTTP client's own
 // timeout that no reply came before or whose newest earlier reply was a 5xx,
-// or a 200 reply whose plain body breaks off or times out. A 4xx, also one
-// followed by network failures or the client's timeout, an oversized reply
-// and a 200 reply with malformed compressed data are not transient. The newest status comes from the
-// replyRecorder of the request, not from the client's error. Its text and
+// or a 200 reply within the size limit whose plain body breaks off or times
+// out. A 4xx, also one followed by network failures or the client's timeout,
+// an oversized reply (also one whose read failed with its last byte, or one
+// that declares a length above the limit and breaks off before it) and a 200
+// reply with malformed compressed data are not transient. The newest status
+// comes from the replyRecorder of the request, not from the client's error. Its text and
 // errors.Is are those of the error it carries.
 type transientDiscoveryError struct {
 	err error
