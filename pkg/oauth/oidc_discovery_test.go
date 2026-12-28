@@ -7,8 +7,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -375,9 +377,18 @@ func unparsableReply(t *testing.T, reply string) http.HandlerFunc {
 // not valid HTTP while the cached document has expired, with the real default
 // client. It is a fault of the provider: GetUserInfo and ValidateIDToken
 // return the discovery error without the reply's text, also when it is the
-// newest reply before network failures or the client's own timeout, and the
-// expired document's userinfo endpoint gets no request. A refused or broken
-// connection, a timeout and a 5xx still let the expired document stand in.
+// newest reply after a 503, and the expired document's userinfo endpoint gets
+// no request. Such a reply, like a status of 600, is not sent again. A refused
+// or broken connection, a timeout and a 5xx still let the expired document
+// stand in.
+// notSentAgain stands for every request after the first: it fails the test.
+func notSentAgain(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the request was sent again")
+		statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`)(w, r)
+	}
+}
+
 func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 	statusLine := unparsableReply(t, malformedReplySecret+"\r\n\r\n")
 	header := unparsableReply(t, "HTTP/1.1 200 OK\r\n"+malformedReplySecret+"\r\n\r\n")
@@ -390,19 +401,20 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 		refused  bool // discovery goes to a port that refuses connections
 		wantUsed bool
 	}{
-		"malformed status line": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc { return []http.HandlerFunc{statusLine} }},
-		"malformed header line": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc { return []http.HandlerFunc{header} }},
-		"headers above the limit": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
-			return []http.HandlerFunc{largeHeaders}
+		"malformed status line": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{statusLine, notSentAgain(t)}
+		}},
+		"malformed header line": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{header, notSentAgain(t)}
+		}},
+		"headers above the limit": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{largeHeaders, notSentAgain(t)}
 		}},
 		"503 then malformed": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
 			return []http.HandlerFunc{unavailable, statusLine}
 		}},
-		"malformed then a hang-up": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
-			return []http.HandlerFunc{statusLine, hangUp(t)}
-		}},
-		"malformed then a stall until the client's timeout": {steps: func(_ *testing.T, done <-chan struct{}) []http.HandlerFunc {
-			return []http.HandlerFunc{header, stallUntil(done)}
+		"600": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{statusReply(600, `{"error":"server_error"}`), notSentAgain(t)}
 		}},
 		"refused connection": {refused: true, wantUsed: true},
 		"a hang-up": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
@@ -485,6 +497,61 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// clientFunc is an HTTPClient made of a function.
+type clientFunc func(*http.Request) (*http.Response, error)
+
+func (f clientFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+// TestDiscoveryExpiredCache_StatusBeforeAConnectionFailure covers a discovery
+// request whose newest reply was status before a failure of the connection
+// ended it. The expired document stands in after no reply, a 5xx and a
+// redirect that was followed; a 429, another 4xx and a status from 600 to 999
+// reach the caller.
+func TestDiscoveryExpiredCache_StatusBeforeAConnectionFailure(t *testing.T) {
+	const issuer = "http://provider.test"
+	for status, wantUsed := range map[int]bool{
+		0: true, 302: true, 500: true, 503: true, 599: true,
+		404: false, 429: false, 600: false, 999: false,
+	} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			failure := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+			dc := newDiscoveryClient(clientFunc(func(req *http.Request) (*http.Response, error) {
+				if status != 0 {
+					recordReply(req.Context(), status, "status "+strconv.Itoa(status))
+				}
+				if status >= 300 && status <= 399 {
+					recordFollowed(req.Context()) // the redirect's target failed
+				}
+				return nil, failure
+			}), &OIDCConfig{Enabled: true})
+			expired := &OIDCDiscoveryConfig{
+				Issuer:                           issuer,
+				AuthorizationEndpoint:            issuer + "/authorize",
+				TokenEndpoint:                    issuer + "/token",
+				JWKSUri:                          issuer + "/jwks",
+				ResponseTypesSupported:           []string{"code"},
+				SubjectTypesSupported:            []string{"public"},
+				IDTokenSigningAlgValuesSupported: []string{"RS256"},
+				FetchedAt:                        time.Now().Add(-48 * time.Hour),
+			}
+			if err := dc.SetDiscovery(expired); err != nil {
+				t.Fatalf("SetDiscovery() failed: %v", err)
+			}
+
+			doc, err := dc.getDiscovery(context.Background(), issuer)
+			if wantUsed {
+				if err != nil || doc != expired {
+					t.Errorf("getDiscovery() = %v, %v, want the expired document", doc, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrOIDCDiscoveryFailed) || !errors.Is(err, failure) {
+				t.Errorf("getDiscovery() = %v, %v, want ErrOIDCDiscoveryFailed and the failure", doc, err)
+			}
+		})
 	}
 }
 

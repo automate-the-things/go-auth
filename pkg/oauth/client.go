@@ -128,15 +128,23 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			// Recorded before the reply is drained or returned, so that a
 			// timeout while its body is read does not lose its status.
 			recordReply(ctx, resp.StatusCode, fmt.Sprintf("status %d", resp.StatusCode))
-		} else if err != nil && !requestEnded(req) && !transportFailure(err) {
-			// Not a failure of the connection, nor the end of the request:
-			// the provider sent bytes that are not a valid HTTP reply.
-			recordMalformed(ctx)
 		}
-		if err == nil && !shouldRetry(resp) {
+		if err != nil {
+			// Only a known failure of the connection is tried again. Any
+			// other error that does not end the request means that the
+			// provider sent bytes that are not a valid HTTP reply: it may
+			// have handled the request, so it is not sent again.
+			ended, connection := requestEnded(req), transportFailure(err)
+			if !ended && !connection {
+				recordMalformed(ctx)
+			}
+			if ended || !connection {
+				return resp, err
+			}
+		} else if !shouldRetry(resp) {
 			return resp, nil
 		}
-		if attempt == maxAttempts || !canReplay || !usable || (err != nil && ctx.Err() != nil) {
+		if attempt == maxAttempts || !canReplay || !usable {
 			return resp, err
 		}
 		if resp != nil {
@@ -420,5 +428,11 @@ func shouldRetry(resp *http.Response) bool {
 	}
 
 	// Retry on server errors (5xx) and rate limiting (429)
-	return resp.StatusCode == 429 || resp.StatusCode >= 500
+	return resp.StatusCode == http.StatusTooManyRequests || serverError(resp.StatusCode)
+}
+
+// serverError reports whether status is a 5xx. net/http accepts any status
+// of three digits, and one from 600 to 999 is not a server error.
+func serverError(status int) bool {
+	return status >= 500 && status <= 599
 }

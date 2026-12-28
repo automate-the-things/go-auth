@@ -28,12 +28,13 @@
 - `pkg/oauth`: when the cached discovery document has expired, it stands in
   for a failed fetch only after a known failure of the connection (refused
   or broken, a host name that cannot be resolved, a timeout, or a TLS
-  failure) or a 5xx; any other failure reaches the callers of `GetUserInfo`
-  and `ValidateIDToken`. Among them: a 4xx or a reply that is not valid HTTP
-  (a malformed status line or header, or headers above the transport's
-  limit), also one followed by network failures on the retries or by the
-  HTTP client's own timeout (`Config.Timeout`) while a retry or the 4xx
-  reply itself is read (the newest reply decides, across redirects too), a
+  failure) or a status from 500 to 599; any other failure reaches the
+  callers of `GetUserInfo` and `ValidateIDToken`. Among them: a reply that
+  is not valid HTTP (a malformed status line or header, or headers above the
+  transport's limit), also after a 5xx; a 4xx (429 included) or a status
+  from 600 to 999, also one followed by network failures or by the HTTP
+  client's own timeout (`Config.Timeout`) while the reply itself is read
+  (the newest reply decides, across redirects too), a
   200 reply that carries an `error`, an invalid, undecodable or oversized
   document (also one whose connection breaks after more than 1 MiB, or that
   declares a longer length and breaks off before it), a 200 reply whose gzip
@@ -78,6 +79,12 @@
 - `pkg/oauth`: a request that is retried after a network error, a 5xx or a 429
   is sent with its full body, and a context that ends during the wait ends the
   call at once ([#133]).
+- `pkg/oauth`: only a known failure of the connection, a 429 and a status
+  from 500 to 599 are tried again. A reply that is not valid HTTP (a
+  malformed status line or header, or headers above the transport's limit)
+  ends the call after one attempt, since the provider may have handled the
+  request: a refresh grant, for one, is not sent twice. A status from 600 to
+  999, which Go accepts, is no longer taken for a 5xx ([#133]).
 - `pkg/oauth`: when the retries run out, the error carries the provider's last
   status instead of `http: Handler timeout`. When the last attempts fail in
   the network or by the HTTP client's own timeout after a provider reply, the

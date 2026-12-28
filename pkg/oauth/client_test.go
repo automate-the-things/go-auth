@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -723,6 +724,93 @@ func nextCause(err error) error {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// TestRefreshToken_SubmissionsAfterAFailedReply counts the submissions of a
+// refresh grant with the real default client. A reply that is not valid HTTP
+// may come from a provider that handled the grant, so the grant is sent once;
+// a connection that closes without a reply is tried again.
+func TestRefreshToken_SubmissionsAfterAFailedReply(t *testing.T) {
+	const maxHeaders = 64 << 10 // the client reads at most this many bytes of headers
+	cases := map[string]struct {
+		reply func(t *testing.T) http.HandlerFunc
+		want  int32
+	}{
+		"malformed status line": {func(t *testing.T) http.HandlerFunc {
+			return rawReply(t, redirectSecret+"\r\n\r\n")
+		}, 1},
+		"malformed header": {func(t *testing.T) http.HandlerFunc {
+			return rawReply(t, "HTTP/1.1 200 OK\r\n"+redirectSecret+"\r\n\r\n")
+		}, 1},
+		"headers above the limit": {func(t *testing.T) http.HandlerFunc {
+			return rawReply(t, "HTTP/1.1 200 OK\r\nX-Pad: "+strings.Repeat("a", maxHeaders+8<<10)+"\r\n\r\n")
+		}, 1},
+		"a connection closed without a reply": {hangUp, 3},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var grants atomic.Int32
+				reply := tt.reply(t)
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					// Reading the whole form first keeps the client from
+					// failing on its write before it reads the reply.
+					if err := r.ParseForm(); err != nil {
+						t.Errorf("ParseForm() failed: %v", err)
+					}
+					if r.PostForm.Get("grant_type") == "refresh_token" && r.PostForm.Get("refresh_token") == "refresh-token-5d1e" {
+						grants.Add(1)
+					}
+					reply(w, r)
+				}))
+				client := newDefaultHTTPClient(bubbleTimeout, nil, false)
+				connectInMemory(client, server)
+				baseTransport(client).MaxResponseHeaderBytes = maxHeaders
+				handler := newFlowHandler(&Config{
+					Provider:     newTestProvider("http://127.0.0.1/auth", "http://127.0.0.1/token"),
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+				}, client)
+
+				if _, err := handler.refreshToken(context.Background(), sealedForTest(t, "refresh-token-5d1e")); err == nil {
+					t.Fatal("refreshToken() error = nil, want the failure")
+				}
+				if n := grants.Load(); n != tt.want {
+					t.Errorf("the provider got the grant %d times, want %d", n, tt.want)
+				}
+			})
+		})
+	}
+}
+
+// TestRetryTransport_RetriedStatuses checks which statuses are tried again: a
+// 429 and a status from 500 to 599 are; any other status, 600 to 999
+// included, is not.
+func TestRetryTransport_RetriedStatuses(t *testing.T) {
+	for status, want := range map[int]int{200: 1, 404: 1, 429: 3, 500: 3, 599: 3, 600: 1, 999: 1} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				transport := &retryTransport{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					attempts++
+					return &http.Response{StatusCode: status, Body: http.NoBody, Request: r}, nil
+				})}
+				req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://provider.test/token", strings.NewReader("grant_type=refresh_token"))
+				if err != nil {
+					t.Fatalf("NewRequestWithContext() failed: %v", err)
+				}
+				resp, err := transport.RoundTrip(req)
+				if err != nil || resp.StatusCode != status {
+					t.Fatalf("RoundTrip() = %v, %v, want status %d", resp, err, status)
+				}
+				resp.Body.Close()
+				if attempts != want {
+					t.Errorf("status %d made %d attempts, want %d", status, attempts, want)
+				}
+			})
+		})
+	}
+}
 
 // TestRoundTrip_ContextEndsDuringBackoff ends the context 20 ms after the
 // first 503, while the 100 ms backoff runs. The bubble's clock moves only

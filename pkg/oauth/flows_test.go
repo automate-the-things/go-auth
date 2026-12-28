@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -741,7 +743,7 @@ func TestExchangeToken_EscapedCodeInAnErrorStatus(t *testing.T) {
 // the 429 and its code, and the network error stays reachable.
 func TestExchangeToken_NetworkFailuresAfterA429(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		netErr := errors.New("connection refused")
+		netErr := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 		attempts := 0
 		httpClient := &defaultHTTPClient{client: &http.Client{Transport: &retryTransport{
 			base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
