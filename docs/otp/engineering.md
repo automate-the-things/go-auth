@@ -1,6 +1,6 @@
 # OTP: engineering
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Import path: `github.com/jeremyhahn/go-auth/pkg/otp`. Enclave types come from
@@ -67,9 +67,12 @@ otpauth://totp/MyApp:user@example.com?algorithm=SHA1&digits=6&issuer=MyApp&perio
   already destroyed the seed. Two authenticators need two enclaves.
 - `Authenticate` and `ValidateCounter` borrow the code; the caller destroys it.
 - `Close` waits for calls in flight, wipes the seed and is idempotent. Its error
-  can match `enclave.ErrReleasedWithoutWipe`.
-- After `Close`, every operation that needs the seed fails with an error
-  matching `enclave.ErrEnclaveDestroyed`.
+  is the enclave's, such as `enclave.ErrReleasedWithoutWipe`. A second `Close`
+  returns nil even if the first one failed.
+- After `Close`, `Authenticate`, `ValidateCounter`, `Generate` and
+  `ProvisioningURI` return `ErrClosed` before they check anything else.
+- Use only an `Authenticator` from `NewAuthenticator`. The zero value has no
+  seed: it accepts no code, and its `ProvisioningURI` panics.
 - The context is checked once, on entry. A nil context is treated as
   `context.Background()`.
 - An `Authenticator` is safe for concurrent use.
@@ -80,18 +83,21 @@ Match with `errors.Is`.
 
 | Error | Meaning |
 |---|---|
-| `ErrInvalidCode` | The code is wrong, missing or unreadable, or the authenticator is closed |
+| `ErrInvalidCode` | The code is wrong or missing, or the code or the seed cannot be read |
 | `ErrMissingCode` | No code, or a destroyed one. Joined with `ErrInvalidCode` |
 | `ErrInvalidConfig` | Bad `Config`, undecodable seed, nil seed in `EncodeSecret`, a colon in `Issuer` or `AccountName` in `ProvisioningURI`, or `ValidateCounter` on TOTP |
 | `ErrFIPSUnsupported` | Refused under FIPS. From the constructor it also matches `ErrInvalidConfig` |
 | `ErrCounterRequired` | `Generate` on HOTP without a counter |
+| `ErrClosed` | Method other than `Close` called after `Close`. Never joined with `ErrInvalidCode` |
 | `ErrNilAuthenticator` | Method called on a nil `*Authenticator` |
 | `ErrExpiredCode` | Declared, but never returned. A code outside the window is `ErrInvalidCode` |
 
 `GenerateProtectedSecret`, `DecodeSeed`, `EncodeSecret` and `ProvisioningURI`
 allocate locked memory. They return an error matching
 `enclave.ErrLockedMemoryUnavailable` when memory cannot be locked. There is no
-fallback to ordinary memory. A canceled context is returned as the context's own
+fallback to ordinary memory. A seed that was already destroyed matches
+`enclave.ErrEnclaveDestroyed`; `NewAuthenticator` joins it with
+`ErrInvalidConfig`. A canceled context is returned as the context's own
 error.
 
 ## FIPS
@@ -120,8 +126,9 @@ The package emits no logs or metrics. The returned error is the only signal.
 
 Record the user, the outcome and the time of each attempt, and count failures
 per user: the package does not limit attempts. `ErrInvalidCode` also covers a
-missing code and a closed authenticator. Test for `ErrMissingCode` and
-`enclave.ErrEnclaveDestroyed` first to keep those out of the failure count.
+missing or destroyed code. Test for `ErrMissingCode` and
+`enclave.ErrEnclaveDestroyed` first to keep those out of the failure count. A
+closed authenticator returns `ErrClosed`, which is not a failed attempt.
 
 Never log what `Generate`, `EncodeSecret` or `ProvisioningURI` return. The first
 is a live code and the other two contain the seed.
@@ -146,8 +153,10 @@ is a live code and the other two contain the seed.
 - Validation window: `TestValidateTOTPSkewWindow`,
   `TestValidateTOTPWindowNearEpoch`.
 - Ownership: `TestNewAuthenticatorTakesOwnership`,
-  `TestCloseDuringAuthentication`, `TestClosedAuthenticatorFailsClosed`,
-  `TestSubmittedCodeIsBorrowed`.
+  `TestDestroyedSeedFailsClosed`, `TestSubmittedCodeIsBorrowed`.
+- Close: `TestClose_AuthenticateReturnsErrClosed`,
+  `TestClose_SeedMethodsReturnErrClosed`, `TestClose_Idempotent`,
+  `TestClose_ConcurrentAuthenticate`, `TestClose_WaitsForAuthenticate`.
 
 ## References
 

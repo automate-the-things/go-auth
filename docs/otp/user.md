@@ -1,6 +1,6 @@
 # OTP: user guide
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Add authenticator-app codes (TOTP) or counter-based codes (HOTP) to your
@@ -219,7 +219,8 @@ reads the code from `Password`, and shows how to require a password as well.
 | HOTP worked, then stopped | The counter was not stored, or the device is ahead |
 | `ErrFIPSUnsupported` | FIPS is enforced and the enrollment uses SHA-1, names no algorithm, or has a seed under 14 bytes |
 | `ErrLockedMemoryUnavailable` | The locked-memory limit is too low; see [credential memory](../credential-memory/user.md#operational-requirements) |
-| `ErrEnclaveDestroyed` | The authenticator was closed, or a seed or code was used after it was destroyed. If `ErrMissingCode` is also present, it is the code |
+| `ErrClosed` | The authenticator was used after `Close`. It says nothing about the code |
+| `ErrEnclaveDestroyed` | A seed or code was used after it was destroyed. If `ErrMissingCode` is also present, it is the code |
 | `ErrInvalidConfig` from `ProvisioningURI` | The issuer or the account name contains a colon |
 | `ErrInvalidConfig` from `DecodeSeed` | The stored seed is empty, has an impossible length or is not clean base32; remove spaces inside it |
 

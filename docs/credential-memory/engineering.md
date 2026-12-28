@@ -119,8 +119,7 @@ return the sentinel alone:
 
 | Package | `Close` waits for | A later call fails with |
 |---|---|---|
-| `pkg/ldap`, `pkg/radius`, `pkg/tacacs`, `pkg/yubikey` | calls in flight | `ErrClosed` |
-| `pkg/otp` | borrows of the seed | an error matching `enclave.ErrEnclaveDestroyed` |
+| `pkg/ldap`, `pkg/otp`, `pkg/radius`, `pkg/tacacs`, `pkg/yubikey` | calls in flight | `ErrClosed` |
 | `pkg/oauth` | borrows of the enclaves it destroys | depends on the call; see below |
 
 In `pkg/oauth`, a request that needs the client secret fails with

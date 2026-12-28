@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -57,22 +58,33 @@ const defaultAlgorithm = AlgorithmSHA1
 
 // Common errors returned by the OTP authenticator.
 var (
-	// ErrInvalidCode indicates the provided OTP code is invalid.
+	// ErrInvalidCode indicates the code was not accepted: it is wrong, outside
+	// the validation window or missing, or the code or the seed could not be
+	// read. In the last two cases it comes joined with the cause.
 	ErrInvalidCode = errors.New("otp: invalid code")
-	// ErrInvalidConfig indicates the configuration is invalid.
+	// ErrInvalidConfig indicates the configuration is invalid. It is also
+	// returned by DecodeSeed for text that is not a base32 seed, by
+	// EncodeSecret for a nil seed, by ProvisioningURI for a name with a colon,
+	// and by ValidateCounter on a TOTP authenticator.
 	ErrInvalidConfig = errors.New("otp: invalid configuration")
-	// ErrExpiredCode indicates the OTP code has expired (TOTP only).
+	// ErrExpiredCode is declared, but nothing in this package returns it. A
+	// TOTP code outside the validation window is refused with ErrInvalidCode.
 	ErrExpiredCode = errors.New("otp: code expired")
-	// ErrNilAuthenticator indicates a nil authenticator was used.
+	// ErrNilAuthenticator indicates a method was called on a nil
+	// *Authenticator.
 	ErrNilAuthenticator = errors.New("otp: authenticator is nil")
 	// ErrCounterRequired indicates Generate was called on an HOTP
 	// authenticator without a counter.
 	ErrCounterRequired = errors.New("otp: counter required for HOTP generation")
 	// ErrMissingCode indicates Authenticate or ValidateCounter was called
-	// without a live code enclave. It always comes joined with
+	// with a nil or destroyed code enclave. It always comes joined with
 	// ErrInvalidCode, and a destroyed code also matches
 	// enclave.ErrEnclaveDestroyed.
 	ErrMissingCode = errors.New("otp: code must not be empty")
+	// ErrClosed indicates the authenticator has been closed and its seed
+	// destroyed. It says nothing about the code, so it never comes with
+	// ErrInvalidCode.
+	ErrClosed = errors.New("otp: authenticator is closed")
 )
 
 // Config holds OTP authenticator configuration.
@@ -84,10 +96,9 @@ type Config struct {
 	// DecodeSeed from a stored base32 seed.
 	//
 	// NewAuthenticator TAKES OWNERSHIP of the seed on every return path,
-	// success or failure, the same contract enclave.NewMemory has for
-	// its input: on success the authenticator destroys it in Close, and on
-	// failure NewAuthenticator destroys it before returning. Two authenticators
-	// over the same key therefore need two enclaves.
+	// success or failure: on success the authenticator destroys it in Close,
+	// and on failure NewAuthenticator destroys it before returning. Two
+	// authenticators over the same key therefore need two enclaves.
 	Seed enclave.ByteAccess
 	// Issuer is the name of the issuing organization (e.g., "MyApp").
 	// ProvisioningURI refuses one that contains a colon.
@@ -101,7 +112,9 @@ type Config struct {
 	// Period specifies the time step in seconds for TOTP.
 	// Default: 30
 	Period uint
-	// Counter specifies the initial counter value for HOTP.
+	// Counter is the HOTP counter that Authenticate checks a code against and
+	// that ProvisioningURI carries as the initial value. The authenticator
+	// never advances it; use ValidateCounter with a counter you store.
 	// Default: 0
 	Counter uint64
 	// Algorithm specifies the hash algorithm to use.
@@ -113,7 +126,8 @@ type Config struct {
 	// the current time for TOTP validation (tolerance for clock skew).
 	// It may not exceed 10: a wider window keeps every code valid for longer,
 	// and costs an HMAC per step. RFC 6238 §5.2 asks for the smallest window a
-	// deployment can tolerate.
+	// deployment can tolerate. The limit is checked for both types. Zero means
+	// the default, so a window of only the current step cannot be configured.
 	// Default: 1
 	Skew uint
 }
@@ -177,19 +191,30 @@ func (c Config) validate() error {
 	return nil
 }
 
-// Authenticator validates OTP codes.
+// Authenticator generates and validates OTP codes. Create one with
+// NewAuthenticator. The zero value holds no seed and must not be used: it
+// accepts no code, and its ProvisioningURI panics.
+//
 // It is safe for concurrent use, including Close against in-flight calls:
-// Close waits for every borrow of the seed to end before wiping it.
+// Close waits for every call that has started before it wipes the seed.
 type Authenticator struct {
 	cfg Config
 	// seed is the shared key, owned by the authenticator. Every derivation
 	// borrows it through WithBytes for exactly as long as one HMAC takes; no
 	// plaintext copy is held anywhere in the type.
 	seed enclave.ByteAccess
+	// lifecycle orders Close against in-flight calls: every exported method
+	// holds the read lock for its whole length and Close takes the write lock,
+	// so a call either finishes with the live seed or returns ErrClosed. The
+	// unexported methods run under the caller's lock and never take it again.
+	lifecycle sync.RWMutex
+	closed    bool // guarded by lifecycle
 }
 
 // NewAuthenticator creates a new OTP authenticator.
-// The configuration is validated and an error is returned if invalid.
+// A refused configuration returns an error matching ErrInvalidConfig. It also
+// matches enclave.ErrEnclaveDestroyed if the seed was already destroyed, and
+// ErrFIPSUnsupported if FIPS 140-only mode is the reason.
 //
 // It takes ownership of cfg.Seed on every return path: the seed is destroyed
 // here if the configuration is refused, and by Close otherwise. The caller
@@ -221,22 +246,39 @@ func NewAuthenticator(cfg Config) (auth *Authenticator, err error) {
 
 // Close destroys the seed the authenticator owns: the locked pages are wiped
 // and released, and every later Generate, Authenticate, ValidateCounter and
-// ProvisioningURI fails with an error matching enclave.ErrEnclaveDestroyed.
-// It waits for in-flight calls to finish with the seed, and is idempotent.
+// ProvisioningURI returns ErrClosed. It waits for in-flight calls to return,
+// and is idempotent: a second Close does nothing and returns nil, even if the
+// first one returned an error.
 //
-// The error is go-enclave's teardown report: nil for an ordinary release, or
-// enclave.ErrReleasedWithoutWipe when a sandbox denied the mprotect the wipe
-// needs and the pages had to be unmapped without it.
+// The error is go-enclave's teardown report: nil for an ordinary release, and
+// for example enclave.ErrReleasedWithoutWipe when a sandbox denied the mprotect
+// the wipe needs and the pages had to be unmapped without it. The enclave
+// package documents the others under NewMemory. Close on a nil authenticator
+// returns ErrNilAuthenticator.
 func (a *Authenticator) Close() error {
 	if a == nil {
 		return ErrNilAuthenticator
 	}
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	if a.closed {
+		return nil
+	}
+	a.closed = true
 	return credential.Destroy(a.seed)
 }
 
 // Authenticate validates an OTP code.
 // For TOTP, it validates against the current time with skew tolerance.
-// For HOTP, it validates against the configured counter value.
+// For HOTP, it validates against Config.Counter, which never advances; use
+// ValidateCounter to move a stored counter forward.
+//
+// It returns nil if the code is accepted. A refused code is ErrInvalidCode,
+// joined with ErrMissingCode if the code is nil or destroyed, or with the cause
+// if the code or the seed cannot be read. A nil authenticator returns
+// ErrNilAuthenticator and a closed one ErrClosed, before anything else is
+// checked. The context is checked once, before the code, and its error is
+// returned as it is; a nil context is treated as context.Background().
 //
 // The code is a credential for its validity window, so it arrives in an
 // enclave like every other credential. It is BORROWED: compared in constant
@@ -244,6 +286,12 @@ func (a *Authenticator) Close() error {
 func (a *Authenticator) Authenticate(ctx context.Context, code enclave.ByteAccess) error {
 	if a == nil {
 		return ErrNilAuthenticator
+	}
+
+	a.lifecycle.RLock()
+	defer a.lifecycle.RUnlock()
+	if a.closed {
+		return ErrClosed
 	}
 
 	if ctx == nil {
@@ -264,13 +312,22 @@ func (a *Authenticator) Authenticate(ctx context.Context, code enclave.ByteAcces
 	return a.authenticateHOTP(code, a.cfg.Counter)
 }
 
-// ValidateCounter validates an HOTP code and returns the new counter value.
-// This method is only valid for HOTP authenticators.
+// ValidateCounter validates an HOTP code at counter and returns counter+1.
 // The returned counter should be stored and used for the next validation.
-// The code is BORROWED, as in Authenticate.
+// On any error it returns 0, which must not be stored.
+//
+// This method is only valid for HOTP authenticators: on a TOTP one it returns
+// ErrInvalidConfig. The other errors, the context and the BORROWED code are as
+// in Authenticate.
 func (a *Authenticator) ValidateCounter(ctx context.Context, code enclave.ByteAccess, counter uint64) (uint64, error) {
 	if a == nil {
 		return 0, ErrNilAuthenticator
+	}
+
+	a.lifecycle.RLock()
+	defer a.lifecycle.RUnlock()
+	if a.closed {
+		return 0, ErrClosed
 	}
 
 	if ctx == nil {
@@ -296,11 +353,21 @@ func (a *Authenticator) ValidateCounter(ctx context.Context, code enclave.ByteAc
 }
 
 // Generate generates an OTP code.
-// For TOTP, it generates the code for the current time.
-// For HOTP, a counter value must be provided.
+// For TOTP, it generates the code for the current time and ignores counter.
+// For HOTP, a counter value must be provided, or it returns ErrCounterRequired;
+// only the first value is used, and Config.Counter is not.
+//
+// A closed authenticator returns ErrClosed. The code is returned as a string,
+// which cannot be wiped; do not log it.
 func (a *Authenticator) Generate(counter ...uint64) (string, error) {
 	if a == nil {
 		return "", ErrNilAuthenticator
+	}
+
+	a.lifecycle.RLock()
+	defer a.lifecycle.RUnlock()
+	if a.closed {
+		return "", ErrClosed
 	}
 
 	if a.cfg.Type == TypeTOTP {
@@ -370,7 +437,8 @@ func (a *Authenticator) authenticateHOTP(code enclave.ByteAccess, counter uint64
 // ProvisioningURI returns the otpauth:// URI for QR code generation, in the
 // Google Authenticator Key URI Format:
 //
-//	otpauth://TYPE/ISSUER:ACCOUNT?secret=BASE32&issuer=ISSUER&algorithm=…&digits=…&period=…|counter=…
+//	otpauth://totp/ISSUER:ACCOUNT?algorithm=…&digits=…&issuer=ISSUER&period=…&secret=BASE32
+//	otpauth://hotp/ISSUER:ACCOUNT?algorithm=…&counter=…&digits=…&issuer=ISSUER&secret=BASE32
 //
 // The URI necessarily carries the seed — that is what enrollment is — so it
 // is built from EncodeSecret and inherits its residue: the returned string is
@@ -380,27 +448,26 @@ func (a *Authenticator) authenticateHOTP(code enclave.ByteAccess, counter uint64
 // read, because a URI without a usable seed still looks like an enrollment.
 //
 // A colon in Issuer or AccountName is refused with ErrInvalidConfig: the format
-// separates the two with one, so the label would be ambiguous. After Close that
-// error also matches enclave.ErrEnclaveDestroyed.
+// separates the two with one, so the label would be ambiguous. A closed
+// authenticator returns ErrClosed.
 func (a *Authenticator) ProvisioningURI() (string, error) {
 	if a == nil {
 		return "", ErrNilAuthenticator
 	}
 
+	a.lifecycle.RLock()
+	defer a.lifecycle.RUnlock()
+	if a.closed {
+		return "", ErrClosed
+	}
+
 	// Checked here and not in NewAuthenticator: the names matter only to the
 	// label, and accounts already enrolled must still be able to log in.
-	var labelErr error
 	if strings.Contains(a.cfg.Issuer, ":") {
-		labelErr = fmt.Errorf("%w: issuer must not contain a colon", ErrInvalidConfig)
-	} else if strings.Contains(a.cfg.AccountName, ":") {
-		labelErr = fmt.Errorf("%w: account name must not contain a colon", ErrInvalidConfig)
+		return "", fmt.Errorf("%w: issuer must not contain a colon", ErrInvalidConfig)
 	}
-	if labelErr != nil {
-		// The liveness check reads no seed bytes; it keeps the Close contract.
-		if !credential.Alive(a.seed) {
-			return "", fmt.Errorf("%w: %w", labelErr, enclave.ErrEnclaveDestroyed)
-		}
-		return "", labelErr
+	if strings.Contains(a.cfg.AccountName, ":") {
+		return "", fmt.Errorf("%w: account name must not contain a colon", ErrInvalidConfig)
 	}
 
 	v := url.Values{}
