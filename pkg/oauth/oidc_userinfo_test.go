@@ -745,13 +745,13 @@ func TestUserInfoClient_GetUserInfoEndpoint(t *testing.T) {
 
 		client := newUserInfoClient(http.DefaultClient, config, nil)
 
-		url, err := client.getUserInfoEndpoint(context.Background(), "https://example.com")
+		url, fromDiscovery, err := client.getUserInfoEndpoint(context.Background(), "https://example.com")
 		if err != nil {
 			t.Fatalf("getUserInfoEndpoint() error = %v", err)
 		}
 
-		if url != "https://provider.com/userinfo" {
-			t.Errorf("getUserInfoEndpoint() = %s, want https://provider.com/userinfo", url)
+		if url != "https://provider.com/userinfo" || fromDiscovery {
+			t.Errorf("getUserInfoEndpoint() = %s, %v, want https://provider.com/userinfo, false", url, fromDiscovery)
 		}
 	})
 
@@ -783,13 +783,13 @@ func TestUserInfoClient_GetUserInfoEndpoint(t *testing.T) {
 		discoveryClient := newDiscoveryClient(http.DefaultClient, config.OIDC)
 		client := newUserInfoClient(http.DefaultClient, config, discoveryClient)
 
-		url, err := client.getUserInfoEndpoint(context.Background(), server.URL)
+		url, fromDiscovery, err := client.getUserInfoEndpoint(context.Background(), server.URL)
 		if err != nil {
 			t.Fatalf("getUserInfoEndpoint() error = %v", err)
 		}
 
-		if url != "https://example.com/userinfo-from-discovery" {
-			t.Errorf("getUserInfoEndpoint() = %s, want discovery URL", url)
+		if url != "https://example.com/userinfo-from-discovery" || !fromDiscovery {
+			t.Errorf("getUserInfoEndpoint() = %s, %v, want discovery URL, true", url, fromDiscovery)
 		}
 	})
 
@@ -804,7 +804,7 @@ func TestUserInfoClient_GetUserInfoEndpoint(t *testing.T) {
 
 		client := newUserInfoClient(http.DefaultClient, config, nil) // No discovery client
 
-		_, err := client.getUserInfoEndpoint(context.Background(), "https://example.com")
+		_, _, err := client.getUserInfoEndpoint(context.Background(), "https://example.com")
 		if err == nil {
 			t.Error("getUserInfoEndpoint() should error when no endpoint available")
 		}

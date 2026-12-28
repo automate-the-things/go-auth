@@ -67,7 +67,7 @@ func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken enclave.By
 	}
 
 	// Get UserInfo endpoint URL
-	userInfoURL, err := c.getUserInfoEndpoint(ctx, issuer)
+	userInfoURL, fromDiscovery, err := c.getUserInfoEndpoint(ctx, issuer)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken enclave.By
 	}
 
 	// Fetch UserInfo
-	userInfo, err := c.fetchUserInfo(ctx, userInfoURL, accessToken)
+	userInfo, err := c.fetchUserInfo(ctx, userInfoURL, fromDiscovery, accessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +90,10 @@ func (c *userInfoClient) GetUserInfo(ctx context.Context, accessToken enclave.By
 	return userInfo, nil
 }
 
-// fetchUserInfo makes the HTTP request to the UserInfo endpoint.
-func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, accessToken enclave.ByteAccess) (*UserInfo, error) {
+// fetchUserInfo makes the HTTP request to the UserInfo endpoint. fromDiscovery
+// reports that userInfoURL came from the discovery document, a provider's
+// reply: no error text then holds any part of it, as redactURL describes.
+func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, fromDiscovery bool, accessToken enclave.ByteAccess) (*UserInfo, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -107,6 +109,11 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, userInfoURL, nil)
 	if err != nil {
+		if fromDiscovery {
+			// The parser's error quotes the URL.
+			return nil, fmt.Errorf("%w: failed to create request: %w", ErrOIDCUserInfoFailed,
+				&redactedError{text: "the discovery document's userinfo endpoint is not a valid URL", err: err})
+		}
 		return nil, fmt.Errorf("%w: failed to create request: %v", ErrOIDCUserInfoFailed, err)
 	}
 
@@ -123,6 +130,9 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 	// Execute request
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		if fromDiscovery {
+			err = redactURL(err)
+		}
 		return nil, fmt.Errorf("%w: request failed: %w", ErrOIDCUserInfoFailed, err)
 	}
 	defer resp.Body.Close()
@@ -164,23 +174,25 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 	return &userInfo, nil
 }
 
-// getUserInfoEndpoint determines the UserInfo endpoint URL.
-func (c *userInfoClient) getUserInfoEndpoint(ctx context.Context, issuer string) (string, error) {
+// getUserInfoEndpoint determines the UserInfo endpoint URL. fromDiscovery
+// reports that it came from the discovery document and not from the caller's
+// configuration.
+func (c *userInfoClient) getUserInfoEndpoint(ctx context.Context, issuer string) (endpoint string, fromDiscovery bool, err error) {
 	// Try provider's UserInfoURL() method first
 	if providerURL := c.config.Provider.UserInfoURL(); providerURL != "" {
-		return providerURL, nil
+		return providerURL, false, nil
 	}
 
 	// Fall back to discovery document
 	if c.discoveryClient != nil {
 		discovery, err := c.discoveryClient.getDiscovery(ctx, issuer)
 		if err != nil {
-			return "", fmt.Errorf("%w: failed to get discovery document: %w", ErrOIDCUserInfoFailed, err)
+			return "", false, fmt.Errorf("%w: failed to get discovery document: %w", ErrOIDCUserInfoFailed, err)
 		}
-		return discovery.UserInfoEndpoint, nil
+		return discovery.UserInfoEndpoint, true, nil
 	}
 
-	return "", fmt.Errorf("%w: userinfo endpoint not available", ErrOIDCUserInfoFailed)
+	return "", false, fmt.Errorf("%w: userinfo endpoint not available", ErrOIDCUserInfoFailed)
 }
 
 // getFromCache retrieves a copy of cached UserInfo if available and not

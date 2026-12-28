@@ -74,7 +74,10 @@
   cannot be read, the error names only the kind of failure (`last reply:
   status 302; then: connection refused`, or `unusable redirect`), without the
   redirect's URL or any header; `errors.Is` and `errors.As` still reach the
-  cause ([#133]).
+  cause. When `GetUserInfo` takes its endpoint from the discovery document,
+  an error of the request names only the kind of failure and the newest reply
+  in the same way, without any part of that URL, also with a caller's own
+  `HTTPClient`; a configured endpoint keeps the URL in the text ([#133]).
 
 ### Fixed
 

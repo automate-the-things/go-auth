@@ -88,7 +88,7 @@ var replyCalls = map[string]func(t *testing.T, serverURL string) error{
 	},
 	"userinfo": func(t *testing.T, serverURL string) error {
 		client := newUserInfoClient(http.DefaultClient, &Config{}, nil)
-		_, err := client.fetchUserInfo(context.Background(), serverURL, sealedForTest(t, echoedToken))
+		_, err := client.fetchUserInfo(context.Background(), serverURL, false, sealedForTest(t, echoedToken))
 		return err
 	},
 }
@@ -339,7 +339,7 @@ func TestReplyReadKeepsTheContextError(t *testing.T) {
 			return err
 		}},
 		"userinfo": {[]error{ErrOIDCInvalidUserInfo, ErrOIDCUserInfoFailed}, false, func(t *testing.T, ctx context.Context, serverURL string, rt http.RoundTripper) error {
-			_, err := newUserInfoClient(&http.Client{Transport: rt}, &Config{}, nil).fetchUserInfo(ctx, serverURL, sealedForTest(t, "test-token"))
+			_, err := newUserInfoClient(&http.Client{Transport: rt}, &Config{}, nil).fetchUserInfo(ctx, serverURL, false, sealedForTest(t, "test-token"))
 			return err
 		}},
 		"discovery": {[]error{ErrOIDCDiscoveryFailed, ErrOIDCDiscoveryFailed}, false, func(t *testing.T, ctx context.Context, serverURL string, rt http.RoundTripper) error {

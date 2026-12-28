@@ -298,6 +298,20 @@ func redact(err error) error {
 	return &redactedError{text: kind, err: err}
 }
 
+// redactURL is redact for the error of a request whose URL came from a
+// provider's reply, such as a userinfo endpoint of the discovery document: the
+// text names only the kind of failure, in the fixed words of failureKind, and
+// so no part of the URL, also not through a DNS, dial, TLS or proxy error. The
+// newest reply that an afterReplyError names is kept. It works on the error of
+// any HTTPClient, one that knows no replyRecorder too.
+func redactURL(err error) error {
+	var after *afterReplyError
+	if errors.As(err, &after) {
+		return &afterReplyError{description: after.description, err: redact(after.err)}
+	}
+	return redact(err)
+}
+
 // redactUnlessLocal keeps the text of err, an error of http.Client for a
 // request that was not redirected, when the text comes from this side of the
 // connection. Any other, such as one that quotes a malformed reply, is
