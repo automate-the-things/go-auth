@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -122,27 +123,28 @@ func discoveryStallAuthenticator(t *testing.T) (*Authenticator, <-chan struct{},
 // endpoint is served by discovery, and the server's URL, which is the issuer.
 func discoveryAuthenticator(t *testing.T, discovery http.HandlerFunc) (*Authenticator, string) {
 	t.Helper()
-	return discoveryAuthenticatorWithTimeout(t, discovery, 0)
+	server := httptest.NewServer(discoveryOnly(discovery))
+	t.Cleanup(server.Close)
+	return authenticatorFor(t, server.URL, 0), server.URL
 }
 
-// discoveryAuthenticatorWithTimeout is discoveryAuthenticator with timeout as
-// the HTTP client's own timeout; 0 keeps the default.
-func discoveryAuthenticatorWithTimeout(t *testing.T, discovery http.HandlerFunc, timeout time.Duration) (*Authenticator, string) {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/.well-known/openid-configuration" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		discovery(w, r)
-	}))
-	t.Cleanup(server.Close)
+// discoveryOnly serves the discovery endpoint with discovery and answers 404
+// at every other path.
+func discoveryOnly(discovery http.HandlerFunc) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", discovery)
+	return mux
+}
 
+// authenticatorFor returns an Authenticator whose provider is at issuer, with
+// timeout as the HTTP client's own timeout; 0 keeps the default.
+func authenticatorFor(t *testing.T, issuer string, timeout time.Duration) *Authenticator {
+	t.Helper()
 	provider, err := CustomProvider(ProviderConfig{
 		ProviderName:          "stall",
-		TokenEndpoint:         server.URL + "/token",
-		IntrospectionEndpoint: server.URL + "/introspect",
-		IssuerURL:             server.URL,
+		TokenEndpoint:         issuer + "/token",
+		IntrospectionEndpoint: issuer + "/introspect",
+		IssuerURL:             issuer,
 	})
 	if err != nil {
 		t.Fatalf("CustomProvider() failed: %v", err)
@@ -155,8 +157,8 @@ func discoveryAuthenticatorWithTimeout(t *testing.T, discovery http.HandlerFunc,
 		Timeout:      timeout,
 		Validation: TokenValidationConfig{
 			Method:           ValidationIntrospection,
-			IntrospectionURL: server.URL + "/introspect",
-			Issuer:           server.URL,
+			IntrospectionURL: issuer + "/introspect",
+			Issuer:           issuer,
 		},
 		OIDC: &OIDCConfig{Enabled: true, UserInfo: UserInfoConfig{Enabled: true}},
 	})
@@ -164,7 +166,7 @@ func discoveryAuthenticatorWithTimeout(t *testing.T, discovery http.HandlerFunc,
 		t.Fatalf("NewAuthenticator() failed: %v", err)
 	}
 	t.Cleanup(func() { auth.Close() })
-	return auth, server.URL
+	return auth
 }
 
 // TestDiscoveryIncompleteDocument covers a discovery reply with status 200
@@ -262,18 +264,39 @@ func stallBody(status int, done <-chan struct{}) http.HandlerFunc {
 	}
 }
 
-// clientTimeoutDiscovery returns an Authenticator whose HTTP client times out
-// after a short while and whose discovery replies are steps, given a channel
-// that is closed when the test ends, and its issuer. The channel is closed
-// before the server is, so that no stalled handler outlives the test.
-func clientTimeoutDiscovery(t *testing.T, steps func(done <-chan struct{}) []http.HandlerFunc) (*Authenticator, string) {
+// bubbleTimeout is the HTTP client's own timeout in tests that run in a
+// synctest bubble. The bubble's clock moves only while every goroutine waits,
+// so the timeout ends a stall and never work that is still being done.
+const bubbleTimeout = 10 * time.Second
+
+// baseTransport returns the net/http transport of client, a default client.
+func baseTransport(client HTTPClient) *http.Transport {
+	return client.(*defaultHTTPClient).client.Transport.(*retryTransport).base.(*http.Transport)
+}
+
+// connectInMemory makes client, a default client, reach server, which
+// httptest.NewTestServer made, at every address. A bubble needs it: its clock
+// stands still while a goroutine waits for a real socket.
+func connectInMemory(client HTTPClient, server *httptest.Server) {
+	baseTransport(client).DialContext = server.Client().Transport.(*http.Transport).DialContext
+}
+
+// bubbleDiscovery returns, for a test in a synctest bubble, an Authenticator
+// whose HTTP client has bubbleTimeout and whose provider is in memory, and its
+// issuer. The discovery replies are steps, given a channel that is closed when
+// the test ends, and userInfo answers at the issuer's /userinfo. The channel is
+// closed before the server is, so that no stalled handler outlives the test.
+func bubbleDiscovery(t *testing.T, steps func(done <-chan struct{}) []http.HandlerFunc, userInfo http.HandlerFunc) (*Authenticator, string) {
 	t.Helper()
-	// Well above the first retry wait (100ms), so that the timeout ends a
-	// stalled attempt; the outcome is the same if it ends a wait instead.
-	const clientTimeout = 500 * time.Millisecond
 	done := make(chan struct{})
-	auth, issuer := discoveryAuthenticatorWithTimeout(t, replySequence(steps(done)...), clientTimeout)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", replySequence(steps(done)...))
+	mux.HandleFunc("/userinfo", userInfo)
+	server := httptest.NewTestServer(t, mux)
 	t.Cleanup(func() { close(done) }) // runs before the server's Close
+	const issuer = "http://127.0.0.1"
+	auth := authenticatorFor(t, issuer, bubbleTimeout)
+	connectInMemory(auth.discoveryClient.httpClient, server)
 	return auth, issuer
 }
 
@@ -469,24 +492,26 @@ func TestDiscoveryExpiredCache_ClientTimeout(t *testing.T) {
 		for name, tt := range cases {
 			t.Run(callName+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				auth, issuer := clientTimeoutDiscovery(t, tt.steps)
-				expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
+				synctest.Test(t, func(t *testing.T) {
+					auth, issuer := bubbleDiscovery(t, tt.steps, http.NotFound)
+					expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
 
-				err := call(context.Background(), auth, issuer)
-				if tt.wantUsed {
-					// The stale document is used, so the call fails later,
-					// never on discovery.
-					if errors.Is(err, ErrOIDCDiscoveryFailed) {
-						t.Errorf("%s() error = %v, want the stale document used", callName, err)
+					err := call(context.Background(), auth, issuer)
+					if tt.wantUsed {
+						// The stale document is used, so the call fails later,
+						// never on discovery.
+						if errors.Is(err, ErrOIDCDiscoveryFailed) {
+							t.Errorf("%s() error = %v, want the stale document used", callName, err)
+						}
+						return
 					}
-					return
-				}
-				// Whether net/http rewrites the error into its timeout text
-				// races between the client's timer and the request's
-				// deadline, so only the outcome is checked.
-				if !errors.Is(err, ErrOIDCDiscoveryFailed) {
-					t.Errorf("%s() error = %v, want ErrOIDCDiscoveryFailed", callName, err)
-				}
+					// Whether net/http rewrites the error into its timeout text
+					// races between the client's timer and the request's
+					// deadline, so only the outcome is checked.
+					if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+						t.Errorf("%s() error = %v, want ErrOIDCDiscoveryFailed", callName, err)
+					}
+				})
 			})
 		}
 	}
@@ -509,46 +534,44 @@ func TestDiscoveryExpiredCache_NoBearerAfterA4xx(t *testing.T) {
 		"503 then a stalled retry":  {status: http.StatusServiceUnavailable, stall: true, wantUsed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var mu sync.Mutex
-			var bearers []string
-			userInfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				var bearers []string
+				userInfo := func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					bearers = append(bearers, r.Header.Get("Authorization"))
+					mu.Unlock()
+					statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
+				}
+
+				first := statusReply(tt.status, `{"error":"temporarily_unavailable"}`)
+				auth, issuer := bubbleDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc {
+					if tt.stall {
+						return []http.HandlerFunc{first, stallUntil(done)}
+					}
+					return []http.HandlerFunc{first, hangUp(t)}
+				}, userInfo)
+				expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
+
+				_, err := auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token-5e1d"))
 				mu.Lock()
-				bearers = append(bearers, r.Header.Get("Authorization"))
-				mu.Unlock()
-				statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
-			}))
-			defer userInfo.Close()
-
-			first := statusReply(tt.status, `{"error":"temporarily_unavailable"}`)
-			var auth *Authenticator
-			var issuer string
-			if tt.stall {
-				auth, issuer = clientTimeoutDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc {
-					return []http.HandlerFunc{first, stallUntil(done)}
-				})
-			} else {
-				auth, issuer = discoveryAuthenticator(t, replySequence(first, hangUp(t)))
-			}
-			expiredDiscovery(t, auth, issuer, userInfo.URL)
-
-			_, err := auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token-5e1d"))
-			mu.Lock()
-			defer mu.Unlock()
-			if !tt.wantUsed {
-				if !errors.Is(err, ErrOIDCDiscoveryFailed) {
-					t.Errorf("GetUserInfo() error = %v, want ErrOIDCDiscoveryFailed", err)
+				defer mu.Unlock()
+				if !tt.wantUsed {
+					if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+						t.Errorf("GetUserInfo() error = %v, want ErrOIDCDiscoveryFailed", err)
+					}
+					if len(bearers) != 0 {
+						t.Errorf("the expired document's userinfo endpoint got %d requests, want none", len(bearers))
+					}
+					return
 				}
-				if len(bearers) != 0 {
-					t.Errorf("the expired document's userinfo endpoint got %d requests, want none", len(bearers))
+				if err != nil {
+					t.Errorf("GetUserInfo() error = %v, want the expired document used", err)
 				}
-				return
-			}
-			if err != nil {
-				t.Errorf("GetUserInfo() error = %v, want the expired document used", err)
-			}
-			if len(bearers) != 1 || bearers[0] != "Bearer access-token-5e1d" {
-				t.Errorf("the expired document's userinfo endpoint got %q, want one request with the bearer token", bearers)
-			}
+				if len(bearers) != 1 || bearers[0] != "Bearer access-token-5e1d" {
+					t.Errorf("the expired document's userinfo endpoint got %q, want one request with the bearer token", bearers)
+				}
+			})
 		})
 	}
 }

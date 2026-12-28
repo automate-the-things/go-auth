@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -380,8 +381,9 @@ func unparsableReply(t *testing.T, reply string) http.HandlerFunc {
 func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 	statusLine := unparsableReply(t, malformedReplySecret+"\r\n\r\n")
 	header := unparsableReply(t, "HTTP/1.1 200 OK\r\n"+malformedReplySecret+"\r\n\r\n")
-	// The transport reads at most 10 MiB of headers by default.
-	largeHeaders := unparsableReply(t, "HTTP/1.1 200 OK\r\nX-Pad: "+malformedReplySecret+strings.Repeat("a", 11<<20)+"\r\n\r\n")
+	// Every client here reads at most maxHeaders bytes of headers.
+	const maxHeaders = 64 << 10
+	largeHeaders := unparsableReply(t, "HTTP/1.1 200 OK\r\nX-Pad: "+malformedReplySecret+strings.Repeat("a", maxHeaders+8<<10)+"\r\n\r\n")
 	unavailable := statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`)
 	cases := map[string]struct {
 		steps    func(t *testing.T, done <-chan struct{}) []http.HandlerFunc
@@ -432,43 +434,55 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 		for name, tt := range cases {
 			t.Run(callName+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				var requests atomic.Int32
-				userInfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					requests.Add(1)
-					statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
-				}))
-				defer userInfo.Close()
-				var auth *Authenticator
-				var issuer string
-				if tt.refused {
-					auth, issuer = clientTimeoutDiscovery(t, func(<-chan struct{}) []http.HandlerFunc { return []http.HandlerFunc{unavailable} })
-					auth.discoveryClient.config.DiscoveryURL = closedURL(t)
-				} else {
-					auth, issuer = clientTimeoutDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc { return tt.steps(t, done) })
-				}
-				expiredDiscovery(t, auth, issuer, userInfo.URL)
+				synctest.Test(t, func(t *testing.T) {
+					var requests atomic.Int32
+					userInfo := func(w http.ResponseWriter, r *http.Request) {
+						requests.Add(1)
+						statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
+					}
+					auth, issuer := bubbleDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc {
+						if tt.refused {
+							return []http.HandlerFunc{http.NotFound} // gets no request
+						}
+						return tt.steps(t, done)
+					}, userInfo)
+					transport := baseTransport(auth.discoveryClient.httpClient)
+					transport.MaxResponseHeaderBytes = maxHeaders
+					if tt.refused {
+						closed := closedURL(t)
+						auth.discoveryClient.config.DiscoveryURL = closed
+						inMemory := transport.DialContext
+						transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+							if "http://"+addr == closed {
+								return new(net.Dialer).DialContext(ctx, network, addr)
+							}
+							return inMemory(ctx, network, addr)
+						}
+					}
+					expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
 
-				err := call(t, auth, issuer)
-				if tt.wantUsed {
-					// The stale document is used, so the call fails later, if
-					// at all, never on discovery.
-					if errors.Is(err, ErrOIDCDiscoveryFailed) {
-						t.Errorf("%s() error = %v, want the expired document used", callName, err)
+					err := call(t, auth, issuer)
+					if tt.wantUsed {
+						// The stale document is used, so the call fails later, if
+						// at all, never on discovery.
+						if errors.Is(err, ErrOIDCDiscoveryFailed) {
+							t.Errorf("%s() error = %v, want the expired document used", callName, err)
+						}
+						if callName == "GetUserInfo" && requests.Load() != 1 {
+							t.Errorf("the expired document's userinfo endpoint got %d requests, want 1", requests.Load())
+						}
+						return
 					}
-					if callName == "GetUserInfo" && requests.Load() != 1 {
-						t.Errorf("the expired document's userinfo endpoint got %d requests, want 1", requests.Load())
+					if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+						t.Errorf("%s() error = %v, want ErrOIDCDiscoveryFailed", callName, err)
 					}
-					return
-				}
-				if !errors.Is(err, ErrOIDCDiscoveryFailed) {
-					t.Errorf("%s() error = %v, want ErrOIDCDiscoveryFailed", callName, err)
-				}
-				if err != nil && strings.Contains(err.Error(), malformedReplySecret) {
-					t.Errorf("%s() error = %.200q, want it without the reply's text", callName, err)
-				}
-				if n := requests.Load(); n != 0 {
-					t.Errorf("the expired document's userinfo endpoint got %d requests, want none", n)
-				}
+					if err != nil && strings.Contains(err.Error(), malformedReplySecret) {
+						t.Errorf("%s() error = %.200q, want it without the reply's text", callName, err)
+					}
+					if n := requests.Load(); n != 0 {
+						t.Errorf("the expired document's userinfo endpoint got %d requests, want none", n)
+					}
+				})
 			})
 		}
 	}

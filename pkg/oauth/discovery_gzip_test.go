@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -175,26 +176,28 @@ func TestDiscoveryExpiredCache_MalformedGzip(t *testing.T) {
 		for name, tt := range gzipCases(t) {
 			t.Run(callName+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				auth, issuer := clientTimeoutDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc {
-					return []http.HandlerFunc{tt.reply(done)}
-				})
-				expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
+				synctest.Test(t, func(t *testing.T) {
+					auth, issuer := bubbleDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc {
+						return []http.HandlerFunc{tt.reply(done)}
+					}, http.NotFound)
+					expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
 
-				err := call(context.Background(), auth, issuer)
-				if tt.cause == nil {
-					// The stale document is used, so the call fails later,
-					// never on discovery.
-					if errors.Is(err, ErrOIDCDiscoveryFailed) {
-						t.Errorf("%s() error = %v, want the stale document used", callName, err)
+					err := call(context.Background(), auth, issuer)
+					if tt.cause == nil {
+						// The stale document is used, so the call fails later,
+						// never on discovery.
+						if errors.Is(err, ErrOIDCDiscoveryFailed) {
+							t.Errorf("%s() error = %v, want the stale document used", callName, err)
+						}
+						return
 					}
-					return
-				}
-				if !errors.Is(err, ErrOIDCDiscoveryFailed) {
-					t.Errorf("%s() error = %v, want ErrOIDCDiscoveryFailed", callName, err)
-				}
-				if !tt.cause(err) {
-					t.Errorf("%s() error = %v, want the decoder's cause reachable", callName, err)
-				}
+					if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+						t.Errorf("%s() error = %v, want ErrOIDCDiscoveryFailed", callName, err)
+					}
+					if !tt.cause(err) {
+						t.Errorf("%s() error = %v, want the decoder's cause reachable", callName, err)
+					}
+				})
 			})
 		}
 	}

@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
+	"testing/synctest"
 )
 
 // redirectCases are replies at /start, which redirect to /target or fail
@@ -44,19 +44,23 @@ func redirectCases(t *testing.T) map[string]struct {
 	}
 }
 
-// redirectServer serves start at /start and target at /target, and closes
-// done before the server, so that no stalled handler outlives the test.
-func redirectServer(t *testing.T, start, target func(done <-chan struct{}) http.HandlerFunc) string {
+// redirectServer serves start at /start and target at /target in memory, for a
+// test in a synctest bubble, and closes done before the server, so that no
+// stalled handler outlives the test. Requests reach it at redirectBase through
+// a client that connectInMemory prepared.
+func redirectServer(t *testing.T, start, target func(done <-chan struct{}) http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	done := make(chan struct{})
 	mux := http.NewServeMux()
 	mux.Handle("/start", start(done))
 	mux.Handle("/target", target(done))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	server := httptest.NewTestServer(t, mux)
 	t.Cleanup(func() { close(done) }) // runs before the server's Close
-	return server.URL
+	return server
 }
+
+// redirectBase is the base URL for requests to a redirectServer.
+const redirectBase = "http://127.0.0.1"
 
 // checkNamesReplyOnce checks that err names status exactly once, or no status
 // when status is 0, and no other status, and that the cause stays reachable.
@@ -98,17 +102,19 @@ func TestDefaultClient_FailureAfterARedirect(t *testing.T) {
 	for name, tt := range redirectCases(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			base := redirectServer(t, tt.start, tt.target)
-			client := newDefaultHTTPClient(500*time.Millisecond, nil, false)
-			req, err := http.NewRequest(http.MethodGet, base+"/start", nil)
-			if err != nil {
-				t.Fatalf("NewRequest() failed: %v", err)
-			}
-			resp, err := client.Do(req)
-			if err == nil {
-				resp.Body.Close()
-			}
-			checkNamesReplyOnce(t, "Do()", err, tt.want, tt.timeout)
+			synctest.Test(t, func(t *testing.T) {
+				client := newDefaultHTTPClient(bubbleTimeout, nil, false)
+				connectInMemory(client, redirectServer(t, tt.start, tt.target))
+				req, err := http.NewRequest(http.MethodGet, redirectBase+"/start", nil)
+				if err != nil {
+					t.Fatalf("NewRequest() failed: %v", err)
+				}
+				resp, err := client.Do(req)
+				if err == nil {
+					resp.Body.Close()
+				}
+				checkNamesReplyOnce(t, "Do()", err, tt.want, tt.timeout)
+			})
 		})
 	}
 }
@@ -119,31 +125,33 @@ func TestAuthenticateClientCredentials_FailureAfterARedirect(t *testing.T) {
 	for name, tt := range redirectCases(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			base := redirectServer(t, tt.start, tt.target)
-			provider, err := CustomProvider(ProviderConfig{
-				ProviderName:  "redirect",
-				TokenEndpoint: base + "/start",
-			})
-			if err != nil {
-				t.Fatalf("CustomProvider() failed: %v", err)
-			}
-			auth, err := NewAuthenticator(&Config{
-				Provider:     provider,
-				ClientID:     "test-client",
-				ClientSecret: sealedForTest(t, "test-secret"),
-				Flow:         FlowClientCredentials,
-				Timeout:      500 * time.Millisecond,
-			})
-			if err != nil {
-				t.Fatalf("NewAuthenticator() failed: %v", err)
-			}
-			t.Cleanup(func() { auth.Close() })
+			synctest.Test(t, func(t *testing.T) {
+				provider, err := CustomProvider(ProviderConfig{
+					ProviderName:  "redirect",
+					TokenEndpoint: redirectBase + "/start",
+				})
+				if err != nil {
+					t.Fatalf("CustomProvider() failed: %v", err)
+				}
+				auth, err := NewAuthenticator(&Config{
+					Provider:     provider,
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+					Flow:         FlowClientCredentials,
+					Timeout:      bubbleTimeout,
+				})
+				if err != nil {
+					t.Fatalf("NewAuthenticator() failed: %v", err)
+				}
+				t.Cleanup(func() { auth.Close() })
+				connectInMemory(auth.flows.httpClient, redirectServer(t, tt.start, tt.target))
 
-			_, err = auth.AuthenticateClientCredentials(context.Background())
-			if !errors.Is(err, ErrTokenExchangeFailed) {
-				t.Errorf("AuthenticateClientCredentials() error = %v, want ErrTokenExchangeFailed", err)
-			}
-			checkNamesReplyOnce(t, "AuthenticateClientCredentials()", err, tt.want, tt.timeout)
+				_, err = auth.AuthenticateClientCredentials(context.Background())
+				if !errors.Is(err, ErrTokenExchangeFailed) {
+					t.Errorf("AuthenticateClientCredentials() error = %v, want ErrTokenExchangeFailed", err)
+				}
+				checkNamesReplyOnce(t, "AuthenticateClientCredentials()", err, tt.want, tt.timeout)
+			})
 		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -733,27 +734,29 @@ func TestIntrospectToken_Replies(t *testing.T) {
 func TestIntrospectToken_ContextEndsDuringBackoff(t *testing.T) {
 	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(want.Error(), func(t *testing.T) {
-			server, replied, requests := unavailableServer(t)
-			validator, err := newTokenValidator(&Config{
-				ClientID:     "test-client",
-				ClientSecret: sealedForTest(t, "test-secret"),
-				Validation:   TokenValidationConfig{Method: ValidationIntrospection, IntrospectionURL: server.URL},
-			}, newDefaultHTTPClient(30*time.Second, nil, false))
-			if err != nil {
-				t.Fatalf("newTokenValidator() failed: %v", err)
-			}
-			defer validator.Close()
+			synctest.Test(t, func(t *testing.T) {
+				httpClient, replied, requests := unavailableClient(t)
+				validator, err := newTokenValidator(&Config{
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+					Validation:   TokenValidationConfig{Method: ValidationIntrospection, IntrospectionURL: "http://127.0.0.1"},
+				}, httpClient)
+				if err != nil {
+					t.Fatalf("newTokenValidator() failed: %v", err)
+				}
+				defer validator.Close()
 
-			_, err = validator.introspectToken(contextEndingInBackoff(t, want, replied), sealedForTest(t, "test-token"))
-			if !errors.Is(err, ErrIntrospectionFailed) || !errors.Is(err, want) {
-				t.Errorf("error = %v, want ErrIntrospectionFailed and %v", err, want)
-			}
-			if err != nil && strings.Contains(err.Error(), "test-secret") {
-				t.Errorf("error = %v, carries the client secret", err)
-			}
-			if n := requests.Load(); n != 1 {
-				t.Errorf("the introspection endpoint got %d requests, want 1", n)
-			}
+				_, err = validator.introspectToken(contextEndingInBackoff(t, want, replied), sealedForTest(t, "test-token"))
+				if !errors.Is(err, ErrIntrospectionFailed) || !errors.Is(err, want) {
+					t.Errorf("error = %v, want ErrIntrospectionFailed and %v", err, want)
+				}
+				if err != nil && strings.Contains(err.Error(), "test-secret") {
+					t.Errorf("error = %v, carries the client secret", err)
+				}
+				if n := requests.Load(); n != 1 {
+					t.Errorf("the introspection endpoint got %d requests, want 1", n)
+				}
+			})
 		})
 	}
 }

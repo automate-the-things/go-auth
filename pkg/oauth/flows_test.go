@@ -554,26 +554,28 @@ func TestExchangeToken_ExhaustedRetriesReportTheStatus(t *testing.T) {
 	}
 }
 
-// unavailableServer answers every request with 503. The returned channel is
-// closed once the first reply has been sent, and the counter holds the number
-// of requests.
-func unavailableServer(t *testing.T) (*httptest.Server, <-chan struct{}, *atomic.Int32) {
+// unavailableClient returns, for a test in a synctest bubble, a default client
+// whose every request is answered with 503 by a server in memory. The returned
+// channel is closed once the first reply has been sent, and the counter holds
+// the number of requests.
+func unavailableClient(t *testing.T) (HTTPClient, <-chan struct{}, *atomic.Int32) {
 	t.Helper()
 	replied := make(chan struct{})
 	var once sync.Once
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer once.Do(func() { close(replied) })
 		requests.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
-	t.Cleanup(server.Close)
-	return server, replied, &requests
+	client := newDefaultHTTPClient(30*time.Second, nil, false)
+	connectInMemory(client, server)
+	return client, replied, &requests
 }
 
 // contextEndingInBackoff returns a context that ends with want, canceled or
 // past its deadline, while the retry transport waits after the first reply.
-// The first wait is 100ms.
+// The first wait is 100ms, on the clock of the test's synctest bubble.
 func contextEndingInBackoff(t *testing.T, want error, replied <-chan struct{}) context.Context {
 	t.Helper()
 	if want == context.DeadlineExceeded {
@@ -599,24 +601,26 @@ func contextEndingInBackoff(t *testing.T, want error, replied <-chan struct{}) c
 func TestExchangeToken_ContextEndsDuringBackoff(t *testing.T) {
 	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(want.Error(), func(t *testing.T) {
-			server, replied, requests := unavailableServer(t)
-			config := &Config{
-				Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
-				ClientID:     "test-client",
-				ClientSecret: sealedForTest(t, "test-secret"),
-			}
-			handler := newFlowHandler(config, newDefaultHTTPClient(30*time.Second, nil, false))
+			synctest.Test(t, func(t *testing.T) {
+				httpClient, replied, requests := unavailableClient(t)
+				config := &Config{
+					Provider:     newTestProvider("http://127.0.0.1/auth", "http://127.0.0.1/token"),
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+				}
+				handler := newFlowHandler(config, httpClient)
 
-			_, err := handler.exchangeAuthorizationCode(contextEndingInBackoff(t, want, replied), "test-code")
-			if !errors.Is(err, ErrTokenExchangeFailed) || !errors.Is(err, want) {
-				t.Errorf("error = %v, want ErrTokenExchangeFailed and %v", err, want)
-			}
-			if err != nil && strings.Contains(err.Error(), "test-secret") {
-				t.Errorf("error = %v, carries the client secret", err)
-			}
-			if n := requests.Load(); n != 1 {
-				t.Errorf("the token endpoint got %d requests, want 1", n)
-			}
+				_, err := handler.exchangeAuthorizationCode(contextEndingInBackoff(t, want, replied), "test-code")
+				if !errors.Is(err, ErrTokenExchangeFailed) || !errors.Is(err, want) {
+					t.Errorf("error = %v, want ErrTokenExchangeFailed and %v", err, want)
+				}
+				if err != nil && strings.Contains(err.Error(), "test-secret") {
+					t.Errorf("error = %v, carries the client secret", err)
+				}
+				if n := requests.Load(); n != 1 {
+					t.Errorf("the token endpoint got %d requests, want 1", n)
+				}
+			})
 		})
 	}
 }
@@ -626,16 +630,18 @@ func TestExchangeToken_ContextEndsDuringBackoff(t *testing.T) {
 func TestGetUserInfo_ContextEndsDuringBackoff(t *testing.T) {
 	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(want.Error(), func(t *testing.T) {
-			server, replied, _ := unavailableServer(t)
-			client := newUserInfoClient(newDefaultHTTPClient(30*time.Second, nil, false), &Config{
-				Provider: &mockUserInfoProvider{userInfoURL: server.URL},
-				OIDC:     &OIDCConfig{Enabled: true, UserInfo: UserInfoConfig{Enabled: true}},
-			}, nil)
+			synctest.Test(t, func(t *testing.T) {
+				httpClient, replied, _ := unavailableClient(t)
+				client := newUserInfoClient(httpClient, &Config{
+					Provider: &mockUserInfoProvider{userInfoURL: "http://127.0.0.1"},
+					OIDC:     &OIDCConfig{Enabled: true, UserInfo: UserInfoConfig{Enabled: true}},
+				}, nil)
 
-			_, err := client.GetUserInfo(contextEndingInBackoff(t, want, replied), sealedForTest(t, "test-token"), "https://example.com")
-			if !errors.Is(err, ErrOIDCUserInfoFailed) || !errors.Is(err, want) {
-				t.Errorf("error = %v, want ErrOIDCUserInfoFailed and %v", err, want)
-			}
+				_, err := client.GetUserInfo(contextEndingInBackoff(t, want, replied), sealedForTest(t, "test-token"), "https://example.com")
+				if !errors.Is(err, ErrOIDCUserInfoFailed) || !errors.Is(err, want) {
+					t.Errorf("error = %v, want ErrOIDCUserInfoFailed and %v", err, want)
+				}
+			})
 		})
 	}
 }
