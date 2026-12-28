@@ -5,9 +5,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	radiuslib "layeh.com/radius"
+	"layeh.com/radius/rfc2865"
 )
 
 // TestAuthenticateEAPTLSOverUDP is the control for the socket path: EAP-TLS
@@ -181,5 +188,142 @@ func loginEAPTLSOverWire(t *testing.T, srv *fakeEAPTLSServer, clientCfg *tls.Con
 	password := sealed(t, "")
 	login := make(chan error, 1)
 	go func() { login <- auth.Authenticate(ctx, "user@example", password) }()
-	return serve(login)
+	return serve(ctx, login)
+}
+
+// TestServeEAPTLSEndsWhenClientFlightNeverComes tests the harness itself. A
+// client answers the EAP-TLS Start with an empty acknowledgement in place of
+// its ClientHello, so the fake server waits for a TLS flight that never comes.
+// serve must end soon after the login's deadline, with a failure that says
+// what the server was waiting for.
+func TestServeEAPTLSEndsWhenClientFlightNeverComes(t *testing.T) {
+	skipUnderFIPSActivation(t)
+	secret := []byte("sharedsecret")
+	serverCfg, _ := mustLoadTLSConfigs(t)
+	recorder := &fatalRecorder{TB: t}
+	srv := newFakeEAPTLSServer(recorder, secret, serverCfg, decisionAccept)
+	t.Cleanup(srv.Close)
+	handler, serve := serveEAPTLS(srv)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	// The client stands in for Authenticate: it sends its requests the way a
+	// socket would deliver them, and its result arrives when the deadline
+	// passes.
+	login := make(chan error, 1)
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		defer func() {
+			<-ctx.Done()
+			login <- ctx.Err()
+		}()
+		start, state := exchangeEAPOverHandler(t, handler, secret, nil,
+			&eapMessage{Code: eapCodeResponse, Type: eapTypeIdentity, Data: []byte("user@example")})
+		if start == nil {
+			return
+		}
+		if start.Type != eapTypeTLS || start.Flags&eapTLSFlagStart == 0 {
+			t.Errorf("the server answered the identity with type %d flags 0x%02x, want the EAP-TLS Start", start.Type, start.Flags)
+			return
+		}
+		// The answer, if any, is the failure under test, so it is not read.
+		_, _ = exchangeEAPOverHandler(t, handler, secret, state,
+			&eapMessage{Code: eapCodeResponse, Identifier: start.Identifier, Type: eapTypeTLS})
+	}()
+
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = serve(ctx, login)
+	}()
+
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve still blocked 5s after the login's deadline")
+	}
+	<-clientDone
+
+	const want = "the client flight it needs never came"
+	if got := recorder.fatal(); !strings.Contains(got, want) {
+		t.Errorf("serve failed with %q, want a failure saying %q", got, want)
+	}
+}
+
+// exchangeEAPOverHandler sends msg in an Access-Request to handler, as a
+// client would over a socket, and returns the EAP message and State of the
+// answer, or nil when there is none. It reports failures with t.Errorf, so it
+// may run on any goroutine.
+func exchangeEAPOverHandler(t *testing.T, handler func(request []byte) []byte, secret, state []byte, msg *eapMessage) (*eapMessage, []byte) {
+	t.Helper()
+	packet := radiuslib.New(radiuslib.CodeAccessRequest, secret)
+	if state != nil {
+		if err := rfc2865.State_Set(packet, state); err != nil {
+			t.Errorf("set the State: %v", err)
+			return nil, nil
+		}
+	}
+	if err := setEAPMessageAttr(packet, msg); err != nil {
+		t.Errorf("set the EAP message: %v", err)
+		return nil, nil
+	}
+	if err := setMessageAuthenticator(packet, secret); err != nil {
+		t.Errorf("sign the request: %v", err)
+		return nil, nil
+	}
+	request, err := packet.Encode()
+	if err != nil {
+		t.Errorf("encode the request: %v", err)
+		return nil, nil
+	}
+	answer := handler(request)
+	if answer == nil {
+		return nil, nil
+	}
+	response, err := radiuslib.Parse(answer, secret)
+	if err != nil {
+		t.Errorf("parse the answer: %v", err)
+		return nil, nil
+	}
+	raw, err := getEAPMessageAttr(response)
+	if err != nil {
+		t.Errorf("get the EAP message of the answer: %v", err)
+		return nil, nil
+	}
+	eap, err := parseEAPMessage(raw)
+	if err != nil {
+		t.Errorf("parse the EAP message of the answer: %v", err)
+		return nil, nil
+	}
+	answerState, _ := response.Attributes.Lookup(rfc2865.State_Type)
+	return eap, answerState
+}
+
+// fatalRecorder records the first Fatalf of the code under test and ends its
+// goroutine, as t.Fatalf would, without failing the test. Every other call goes
+// to the test.
+type fatalRecorder struct {
+	testing.TB
+
+	mu      sync.Mutex
+	message string
+}
+
+func (r *fatalRecorder) Helper() {}
+
+func (r *fatalRecorder) Fatalf(format string, args ...any) {
+	r.mu.Lock()
+	if r.message == "" {
+		r.message = fmt.Sprintf(format, args...)
+	}
+	r.mu.Unlock()
+	runtime.Goexit()
+}
+
+func (r *fatalRecorder) fatal() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.message
 }

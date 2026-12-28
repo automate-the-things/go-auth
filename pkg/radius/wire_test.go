@@ -172,8 +172,10 @@ func readRADIUSPacket(r io.Reader) ([]byte, error) {
 // answer. serve runs srv, whose failures are t.Fatalf calls, so the test
 // goroutine must call it, once, with the login running on another goroutine. It
 // answers requests until login delivers the login's result, and returns that.
-// Once serve has ended, by a failure too, handler answers nothing.
-func serveEAPTLS(srv *fakeEAPTLSServer) (handler func(request []byte) []byte, serve func(login <-chan error) error) {
+// ctx is the login's: when it ends, or login delivers, every wait of srv ends
+// and fails the test. Once serve has ended, by a failure too, handler answers
+// nothing.
+func serveEAPTLS(srv *fakeEAPTLSServer) (handler func(request []byte) []byte, serve func(ctx context.Context, login <-chan error) error) {
 	type exchange struct {
 		request []byte
 		answer  chan<- []byte
@@ -196,14 +198,33 @@ func serveEAPTLS(srv *fakeEAPTLSServer) (handler func(request []byte) []byte, se
 		}
 	}
 
-	serve = func(login <-chan error) error {
+	serve = func(ctx context.Context, login <-chan error) error {
 		srv.t.Helper()
 		defer close(stopped)
+		ctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+
+		// The login may end while srv waits, so its result is received here
+		// and ends srv's waits through ctx.
+		result := make(chan error, 1)
+		go func() {
+			select {
+			case err := <-login:
+				result <- err
+				cancel(fmt.Errorf("the login returned %v", err))
+			case <-stopped:
+			}
+		}()
+
 		for {
 			select {
 			case e := <-exchanges:
-				e.answer <- answerEAPTLS(srv, e.request)
-			case err := <-login:
+				if ctx.Err() != nil {
+					e.answer <- nil
+					continue
+				}
+				e.answer <- answerEAPTLS(ctx, srv, e.request)
+			case err := <-result:
 				return err
 			}
 		}
@@ -212,15 +233,16 @@ func serveEAPTLS(srv *fakeEAPTLSServer) (handler func(request []byte) []byte, se
 	return handler, serve
 }
 
-// answerEAPTLS returns srv's answer to one encoded request. It fails the test
-// with t.Fatalf, so it must run on the test goroutine.
-func answerEAPTLS(srv *fakeEAPTLSServer, request []byte) []byte {
+// answerEAPTLS returns srv's answer to one encoded request, waiting for srv's
+// TLS server no longer than ctx lasts. It fails the test with t.Fatalf, so it
+// must run on the test goroutine.
+func answerEAPTLS(ctx context.Context, srv *fakeEAPTLSServer, request []byte) []byte {
 	srv.t.Helper()
 	packet, err := radiuslib.Parse(request, srv.secret)
 	if err != nil {
 		srv.t.Fatalf("parse the request: %v", err)
 	}
-	response, err := srv.exchange(context.Background(), packet, "")
+	response, err := srv.exchange(ctx, packet, "")
 	if err != nil {
 		srv.t.Fatalf("answer the request: %v", err)
 	}
