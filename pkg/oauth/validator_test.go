@@ -63,9 +63,11 @@ func TestNewTokenValidator_InvalidJWKS(t *testing.T) {
 		t.Fatalf("Failed to generate RSA key: %v", err)
 	}
 
-	// A closed local listener refuses the connection at once.
-	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
-	jwksServer.Close()
+	// A server that hangs up fails the fetch at once. The key set fetches with
+	// a client of its own, so no dial can be injected; the server stays open,
+	// so that no other test can be given its port.
+	jwksServer := httptest.NewServer(hangUp(t))
+	defer jwksServer.Close()
 
 	config := &Config{
 		Provider:     Google(),

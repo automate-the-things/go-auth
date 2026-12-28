@@ -330,6 +330,7 @@ func TestDiscoveryExpiredCache_BrokenRedirect(t *testing.T) {
 			}))
 			defer userInfo.Close()
 			auth, issuer := discoveryAuthenticator(t, tt.reply)
+			refuseDials(baseTransport(auth.discoveryClient.httpClient))
 
 			_, err := auth.GetDiscovery(context.Background())
 			if !errors.Is(err, ErrOIDCDiscoveryFailed) {
@@ -478,15 +479,8 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 					transport := baseTransport(auth.discoveryClient.httpClient)
 					transport.MaxResponseHeaderBytes = maxHeaders
 					if tt.refused {
-						closed := closedURL(t)
-						auth.discoveryClient.config.DiscoveryURL = closed
-						inMemory := transport.DialContext
-						transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-							if "http://"+addr == closed {
-								return new(net.Dialer).DialContext(ctx, network, addr)
-							}
-							return inMemory(ctx, network, addr)
-						}
+						auth.discoveryClient.config.DiscoveryURL = refusedURL
+						refuseDials(transport)
 					}
 					if tt.discoveryURL != "" {
 						auth.discoveryClient.config.DiscoveryURL = tt.discoveryURL

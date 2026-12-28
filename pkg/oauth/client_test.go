@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -541,12 +542,27 @@ func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
 // may hold.
 const redirectSecret = "redirect-secret-41c7"
 
-// closedURL returns the URL of a server that refuses connections.
-func closedURL(t *testing.T) string {
-	t.Helper()
-	server := httptest.NewServer(http.NotFoundHandler())
-	server.Close()
-	return server.URL
+// refusedHost is an address that refuseDials refuses with ECONNREFUSED, as a
+// port without a listener does. No listener is closed to get it, so no other
+// test can be given its port.
+const refusedHost = "refused.test:80"
+
+// refusedURL is the URL of refusedHost.
+const refusedURL = "http://" + refusedHost
+
+// refuseDials makes transport refuse the connection to refusedHost and dial
+// every other address as before.
+func refuseDials(transport *http.Transport) {
+	dial := transport.DialContext
+	if dial == nil {
+		dial = new(net.Dialer).DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == refusedHost {
+			return nil, dialFailure(addr, syscall.ECONNREFUSED)
+		}
+		return dial(ctx, network, addr)
+	}
 }
 
 // locationReply answers 302 with location as it is, or without a Location
@@ -595,7 +611,7 @@ func brokenRedirects(t *testing.T) map[string]struct {
 		unusable bool
 		noCause  bool
 	}{
-		"target that refuses connections": {reply: locationReply(closedURL(t) + "/x?token=" + redirectSecret),
+		"target that refuses connections": {reply: locationReply(refusedURL + "/x?token=" + redirectSecret),
 			want: "last reply: status 302; then: connection refused"},
 		"malformed Location": {reply: locationReply("http://bad host/%zz?token=" + redirectSecret),
 			want: "last reply: status 302; then: unusable redirect", unusable: true},
@@ -640,6 +656,7 @@ func TestExchangeToken_BrokenRedirect(t *testing.T) {
 				ClientID:     "test-client",
 				ClientSecret: sealedForTest(t, "test-secret"),
 			}, newDefaultHTTPClient(10*time.Second, nil, false))
+			refuseDials(baseTransport(handler.httpClient))
 
 			_, err := handler.authenticateClientCredentials(context.Background())
 			if !errors.Is(err, ErrTokenExchangeFailed) {
