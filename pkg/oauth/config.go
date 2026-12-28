@@ -69,7 +69,10 @@ type TokenValidationConfig struct {
 	// RequiredClaims to refuse such a reply.
 	Issuer string
 
-	// ClockSkew allows for clock drift between systems.
+	// ClockSkew is the tolerance for clock drift between systems wherever a
+	// token's times are compared with the clock: exp and nbf of a JWT, of an
+	// introspection reply and of a cached token, and also iat and auth_time of
+	// an ID token. Default: 60 seconds
 	ClockSkew time.Duration
 
 	// RequiredClaims specifies claim names that must be present in the token.
@@ -195,6 +198,11 @@ func (c *Config) Validate() error {
 		c.Timeout = 30 * time.Second
 	}
 
+	// Set default clock skew for every flow: each one reads token times.
+	if c.Validation.ClockSkew <= 0 {
+		c.Validation.ClockSkew = 60 * time.Second
+	}
+
 	return nil
 }
 
@@ -222,11 +230,6 @@ func (c *Config) validateTokenValidation() error {
 		// Introspection URL is optional for hybrid (JWT-only fallback is acceptable)
 	default:
 		return fmt.Errorf("%w: validation method %s", ErrInvalidConfiguration, c.Validation.Method)
-	}
-
-	// Set default clock skew
-	if c.Validation.ClockSkew <= 0 {
-		c.Validation.ClockSkew = 60 * time.Second
 	}
 
 	return nil

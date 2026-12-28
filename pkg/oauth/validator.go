@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -129,20 +128,33 @@ func (v *tokenValidator) keySet() (keyfunc.Keyfunc, error) {
 	return jwks, nil
 }
 
-// validateJWTWith validates a JWT with the key set jwks, taken by keySet.
-func (v *tokenValidator) validateJWTWith(jwks keyfunc.Keyfunc, tokenString string) (*TokenClaims, error) {
-	// Parse and validate the JWT
-	token, err := jwt.Parse(tokenString, jwks.Keyfunc, jwt.WithValidMethods(asymmetricJWTAlgorithms))
-
+// parseVerifiedJWT parses a JWT, verifies its signature with keyfunc and
+// compares its exp and nbf with the clock. It holds the parser options and the
+// error mapping for access tokens and ID tokens alike: only the algorithms in
+// asymmetricJWTAlgorithms are admitted, and clockSkew is the tolerance. The
+// error matches ErrExpiredToken for an expired token, else ErrInvalidToken.
+func parseVerifiedJWT(tokenString string, keyfunc jwt.Keyfunc, clockSkew time.Duration) (*jwt.Token, error) {
+	token, err := jwt.Parse(tokenString, keyfunc,
+		jwt.WithValidMethods(asymmetricJWTAlgorithms),
+		jwt.WithLeeway(clockSkew),
+	)
+	if errors.Is(err, jwt.ErrTokenExpired) {
+		return nil, ErrExpiredToken
+	}
 	if err != nil {
-		if strings.Contains(err.Error(), "expired") {
-			return nil, ErrExpiredToken
-		}
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
-
 	if !token.Valid {
 		return nil, ErrInvalidToken
+	}
+	return token, nil
+}
+
+// validateJWTWith validates a JWT with the key set jwks, taken by keySet.
+func (v *tokenValidator) validateJWTWith(jwks keyfunc.Keyfunc, tokenString string) (*TokenClaims, error) {
+	token, err := parseVerifiedJWT(tokenString, jwks.Keyfunc, v.config.Validation.ClockSkew)
+	if err != nil {
+		return nil, err
 	}
 
 	// Extract claims
@@ -165,7 +177,8 @@ func (v *tokenValidator) validateJWTWith(jwks keyfunc.Keyfunc, tokenString strin
 		return nil, err
 	}
 
-	// Validate time-based claims with clock skew
+	// The parser compared exp and nbf already, except an exp of 0, which it
+	// takes for an absent one
 	if !claims.ValidWithClockSkew(v.config.Validation.ClockSkew) {
 		return nil, ErrExpiredToken
 	}
@@ -190,7 +203,8 @@ func (v *tokenValidator) introspectToken(ctx context.Context, token enclave.Byte
 		return err
 	})
 	if err != nil {
-		if errors.Is(err, ErrIntrospectionFailed) || errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrInvalidClaims) {
+		if errors.Is(err, ErrIntrospectionFailed) || errors.Is(err, ErrInvalidToken) ||
+			errors.Is(err, ErrExpiredToken) || errors.Is(err, ErrInvalidClaims) {
 			return nil, err
 		}
 		return nil, errors.Join(ErrIntrospectionFailed, err)
@@ -272,9 +286,9 @@ func (v *tokenValidator) introspectionClaims(reply []byte) (*TokenClaims, error)
 		ClientID      string           `json:"client_id"`
 		Username      string           `json:"username"`
 		TokenType     string           `json:"token_type"`
-		Exp           int64            `json:"exp"`
+		Exp           *int64           `json:"exp"` // nil when absent or null
 		Iat           int64            `json:"iat"`
-		Nbf           int64            `json:"nbf"`
+		Nbf           *int64           `json:"nbf"` // nil when absent or null
 		Sub           string           `json:"sub"`
 		Aud           suppliedAudience `json:"aud"` // a string or an array (RFC 7662 section 2.2)
 		Iss           suppliedIssuer   `json:"iss"`
@@ -311,16 +325,16 @@ func (v *tokenValidator) introspectionClaims(reply []byte) (*TokenClaims, error)
 		claims.Subject = result.Username
 	}
 
-	if result.Exp > 0 {
-		claims.ExpiresAt = time.Unix(result.Exp, 0)
+	if result.Exp != nil {
+		claims.ExpiresAt = replyTime(*result.Exp)
 	}
 
 	if result.Iat > 0 {
 		claims.IssuedAt = time.Unix(result.Iat, 0)
 	}
 
-	if result.Nbf > 0 {
-		claims.NotBefore = time.Unix(result.Nbf, 0)
+	if result.Nbf != nil {
+		claims.NotBefore = replyTime(*result.Nbf)
 	}
 
 	if result.Scope != "" {
@@ -340,7 +354,38 @@ func (v *tokenValidator) introspectionClaims(reply []byte) (*TokenClaims, error)
 		return nil, err
 	}
 
+	// RFC 7662 makes exp and nbf optional, so only supplied ones are compared
+	// with the clock.
+	if err := v.checkTimes(claims); err != nil {
+		return nil, err
+	}
+
 	return claims, nil
+}
+
+// checkTimes refuses the claims of an introspection reply that are expired or
+// not yet valid, with ClockSkew as the tolerance.
+func (v *tokenValidator) checkTimes(claims *TokenClaims) error {
+	skew := v.config.Validation.ClockSkew
+	expiry := &TokenClaims{ExpiresAt: claims.ExpiresAt}
+	if !expiry.ValidWithClockSkew(skew) {
+		return &claimError{sentinel: ErrExpiredToken, reason: "exp is in the past"}
+	}
+	if !claims.ValidWithClockSkew(skew) {
+		return &claimError{sentinel: ErrInvalidToken, reason: "nbf is in the future"}
+	}
+	return nil
+}
+
+// maxReplyTime is the start of the year 9999, in seconds since the epoch.
+const maxReplyTime = 253370764800
+
+// replyTime converts a supplied exp or nbf of an introspection reply. Values
+// before the epoch or after maxReplyTime become that bound: they keep their
+// meaning for the comparison with the clock, while time.Time would overflow,
+// or take one of them for an unset time, and the cache could not encode them.
+func replyTime(seconds int64) time.Time {
+	return time.Unix(min(max(seconds, 0), maxReplyTime), 0)
 }
 
 // suppliedAudience is the aud member of an introspection reply. supplied is

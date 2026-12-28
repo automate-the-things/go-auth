@@ -95,20 +95,21 @@ func (v *oidcValidator) validateIDTokenString(ctx context.Context, idToken strin
 		return nil, fmt.Errorf("%w: %w", ErrOIDCDiscoveryFailed, err)
 	}
 
-	// Validate JWT signature and standard claims. One snapshot of the key set
-	// serves both checks, so a Close between them cannot take it away.
+	// Validate JWT signature and standard claims. The error keeps its cause, so
+	// that an expired token also matches ErrExpiredToken. One snapshot of the
+	// key set serves both checks, so a Close between them cannot take it away.
 	jwks, err := v.baseValidator.keySet()
 	if err == nil {
 		_, err = v.baseValidator.validateJWTWith(jwks, idToken)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrOIDCInvalidIDToken, err)
+		return nil, fmt.Errorf("%w: %w", ErrOIDCInvalidIDToken, err)
 	}
 
 	// Parse OIDC-specific claims
-	jwtToken, err := parseVerifiedIDToken(idToken, jwks.Keyfunc)
+	jwtToken, err := parseVerifiedJWT(idToken, jwks.Keyfunc, v.config.Validation.ClockSkew)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrOIDCInvalidIDToken, err)
+		return nil, fmt.Errorf("%w: %w", ErrOIDCInvalidIDToken, err)
 	}
 
 	idClaims, err := parseIDTokenClaims(jwtToken)
@@ -127,12 +128,6 @@ func (v *oidcValidator) validateIDTokenString(ctx context.Context, idToken strin
 	}
 
 	return idClaims, nil
-}
-
-// parseVerifiedIDToken parses and verifies an ID token with keyfunc, admitting
-// only the asymmetric algorithms in asymmetricJWTAlgorithms.
-func parseVerifiedIDToken(idToken string, keyfunc jwt.Keyfunc) (*jwt.Token, error) {
-	return jwt.Parse(idToken, keyfunc, jwt.WithValidMethods(asymmetricJWTAlgorithms))
 }
 
 // validateOIDCClaims performs OIDC-specific claim validations. alg is the
@@ -203,7 +198,7 @@ func (v *oidcValidator) validateTimeClaims(claims *IDTokenClaims) error {
 	if claims.ExpiresAt > 0 {
 		exp := time.Unix(claims.ExpiresAt, 0)
 		if now.After(exp.Add(clockSkew)) {
-			return fmt.Errorf("%w: id token expired", ErrExpiredToken)
+			return fmt.Errorf("%w: %w", ErrOIDCInvalidIDToken, ErrExpiredToken)
 		}
 	}
 
@@ -215,8 +210,13 @@ func (v *oidcValidator) validateTimeClaims(claims *IDTokenClaims) error {
 		}
 	}
 
-	// Validate auth_time vs max_age
-	if v.config.OIDC.MaxAge > 0 && claims.AuthTime > 0 {
+	// Validate auth_time vs max_age. OpenID Connect Core 1.0 section 2
+	// requires auth_time when max_age is requested; 0 stands for a claim that
+	// is absent or not a number.
+	if v.config.OIDC.MaxAge > 0 {
+		if claims.AuthTime == 0 {
+			return fmt.Errorf("%w: auth_time is required with max_age", ErrOIDCInvalidIDToken)
+		}
 		authTime := time.Unix(claims.AuthTime, 0)
 		maxAge := time.Duration(v.config.OIDC.MaxAge) * time.Second
 		if now.After(authTime.Add(maxAge).Add(clockSkew)) {
