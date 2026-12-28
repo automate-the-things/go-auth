@@ -19,10 +19,17 @@
   without `iss` is still accepted; add `iss` to `RequiredClaims` to refuse it
   ([#133]).
 - `pkg/oauth`: when the cached discovery document has expired, it stands in
-  for a failed fetch only after a network failure or a 5xx. A 4xx, a 200 reply
-  that carries an `error`, an invalid or undecodable document, and a context
-  that was canceled or ran out of time now reach the callers of
-  `GetUserInfo` and `ValidateIDToken` ([#133]).
+  for a failed fetch only after a network failure or a 5xx. A 4xx, also one
+  followed by network failures on the retries (the newest reply decides), a
+  200 reply that carries an `error`, an invalid, undecodable or oversized
+  document, and a context that was canceled or ran out of time now reach the
+  callers of `GetUserInfo` and `ValidateIDToken` ([#133]).
+- `pkg/oauth`: a token, introspection, userinfo or discovery reply longer
+  than 1 MiB is refused without being parsed. The error matches the
+  endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
+  `ErrOIDCInvalidUserInfo` or `ErrOIDCDiscoveryFailed`), names the status and
+  says "the reply is too large". Of a reply with an error status, or one that
+  is retried, the first 64 KiB are read ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,
   introspection, userinfo, discovery) names the status, 200 included, also
   when the reply cannot be read or decoded or lacks its access token or `sub`,
@@ -33,7 +40,9 @@
   OAuth or OpenID Connect code or one of a preset provider, JSON escapes
   decoded. Any other code, at any status, gives "the reply carries an
   unrecognized error code". The `error` member is read apart from the other
-  fields, so a field of the wrong type does not hide it. `error_description`,
+  fields, so a field of the wrong type does not hide it. When an error reply
+  is cut at 64 KiB, a complete top-level `error` member before the cut is
+  still reported. `error_description`,
   any other reply text and the JSON decoder's text are left out, since a
   provider or gateway can repeat the submitted secret, password or token
   there ([#133]).

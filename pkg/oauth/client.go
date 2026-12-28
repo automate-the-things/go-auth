@@ -2,8 +2,8 @@ package oauth
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"time"
@@ -92,7 +92,8 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	canReplay := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
 	backoff := initialBackoff
-	lastReply := ""
+	// lastReply is the newest retried reply; its err is set only when returned.
+	var lastReply *afterReplyError
 
 	for attempt := 1; ; attempt++ {
 		resp, err := t.base.RoundTrip(req)
@@ -103,7 +104,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, afterReply(lastReply, err)
 		}
 		if resp != nil {
-			lastReply = drainReply(resp)
+			lastReply = &afterReplyError{status: resp.StatusCode, description: drainReply(resp)}
 		}
 
 		timer := time.NewTimer(backoff)
@@ -130,24 +131,47 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // drainReply reads and closes a reply that is about to be retried and returns
 // its status and error code as replyStatus describes them; the rest of the
-// body is left out.
+// body is left out. At most maxErrorReply bytes are read, and a known code
+// before that cutoff is kept.
 func drainReply(resp *http.Response) string {
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorReply))
-	defer enclave.Wipe(body)
+	body, cut, err := readErrorReply(errRetriedReply, resp.StatusCode, resp.Body)
 	if err != nil {
 		return fmt.Sprintf("status %d", resp.StatusCode)
 	}
-	return replyStatus(resp.StatusCode, body)
+	defer enclave.Wipe(body)
+	return replyStatus(resp.StatusCode, body, cut)
 }
+
+// errRetriedReply is the sentinel readErrorReply needs for a reply that is
+// drained before a retry; its error is never returned.
+var errRetriedReply = errors.New("oauth: retried reply")
+
+// afterReplyError is the error of a request whose last attempt failed after
+// the provider had replied to an earlier one. It keeps the newest reply's
+// status, so that a caller can tell a refusal (4xx) from a failure on the
+// provider's side, and its description as replyStatus gives it; it unwraps to
+// the cause of the last attempt. http.Client wraps it in a *url.Error, which
+// errors.As passes through.
+type afterReplyError struct {
+	status      int
+	description string
+	err         error
+}
+
+func (e *afterReplyError) Error() string {
+	return "last reply: " + e.description + "; then: " + e.err.Error()
+}
+
+func (e *afterReplyError) Unwrap() error { return e.err }
 
 // afterReply adds the newest provider reply, if any, to err. err stays
 // reachable with errors.Is.
-func afterReply(lastReply string, err error) error {
-	if err == nil || lastReply == "" {
+func afterReply(lastReply *afterReplyError, err error) error {
+	if err == nil || lastReply == nil {
 		return err
 	}
-	return fmt.Errorf("last reply: %s; then: %w", lastReply, err)
+	return &afterReplyError{status: lastReply.status, description: lastReply.description, err: err}
 }
 
 // shouldRetry determines if an HTTP response indicates a transient failure.

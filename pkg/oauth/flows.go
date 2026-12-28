@@ -198,16 +198,16 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return nil, readStatusError(ErrTokenExchangeFailed, resp)
+	}
+
 	// Residue R5: the transport's response copies are not ours; this one is wiped.
 	respBody, err := readReply(ErrTokenExchangeFailed, resp.StatusCode, resp.Body)
 	if err != nil {
 		return nil, err
 	}
 	defer enclave.Wipe(respBody)
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, statusError(ErrTokenExchangeFailed, resp.StatusCode, respBody)
-	}
 
 	return parseTokenResponse(respBody)
 }
@@ -285,8 +285,18 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	return token, nil
 }
 
-// maxErrorReply bounds how much of a reply with an error status is read.
+// maxReply bounds every provider reply this package reads. A token,
+// introspection, userinfo or discovery reply is a few kilobytes; a provider
+// that sends more than 1 MiB is refused, so that it cannot exhaust memory.
+const maxReply = 1 << 20
+
+// maxErrorReply bounds how much of a reply with an error status, or of one
+// about to be retried, is read: its error member comes first in practice, and
+// the rest is not reported.
 const maxErrorReply = 64 << 10
+
+// errReplyTooLarge stands for a reply longer than maxReply.
+var errReplyTooLarge = errors.New("the reply is too large")
 
 // errUndecodableReply stands for any reply that cannot be decoded. The decoder's
 // own text is left out because it can quote the reply.
@@ -451,8 +461,13 @@ func replyError(sentinel error, status int, raw json.RawMessage) error {
 
 // replyErrorMember returns the raw "error" member of a JSON reply body. It is
 // decoded apart from every other member, so that a member of the wrong type
-// beside it cannot hide it. The caller wipes the result.
-func replyErrorMember(body []byte) json.RawMessage {
+// beside it cannot hide it. cut reports that body is only the start of the
+// reply, cut at maxErrorReply; cutErrorMember then reads it. The caller wipes
+// the result.
+func replyErrorMember(body []byte, cut bool) json.RawMessage {
+	if cut {
+		return cutErrorMember(body)
+	}
 	var reply struct {
 		Error json.RawMessage `json:"error"`
 	}
@@ -463,10 +478,172 @@ func replyErrorMember(body []byte) json.RawMessage {
 	return reply.Error
 }
 
-// errorInReply returns the error for a reply whose JSON body carries an error
-// member, or nil when it carries none.
+// cutErrorMember finds the top-level "error" member in body, the start of a
+// reply cut at maxErrorReply, which json.Unmarshal would refuse as a whole. It
+// walks the members of the top-level object up to the cut and checks each
+// complete key and value with json.Valid; a value is skipped, so an "error"
+// key nested in another member or written inside a string does not count. A
+// member that the cut ends in the middle is not used, and nor is one after the
+// cut. When the object holds the key more than once before the cut, the last
+// complete member counts, as it does for json.Unmarshal; when the text before
+// the cut is not well formed, there is no member. Keys match "error" without
+// regard to case, as json.Unmarshal matches them. body is scanned in place:
+// no decoder buffer holds a copy. The caller wipes the result, a copy.
+func cutErrorMember(body []byte) json.RawMessage {
+	i := skipJSONSpace(body, 0)
+	if i == len(body) || body[i] != '{' {
+		return nil
+	}
+	var found []byte
+	for i++; ; {
+		i = skipJSONSpace(body, i)
+		keyEnd := jsonValueEnd(body, i)
+		if keyEnd == scanShort {
+			break
+		}
+		if keyEnd == scanBad || body[i] != '"' {
+			return nil
+		}
+		key := body[i:keyEnd]
+		i = skipJSONSpace(body, keyEnd)
+		if i == len(body) {
+			break
+		}
+		if body[i] != ':' {
+			return nil
+		}
+		i = skipJSONSpace(body, i+1)
+		valueEnd := jsonValueEnd(body, i)
+		if valueEnd == scanShort {
+			break
+		}
+		if valueEnd == scanBad {
+			return nil
+		}
+		if isErrorKey(key) {
+			found = body[i:valueEnd]
+		}
+		i = skipJSONSpace(body, valueEnd)
+		if i == len(body) {
+			break
+		}
+		switch body[i] {
+		case ',':
+			i++
+		case '}':
+			// The object ends before the cut: only space may follow it.
+			if skipJSONSpace(body, i+1) != len(body) {
+				return nil
+			}
+			return bytes.Clone(found)
+		default:
+			return nil
+		}
+	}
+	return bytes.Clone(found)
+}
+
+// Results of jsonValueEnd besides an index.
+const (
+	scanBad   = -1 // the text is not well formed
+	scanShort = -2 // the text ends before the value does
+)
+
+// jsonValueEnd returns the index just after the JSON value that starts at
+// body[i], scanBad or scanShort. Brackets are matched outside strings only, and
+// the complete value is then checked with json.Valid.
+func jsonValueEnd(body []byte, i int) int {
+	if i >= len(body) {
+		return scanShort
+	}
+	end := scanShort
+	switch body[i] {
+	case '"':
+		end = jsonStringEnd(body, i)
+	case '{', '[':
+		depth := 0
+		for j := i; j < len(body); j++ {
+			switch body[j] {
+			case '"':
+				j = jsonStringEnd(body, j)
+				if j < 0 {
+					return j
+				}
+				j-- // the loop steps past the closing quote
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+			if depth == 0 {
+				end = j + 1
+				break
+			}
+		}
+	default:
+		// A number or a literal: it ends at the first byte that cannot
+		// continue it; when the text ends first, the cut may be inside it.
+		j := i
+		for j < len(body) && (body[j] == '-' || body[j] == '+' || body[j] == '.' ||
+			'0' <= body[j] && body[j] <= '9' || 'a' <= body[j] && body[j] <= 'z' || 'A' <= body[j] && body[j] <= 'Z') {
+			j++
+		}
+		if j < len(body) {
+			end = j
+		}
+	}
+	if end < 0 {
+		return end
+	}
+	if !json.Valid(body[i:end]) {
+		return scanBad
+	}
+	return end
+}
+
+// jsonStringEnd returns the index just after the JSON string that starts at
+// body[i], scanBad or scanShort. Escapes are checked later by json.Valid.
+func jsonStringEnd(body []byte, i int) int {
+	for j := i + 1; j < len(body); j++ {
+		switch c := body[j]; {
+		case c == '\\':
+			j++
+		case c == '"':
+			return j + 1
+		case c < 0x20:
+			return scanBad
+		}
+	}
+	return scanShort
+}
+
+// skipJSONSpace returns the index of the first byte at or after i that is not
+// JSON white space.
+func skipJSONSpace(body []byte, i int) int {
+	for i < len(body) && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// isErrorKey reports whether the JSON string key decodes to "error" without
+// regard to case.
+func isErrorKey(key []byte) bool {
+	var buf [len("error")]byte
+	n, ok := decodeASCIIString(key, buf[:])
+	return ok && bytes.EqualFold(buf[:n], []byte("error"))
+}
+
+// errorInReply returns the error for a complete reply whose JSON body carries
+// an error member, or nil when it carries none.
 func errorInReply(sentinel error, status int, body []byte) error {
-	raw := replyErrorMember(body)
+	return errorInBody(sentinel, status, body, false)
+}
+
+// errorInBody is errorInReply for a body that may be cut, as replyErrorMember
+// describes.
+func errorInBody(sentinel error, status int, body []byte, cut bool) error {
+	raw := replyErrorMember(body, cut)
 	defer enclave.Wipe(raw)
 	if _, present := replyErrorCode(raw); !present {
 		return nil
@@ -480,10 +657,12 @@ func undecodableError(sentinel error, status int) error {
 }
 
 // replyStatus describes a reply by its status and, from a JSON body that
-// carries an error, the known code or errUnrecognizedErrorCode: "status 429: temporarily_unavailable", "status 503:
-// the reply carries an unrecognized error code" or "status 503".
-func replyStatus(status int, body []byte) string {
-	raw := replyErrorMember(body)
+// carries an error, the known code or errUnrecognizedErrorCode:
+// "status 429: temporarily_unavailable", "status 503: the reply carries an
+// unrecognized error code" or "status 503". cut is as replyErrorMember
+// describes.
+func replyStatus(status int, body []byte, cut bool) string {
+	raw := replyErrorMember(body, cut)
 	defer enclave.Wipe(raw)
 	code, present := replyErrorCode(raw)
 	switch {
@@ -497,35 +676,56 @@ func replyStatus(status int, body []byte) string {
 
 // statusError is the error for a reply with status other than 200. It keeps
 // the status and, from a JSON body, the known error code or
-// errUnrecognizedErrorCode.
-func statusError(sentinel error, status int, body []byte) error {
-	if err := errorInReply(sentinel, status, body); err != nil {
+// errUnrecognizedErrorCode. cut is as replyErrorMember describes.
+func statusError(sentinel error, status int, body []byte, cut bool) error {
+	if err := errorInBody(sentinel, status, body, cut); err != nil {
 		return err
 	}
 	return fmt.Errorf("%w: status %d", sentinel, status)
 }
 
-// readReply reads the body r of a reply with status. A failed read keeps the
-// status and its cause, so errors.Is finds a context error. The caller wipes
-// the result.
+// readReply reads the body r of a reply with status, at most maxReply bytes.
+// It reads one byte more to tell a longer reply apart: that reply is refused
+// with errReplyTooLarge and never parsed in part. A failed read keeps the
+// status and its cause, so errors.Is finds a context error. What was read is
+// wiped on every error. The caller wipes the result.
 func readReply(sentinel error, status int, r io.Reader) ([]byte, error) {
-	body, err := io.ReadAll(r)
+	body, err := io.ReadAll(io.LimitReader(r, maxReply+1))
 	if err != nil {
 		enclave.Wipe(body)
 		return nil, fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, status, err)
 	}
+	if len(body) > maxReply {
+		enclave.Wipe(body)
+		return nil, fmt.Errorf("%w: status %d: %w", sentinel, status, errReplyTooLarge)
+	}
 	return body, nil
+}
+
+// readErrorReply reads the start of a reply with an error status, or of one
+// about to be retried: at most maxErrorReply bytes, and one more to report
+// whether the reply was cut. The caller wipes the result.
+func readErrorReply(sentinel error, status int, r io.Reader) (body []byte, cut bool, err error) {
+	body, err = readReply(sentinel, status, io.LimitReader(r, maxErrorReply+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(body) > maxErrorReply {
+		enclave.Wipe(body[maxErrorReply:])
+		return body[:maxErrorReply], true, nil
+	}
+	return body, false, nil
 }
 
 // readStatusError reads a reply with status other than 200 and returns its
 // error.
 func readStatusError(sentinel error, resp *http.Response) error {
-	body, err := readReply(sentinel, resp.StatusCode, io.LimitReader(resp.Body, maxErrorReply))
+	body, cut, err := readErrorReply(sentinel, resp.StatusCode, resp.Body)
 	if err != nil {
 		return err
 	}
 	defer enclave.Wipe(body)
-	return statusError(sentinel, resp.StatusCode, body)
+	return statusError(sentinel, resp.StatusCode, body, cut)
 }
 
 // newFormRequest builds a POST carrying body as an

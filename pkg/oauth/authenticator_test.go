@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -193,10 +194,67 @@ func TestDiscoveryIncompleteDocument(t *testing.T) {
 	}
 }
 
+// replySequence answers the nth request with the nth handler, and every
+// later one with the last. The HTTP transport may itself send a request again
+// on a new connection after a hang-up, so a hang-up should come last.
+func replySequence(steps ...http.HandlerFunc) http.HandlerFunc {
+	var mu sync.Mutex
+	n := 0
+	return func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		step := steps[min(n, len(steps)-1)]
+		n++
+		mu.Unlock()
+		step(w, r)
+	}
+}
+
+// statusReply answers with status and a JSON body.
+func statusReply(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	}
+}
+
+// hangUp closes the connection without a reply: a network failure.
+func hangUp(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("Hijack() failed: %v", err)
+			return
+		}
+		conn.Close()
+	}
+}
+
+// expiredDiscovery caches an expired discovery document for issuer whose
+// userinfo endpoint is userInfo.
+func expiredDiscovery(t *testing.T, auth *Authenticator, issuer, userInfo string) {
+	t.Helper()
+	if err := auth.discoveryClient.SetDiscovery(&OIDCDiscoveryConfig{
+		Issuer:                           issuer,
+		AuthorizationEndpoint:            issuer + "/authorize",
+		TokenEndpoint:                    issuer + "/token",
+		UserInfoEndpoint:                 userInfo,
+		JWKSUri:                          issuer + "/jwks",
+		ResponseTypesSupported:           []string{"code"},
+		SubjectTypesSupported:            []string{"public"},
+		IDTokenSigningAlgValuesSupported: []string{"RS256"},
+		FetchedAt:                        time.Now().Add(-48 * time.Hour),
+	}); err != nil {
+		t.Fatalf("SetDiscovery() failed: %v", err)
+	}
+}
+
 // TestDiscoveryExpiredCache covers a discovery fetch that fails while the
-// cached document has expired. An explicit provider error and an ended
+// cached document has expired. An explicit provider error, a 4xx as the
+// newest reply before network failures, an oversized reply and an ended
 // context reach the callers of GetUserInfo and ValidateIDToken; a network
-// failure and a 5xx still fall back to the stale document.
+// failure and a 5xx, also as the newest reply before network failures, still
+// fall back to the stale document.
 func TestDiscoveryExpiredCache(t *testing.T) {
 	calls := map[string]struct {
 		call     func(ctx context.Context, auth *Authenticator, issuer string) error
@@ -225,7 +283,9 @@ func TestDiscoveryExpiredCache(t *testing.T) {
 	stall := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 	cases := map[string]struct {
 		discovery http.HandlerFunc
-		context   func() (context.Context, context.CancelFunc)
+		// sequence, when set, stands for discovery: its replies in order.
+		sequence []http.HandlerFunc
+		context  func() (context.Context, context.CancelFunc)
 		// want is nil when the stale document is used.
 		want     []error
 		wantText string
@@ -243,6 +303,18 @@ func TestDiscoveryExpiredCache(t *testing.T) {
 			return context.WithTimeout(context.Background(), 50*time.Millisecond)
 		}, want: []error{ErrOIDCDiscoveryFailed, context.DeadlineExceeded}},
 		"503 reply": {discovery: reply(http.StatusServiceUnavailable, `{"error":"server_error"}`)},
+		"429 then network failures": {sequence: []http.HandlerFunc{statusReply(http.StatusTooManyRequests, `{"error":"temporarily_unavailable"}`), hangUp(t)},
+			want: []error{ErrOIDCDiscoveryFailed}},
+		"503 then network failures": {sequence: []http.HandlerFunc{statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`), hangUp(t)}},
+		"429, 503, then network failures": {sequence: []http.HandlerFunc{
+			statusReply(http.StatusTooManyRequests, `{"error":"temporarily_unavailable"}`),
+			statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`), hangUp(t)}},
+		"503, 429, then network failures": {sequence: []http.HandlerFunc{
+			statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`),
+			statusReply(http.StatusTooManyRequests, `{"error":"temporarily_unavailable"}`), hangUp(t)},
+			want: []error{ErrOIDCDiscoveryFailed}},
+		"oversized 200 reply": {discovery: statusReply(http.StatusOK, `{"pad":"`+strings.Repeat("a", maxReply)+`"}`),
+			want: []error{ErrOIDCDiscoveryFailed, errReplyTooLarge}},
 		"network failure": {discovery: func(w http.ResponseWriter, r *http.Request) {
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
@@ -255,20 +327,12 @@ func TestDiscoveryExpiredCache(t *testing.T) {
 	for callName, c := range calls {
 		for name, tt := range cases {
 			t.Run(callName+"/"+name, func(t *testing.T) {
-				auth, issuer := discoveryAuthenticator(t, tt.discovery)
-				if err := auth.discoveryClient.SetDiscovery(&OIDCDiscoveryConfig{
-					Issuer:                           issuer,
-					AuthorizationEndpoint:            issuer + "/authorize",
-					TokenEndpoint:                    issuer + "/token",
-					UserInfoEndpoint:                 issuer + "/userinfo",
-					JWKSUri:                          issuer + "/jwks",
-					ResponseTypesSupported:           []string{"code"},
-					SubjectTypesSupported:            []string{"public"},
-					IDTokenSigningAlgValuesSupported: []string{"RS256"},
-					FetchedAt:                        time.Now().Add(-48 * time.Hour),
-				}); err != nil {
-					t.Fatalf("SetDiscovery() failed: %v", err)
+				discovery := tt.discovery
+				if tt.sequence != nil {
+					discovery = replySequence(tt.sequence...) // one count per subtest
 				}
+				auth, issuer := discoveryAuthenticator(t, discovery)
+				expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
 				ctx, cancel := context.Background(), context.CancelFunc(func() {})
 				if tt.context != nil {
 					ctx, cancel = tt.context()
@@ -294,6 +358,55 @@ func TestDiscoveryExpiredCache(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestDiscoveryExpiredCache_NoBearerAfterA4xx checks that GetUserInfo, when
+// discovery gets a 429 and then network failures, sends no request with the
+// bearer token to the userinfo endpoint of the expired document. After a 503
+// and network failures the expired document is used, which shows that the
+// recorder sees such a request.
+func TestDiscoveryExpiredCache_NoBearerAfterA4xx(t *testing.T) {
+	for name, tt := range map[string]struct {
+		status   int
+		wantUsed bool
+	}{
+		"429 then network failures": {status: http.StatusTooManyRequests},
+		"503 then network failures": {status: http.StatusServiceUnavailable, wantUsed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var bearers []string
+			userInfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				bearers = append(bearers, r.Header.Get("Authorization"))
+				mu.Unlock()
+				statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
+			}))
+			defer userInfo.Close()
+
+			auth, issuer := discoveryAuthenticator(t, replySequence(statusReply(tt.status, `{"error":"temporarily_unavailable"}`), hangUp(t)))
+			expiredDiscovery(t, auth, issuer, userInfo.URL)
+
+			_, err := auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token-5e1d"))
+			mu.Lock()
+			defer mu.Unlock()
+			if !tt.wantUsed {
+				if !errors.Is(err, ErrOIDCDiscoveryFailed) {
+					t.Errorf("GetUserInfo() error = %v, want ErrOIDCDiscoveryFailed", err)
+				}
+				if len(bearers) != 0 {
+					t.Errorf("the expired document's userinfo endpoint got %d requests, want none", len(bearers))
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("GetUserInfo() error = %v, want the expired document used", err)
+			}
+			if len(bearers) != 1 || bearers[0] != "Bearer access-token-5e1d" {
+				t.Errorf("the expired document's userinfo endpoint got %q, want one request with the bearer token", bearers)
+			}
+		})
 	}
 }
 
