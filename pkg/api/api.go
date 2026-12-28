@@ -398,7 +398,9 @@ func OTP(auth otpAuthenticator) Handler {
 // password. With neither, the Handler returns ErrMissingPIN.
 // The username is not forwarded, so a valid PIN does not prove that the token
 // belongs to that user.
-// pkcs11.ErrInvalidPIN also matches ErrRejected.
+// pkcs11.ErrInvalidPIN also matches ErrRejected. The native provider returns it
+// for CKR_PIN_INCORRECT, CKR_PIN_INVALID and CKR_PIN_LEN_RANGE, but not for
+// CKR_PIN_LOCKED or CKR_PIN_EXPIRED.
 // NewService refuses the Handler when auth is nil.
 func PKCS11(auth pinAuthenticator) Handler {
 	if isNil(auth) {
