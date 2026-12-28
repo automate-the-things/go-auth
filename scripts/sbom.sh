@@ -4,7 +4,8 @@
 #   usage: scripts/sbom.sh <version> <out-dir>
 #
 # Writes <out-dir>/go-auth-<version>.cdx.json for the checked-out commit, with
-# every module of the build list (`go list -m all`) and its licence. It
+# every module of the build list (`go list -m all`), its licence and its scope:
+# "required" if a shipped build uses the module, "excluded" if none does. It
 # installs nothing: scripts/install-sbom-tool.sh installs the generator. The
 # file appears only when it is complete. Module downloads go to the module
 # cache, as in any build.
@@ -69,6 +70,25 @@ generate() {
 	}
 }
 
+# list_shipped <cgo-enabled> <tags>: append the modules that provide a package
+# to a non-test build of ./pkg/... with that setting. The caller's CGO_ENABLED
+# and tags do not count. go list reads the import graph only: it needs no C
+# compiler and no C header.
+list_shipped() {
+	CGO_ENABLED=$1 go list -deps -tags "$2" \
+		-f '{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}' \
+		./pkg/... >>"${tmp:?}/shipped" </dev/null ||
+		fail "cannot list the packages of ./pkg/... (CGO_ENABLED=$1, tags '$2')"
+}
+
+# The default build ships with cgo on or off; the tags select code only with
+# cgo on.
+: >"${tmp:?}/shipped"
+list_shipped 0 ''
+list_shipped 1 ''
+list_shipped 1 cgo
+list_shipped 1 cgo,pkcs11
+
 generate . "$tmp/base.json" -test
 
 # The generator leaves out the modules it finds no import path to from this
@@ -105,27 +125,30 @@ while read -r path selected; do
 	printf 'package stub\n' >"${tmp:?}/stub/stub.go"
 	generate "$stub" "$tmp/stub.json" </dev/null
 
-	# Scope "excluded" is CycloneDX's word for a component that is not
-	# reachable at run time.
 	jq --arg version "$selected" --arg sum "$sum" '
 		.metadata.component
 		| .version = $version
 		| .purl = "pkg:golang/\(.name)@\($version)"
 		| ."bom-ref" = "\(.purl)?type=module"
-		| .scope = "excluded"
 		| .hashes = [{alg: "SHA-256", content: $sum}]' "$tmp/stub.json" >>"${tmp:?}/added.json"
 done <"$tmp/missing"
 
 # The generator reads the main module's version from git; the caller's version
-# replaces it wherever the main component is named.
-jq --arg version "$version" --slurpfile added "$tmp/added.json" '
+# replaces it wherever the main component is named. The scope of every component
+# comes from the shipped builds, not from the generator: "required" for a module
+# they use, and "excluded", CycloneDX's word for a component that is not
+# reachable at run time, for any other.
+jq --arg version "$version" --slurpfile added "$tmp/added.json" \
+	--rawfile shipped "$tmp/shipped" '
 	.metadata.component."bom-ref" as $old
 	| "pkg:golang/\(.metadata.component.name)@\($version)" as $purl
 	| "\($purl)?type=module" as $ref
 	| .metadata.component.version = $version
 	| .metadata.component.purl = $purl
 	| .metadata.component."bom-ref" = $ref
-	| .components = ((.components // []) + $added | sort_by(.name))
+	| ($shipped | split("\n")) as $names
+	| .components = ((.components // []) + $added | sort_by(.name)
+		| map(.scope = if IN(.name; $names[]) then "required" else "excluded" end))
 	| (.dependencies[]?.ref | select(. == $old)) = $ref
 	| (.dependencies[]?.dependsOn[]? | select(. == $old)) = $ref' \
 	"$tmp/base.json" >"${tmp:?}/sbom.json"

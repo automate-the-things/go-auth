@@ -5,9 +5,11 @@ package ci_test
 // the pinned generator, and installs it for itself when PATH has none.
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +35,7 @@ type sbomComponent struct {
 	Name     string       `json:"name"`
 	Version  string       `json:"version"`
 	PURL     string       `json:"purl"`
+	Scope    string       `json:"scope"`
 	Licenses sbomLicenses `json:"licenses"`
 	Evidence struct {
 		Licenses sbomLicenses `json:"licenses"`
@@ -223,5 +226,182 @@ func TestSBOM_ListsBuildList(t *testing.T) {
 	}
 	if len(got) != modules {
 		t.Errorf("the SBOM lists %d components, the build list has %d", len(got), modules)
+	}
+
+	for name, want := range map[string]string{
+		"github.com/golang-jwt/jwt/v5": "required", // every build
+		"github.com/msteinert/pam/v2":  "required", // cgo only
+		"github.com/miekg/pkcs11":      "required", // cgo and pkcs11 only
+		"gopkg.in/yaml.v3":             "excluded", // tests only, listed by the generator
+		"github.com/davecgh/go-spew":   "excluded", // no import path, added by the script
+	} {
+		if scope := got[name].Scope; scope != want {
+			t.Errorf("%s has scope %q, want %q", name, scope, want)
+		}
+	}
+}
+
+// sbomDeps are the dependencies of the module newSBOMFixture builds, by the
+// build that uses each of them, with the scope the SBOM must give it.
+var sbomDeps = map[string]string{
+	"example.com/default":    "required",
+	"example.com/withcgo":    "required",
+	"example.com/withpkcs11": "required",
+	"example.com/testonly":   "excluded",
+	"example.com/unused":     "excluded",
+}
+
+// sbomFixture is a small module that requires sbomDeps, served by a file proxy,
+// and that has the Makefile and scripts of this repository.
+type sbomFixture struct {
+	t   *testing.T
+	dir string
+	env []string
+}
+
+// newSBOMFixture builds the module. The dependency named unlicensed, if any,
+// comes without a license file.
+func newSBOMFixture(t *testing.T, unlicensed string) *sbomFixture {
+	t.Helper()
+	requireSBOMTool(t)
+	license, err := os.ReadFile(filepath.Join(repoRoot, "LICENSE.md"))
+	if err != nil {
+		t.Fatalf("read the license: %v", err)
+	}
+	root := t.TempDir()
+	f := &sbomFixture{t: t, dir: filepath.Join(root, "module")}
+	proxy := filepath.Join(root, "proxy")
+	f.env = append(os.Environ(),
+		"GOPROXY=file://"+filepath.ToSlash(proxy),
+		"GOSUMDB=off",
+		"GONOPROXY=none",
+		"GOWORK=off",
+		"GOTOOLCHAIN=local",
+		"GOFLAGS=-modcacherw", // t.TempDir must be able to remove the cache
+		"GOMODCACHE="+filepath.Join(root, "modcache"),
+		"CC="+filepath.Join(root, "no-c-compiler"),
+	)
+
+	gomod := "module example.com/app\n\ngo 1.21\n"
+	for dep := range sbomDeps {
+		gomod += "\nrequire " + dep + " v1.0.0\n"
+		files := map[string]string{
+			"go.mod": "module " + dep + "\n\ngo 1.21\n",
+			"dep.go": "package dep\n",
+		}
+		if dep != unlicensed {
+			files["LICENSE"] = string(license)
+		}
+		f.serve(proxy, dep, files)
+	}
+	for name, content := range map[string]string{
+		"go.mod":              gomod,
+		"LICENSE":             string(license),
+		"pkg/a/a.go":          "package a\n\nimport _ \"example.com/default\"\n",
+		"pkg/a/cgo.go":        "//go:build cgo\n\npackage a\n\n// #include <no-such-header.h>\nimport \"C\"\n\nimport _ \"example.com/withcgo\"\n",
+		"pkg/a/cgo_pkcs11.go": "//go:build cgo && pkcs11\n\npackage a\n\nimport _ \"example.com/withpkcs11\"\n",
+		"pkg/a/a_test.go":     "package a\n\nimport _ \"example.com/testonly\"\n",
+	} {
+		path := filepath.Join(f.dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", name, err)
+		}
+		writeFile(t, path, content)
+	}
+	for _, name := range []string{"Makefile", "mk", "scripts"} {
+		target, err := filepath.Abs(filepath.Join(repoRoot, name))
+		if err != nil {
+			t.Fatalf("resolve %s: %v", name, err)
+		}
+		if err := os.Symlink(target, filepath.Join(f.dir, name)); err != nil {
+			t.Fatalf("link %s: %v", name, err)
+		}
+	}
+	// go.sum: "all" covers the module that nothing imports.
+	if out, err := f.run("go", "mod", "download", "all"); err != nil {
+		t.Fatalf("go mod download: %v\n%s", err, out)
+	}
+	return f
+}
+
+// serve puts version v1.0.0 of module path in the file proxy at dir.
+func (f *sbomFixture) serve(dir, path string, files map[string]string) {
+	f.t.Helper()
+	versions := filepath.Join(dir, filepath.FromSlash(path), "@v")
+	if err := os.MkdirAll(versions, 0o755); err != nil {
+		f.t.Fatalf("mkdir the proxy: %v", err)
+	}
+	writeFile(f.t, filepath.Join(versions, "v1.0.0.info"), `{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`)
+	writeFile(f.t, filepath.Join(versions, "v1.0.0.mod"), files["go.mod"])
+	var content strings.Builder
+	archive := zip.NewWriter(&content)
+	for name, text := range files {
+		w, err := archive.Create(path + "@v1.0.0/" + name)
+		if err != nil {
+			f.t.Fatalf("zip %s: %v", path, err)
+		}
+		if _, err := io.WriteString(w, text); err != nil {
+			f.t.Fatalf("zip %s: %v", path, err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		f.t.Fatalf("zip %s: %v", path, err)
+	}
+	writeFile(f.t, filepath.Join(versions, "v1.0.0.zip"), content.String())
+}
+
+func (f *sbomFixture) run(name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = f.dir
+	cmd.Env = f.env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// The scope says whether a shipped build uses the module, not what the caller's
+// CGO_ENABLED selects, and finding it out takes no C compiler or header.
+func TestSBOM_ScopeFollowsShippedBuilds(t *testing.T) {
+	f := newSBOMFixture(t, "")
+	for _, cgo := range []string{"0", "1"} {
+		t.Run("CGO_ENABLED="+cgo, func(t *testing.T) {
+			dir := t.TempDir()
+			// The Makefile exports CGO_ENABLED, so only an argument sets it.
+			out, err := f.run("make", "--no-print-directory", "sbom",
+				"VERSION="+sbomVersion, "SBOM_DIR="+dir, "CGO_ENABLED="+cgo)
+			mustPass(t, out, err)
+			data, err := os.ReadFile(filepath.Join(dir, "go-auth-"+sbomVersion+".cdx.json"))
+			if err != nil {
+				t.Fatalf("read the SBOM: %v", err)
+			}
+			var bom struct {
+				Components []sbomComponent `json:"components"`
+			}
+			if err := json.Unmarshal(data, &bom); err != nil {
+				t.Fatalf("parse the SBOM: %v", err)
+			}
+			got := map[string]string{}
+			for _, c := range bom.Components {
+				got[c.Name] = c.Scope
+			}
+			if !maps.Equal(got, sbomDeps) {
+				t.Errorf("the scopes are %v, want %v", got, sbomDeps)
+			}
+		})
+	}
+}
+
+func TestSBOM_MissingLicenceFails(t *testing.T) {
+	for name, dep := range map[string]string{
+		"listed by the generator": "example.com/default",
+		"added by the script":     "example.com/unused",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSBOMFixture(t, dep)
+			dir := filepath.Join(t.TempDir(), "out")
+			out, err := f.run("make", "--no-print-directory", "sbom",
+				"VERSION="+sbomVersion, "SBOM_DIR="+dir)
+			mustFail(t, out, err, "no licence found for: "+dep+"\n")
+			assertNoSBOM(t, dir)
+		})
 	}
 }
