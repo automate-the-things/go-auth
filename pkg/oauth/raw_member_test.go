@@ -155,6 +155,21 @@ func TestReplyErrorMember_RepeatedMember(t *testing.T) {
 					}
 				})
 			}
+			t.Run(name+"/"+key+"/replyErrorMember", func(t *testing.T) {
+				held := heldMembers(t)
+				body := []byte(`{"error":"` + secret + `","` + key + `":"` + code + `"}`)
+				m := replyErrorMember(body, false)
+				if string(m) != `"`+code+`"` {
+					t.Errorf("member = %s, want the last, %q", m, code)
+				}
+				if dirty := unwipedMembers(append(*held, m[len(m):cap(m)])); len(dirty) > 1 || len(dirty) == 1 && !strings.Contains(dirty[0], code) {
+					t.Errorf("before the caller's wipe, unwiped beyond the member: %v", dirty)
+				}
+				m.wipe()
+				if dirty := unwipedMembers(*held); len(*held) < 2 || dirty != nil {
+					t.Errorf("%d buffers held, unwiped: %v", len(*held), dirty)
+				}
+			})
 		}
 	}
 }
