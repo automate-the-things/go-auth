@@ -9,8 +9,25 @@ RUN apt-get update \
         jq \
     && rm -rf /var/lib/apt/lists/*
 
-# Install ORY Hydra using install script
-RUN bash -c "bash <(curl https://raw.githubusercontent.com/ory/meta/master/install.sh) -b /usr/local/bin hydra v2.2.0"
+# Install the ORY Hydra release scripts/tool-pins.sh names. The archive is
+# trusted only once its bytes match the SHA-256 pinned there; nothing downloaded
+# runs before that check. --retry-all-errors makes --retry cover connection
+# errors as well as 5xx replies.
+WORKDIR /build
+COPY scripts/tool-pins.sh scripts/
+RUN set -eu; \
+    . scripts/tool-pins.sh; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) url=$HYDRA_URL_AMD64 sum=$HYDRA_SHA256_AMD64 ;; \
+        arm64) url=$HYDRA_URL_ARM64 sum=$HYDRA_SHA256_ARM64 ;; \
+        *) echo "unsupported architecture: add its pins to scripts/tool-pins.sh" >&2; exit 1 ;; \
+    esac; \
+    curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 30 \
+        --retry 5 --retry-all-errors -o hydra.tgz "$url"; \
+    printf '%s  %s\n' "$sum" hydra.tgz | sha256sum -c -; \
+    tar -xzf hydra.tgz --no-same-owner -C /usr/local/bin hydra; \
+    chmod 0755 /usr/local/bin/hydra; \
+    rm -f hydra.tgz
 
 # Setup workspace
 WORKDIR /workspace

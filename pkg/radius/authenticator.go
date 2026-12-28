@@ -380,6 +380,11 @@ func newTLSPacketExchanger(cfg *authConfig) (*tlsPacketExchanger, error) {
 		if clone == nil {
 			return nil, errors.New("radius: TLS configuration must not be nil")
 		}
+		// FreeRADIUS takes each TLS record as one whole RADIUS packet, and
+		// dynamic record sizing would split a packet larger than about 1200
+		// bytes over several records. exchange writes a packet with one Write,
+		// so it then travels in one record.
+		clone.DynamicRecordSizingDisabled = true
 		netDialer := &net.Dialer{}
 		if cfg.dialTimeout > 0 {
 			netDialer.Timeout = cfg.dialTimeout
