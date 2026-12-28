@@ -1,20 +1,29 @@
 # Credential memory architecture
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 go-auth holds the credentials it works with in locked memory. Passwords, PINs,
 one-time passwords, shared secrets, service-account passwords, API keys, OTP
 seeds, OAuth client secrets and OAuth tokens are each a
 [go-enclave](https://github.com/jeremyhahn/go-enclave) `enclave.ByteAccess`.
-No password parameter and no secret configuration field is a `string`.
+No authenticator takes a password as a `string`, and no secret configuration
+field is a `string`.
 
-A few values cross the API as strings because they start or end as text:
+A few values cross the exported API as strings. Most of them start or end as
+text:
 
 - OAuth authorization codes, which arrive in a redirect URL.
 - The base32 seed given to `otp.DecodeSeed`.
 - The output of `otp.EncodeSecret`, and of the OTP authenticator's `Generate`
   and `ProvisioningURI`.
+- The password given to `Bind` on the connection that `ldap.WithDialContext`
+  supplies. That option is a test seam. The string is lent for the call: go-auth
+  zeroes its buffer when `Bind` returns.
+
+The reviewed list is `stringCredentials` in
+[string_credentials_test.go](../../test/ci/string_credentials_test.go), with the
+residue ID and the reason for each entry.
 
 TLS client private keys are also outside this rule. A backend takes them in a
 `*tls.Config`, such as the RADIUS EAP-TLS client certificate, and they stay in
@@ -130,8 +139,9 @@ converted from is not.
 plaintext. Once they have it, its lifetime is theirs.
 
 **Injected collaborators.** A session or validator the program supplies
-receives a borrowed enclave. go-auth relies on it to keep nothing after it
-returns.
+receives a borrowed enclave. An LDAP connection supplied through
+`ldap.WithDialContext` receives a transient string instead. go-auth relies on
+each of them to keep nothing after it returns.
 
 ## What it does not defend against
 
