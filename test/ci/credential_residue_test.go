@@ -185,6 +185,50 @@ func TestCredentialResidueRegisterCheck(t *testing.T) {
 	}
 }
 
+// TestCredentialResidueRegisterRendering holds that the register table is one
+// GitHub renders as a table: every line of it starts with a pipe in the first
+// column, and it stands in no fenced code block and no HTML block or comment.
+func TestCredentialResidueRegisterRendering(t *testing.T) {
+	const (
+		header = "| ID | file:function | Dependency / cause | Bound | Fix |\n|---|---|---|---|---|\n"
+		rows   = "| R1 | `pkg/a/a.go:A.Do` (bind) | cause | bound | fix |\n| R1 | `pkg/b/b.go:B` | cause | bound | fix |\n"
+	)
+	want := map[string]bool{"R1 pkg/a/a.go:A.Do": true, "R1 pkg/b/b.go:B": true}
+	indent := func(prefix, text string) string {
+		lines := strings.SplitAfter(text, "\n")
+		for i, line := range lines {
+			if line != "" {
+				lines[i] = prefix + line
+			}
+		}
+		return strings.Join(lines, "")
+	}
+	for _, tc := range []struct{ name, register, problem string }{
+		{"rendered", "Prose.\n\n" + header + rows, ""},
+		{"after a closed backtick fence", "Prose.\n\n```go\nx := 1\n```\n\n" + header + rows, ""},
+		{"after a closed tilde fence", "Prose.\n\n~~~~\nx\n~~~~\n\n" + header + rows, ""},
+		{"indented by four spaces", "Prose.\n\n" + indent("    ", header+rows), "first column"},
+		{"indented by a tab", "Prose.\n\n" + indent("\t", header+rows), "first column"},
+		{"one row indented", "Prose.\n\n" + header + "| R1 | `pkg/a/a.go:A.Do` (bind) | cause | bound | fix |\n    | R1 | `pkg/b/b.go:B` | cause | bound | fix |\n", "first column"},
+		{"in a backtick fence", "Prose.\n\n```text\n" + header + rows + "```\n", "fenced code block"},
+		{"in an unclosed tilde fence", "Prose.\n\n~~~\n" + header + rows, "fenced code block"},
+		{"in a fence closed by a shorter one", "Prose.\n\n````\n```\n\n" + header + rows + "````\n", "fenced code block"},
+		{"in an HTML comment", "Prose.\n\n<!--\n" + header + rows + "-->\n", "HTML"},
+		{"in an HTML block", "Prose.\n\n<details>\n" + header + rows + "</details>\n", "HTML"},
+		{"in an inline comment", "Prose <!-- hidden\n\n" + header + rows + "-->\n", "HTML"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Join(checkRegister(tc.register, want, nil), "\n")
+			if tc.problem == "" && got != "" {
+				t.Errorf("unexpected problems:\n%s", got)
+			}
+			if !strings.Contains(got, tc.problem) {
+				t.Errorf("want a problem containing %q, got:\n%s", tc.problem, got)
+			}
+		})
+	}
+}
+
 // TestCredentialResidueRegisterGroups holds that a row naming more than one
 // site is a reviewed group, one row with exactly its sites.
 func TestCredentialResidueRegisterGroups(t *testing.T) {
@@ -717,16 +761,19 @@ func parseRegister(register string) ([]registerRow, []string) {
 		return nil, []string{fmt.Sprintf("%s: no register table: want a header row \"| ID | file:function | ...\" and its delimiter row", residueRegister)}
 	}
 	width := len(tableCells(lines[header]))
+	problems := renderingProblems(lines, header)
 
 	// The table runs to the first blank line; every line in it is a row.
 	var rows []registerRow
-	var problems []string
 	end := len(lines)
 	for i := header + 2; i < len(lines); i++ {
 		line := lines[i]
 		if strings.TrimSpace(line) == "" {
 			end = i
 			break
+		}
+		if !strings.HasPrefix(line, "|") {
+			problems = append(problems, fmt.Sprintf("%s: this row does not start with a pipe in the first column, so it may not render as a table row:\n%s", residueRegister, line))
 		}
 		cells := tableCells(line)
 		if len(cells) != width {
@@ -783,6 +830,50 @@ func parseRegister(register string) ([]registerRow, []string) {
 		}
 	}
 	return rows, problems
+}
+
+// renderingProblems holds the register table to one GitHub renders as a
+// table, by a strict rule rather than a Markdown parser: the header and the
+// delimiter start with a pipe in the first column, and no line above the table
+// leaves a fenced code block open (three or more backticks or tildes, closed
+// only by a bare fence of the same character and at least the same length) or
+// opens HTML. Any line above the table that starts with "<", or holds "<!--",
+// is refused, whether or not it is closed before the table; the register has
+// none.
+func renderingProblems(lines []string, header int) []string {
+	var problems []string
+	for _, line := range lines[header : header+2] {
+		if !strings.HasPrefix(line, "|") {
+			problems = append(problems, fmt.Sprintf("%s: the table's header and delimiter must start with a pipe in the first column, or the table may not render:\n%s", residueRegister, line))
+		}
+	}
+	fence := ""
+	for _, line := range lines[:header] {
+		text := strings.TrimLeft(line, " \t")
+		run := func() string {
+			for _, c := range "`~" {
+				n := len(text) - len(strings.TrimLeft(text, string(c)))
+				if n >= 3 {
+					return text[:n]
+				}
+			}
+			return ""
+		}()
+		switch {
+		case fence == "" && run != "":
+			fence = run
+		case fence != "":
+			if run != "" && run[0] == fence[0] && len(run) >= len(fence) && strings.TrimSpace(text[len(run):]) == "" {
+				fence = ""
+			}
+		case strings.HasPrefix(text, "<") || strings.Contains(line, "<!--"):
+			problems = append(problems, fmt.Sprintf("%s: this line above the register table opens HTML, which may hide the table:\n%s", residueRegister, line))
+		}
+	}
+	if fence != "" {
+		problems = append(problems, fmt.Sprintf("%s: the register table stands in a fenced code block opened by %q above it", residueRegister, fence))
+	}
+	return problems
 }
 
 // tableCells splits a table row into its trimmed cells. The outer pipes are

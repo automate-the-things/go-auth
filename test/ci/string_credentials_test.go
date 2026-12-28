@@ -756,6 +756,43 @@ func TestStringCredentialScannerVariables(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerInterfaceAliases holds that an exported alias of
+// an interface literal, alone in its package, gives an entry that changes with
+// the type of its method's string parameter: the literal, one that embeds an
+// unexported interface, and both through a pointer, a slice and a map.
+func TestStringCredentialScannerInterfaceAliases(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	const literal = "interface{ Authenticate(password %s) error }"
+	for _, tc := range []struct{ name, src string }{
+		{"literal", "type Login = " + literal + "\n"},
+		{"embedded", "type Login = interface{ verifier }\n\ntype verifier " + literal + "\n"},
+		{"pointer to a literal", "type Login = *" + literal + "\n"},
+		{"slice of a literal", "type Login = []" + literal + "\n"},
+		{"map of a literal", "type Login = map[int]" + literal + "\n"},
+		{"pointer to an embedding literal", "type Login = *interface{ verifier }\n\ntype verifier " + literal + "\n"},
+		{"slice of an embedding literal", "type Login = []interface{ verifier }\n\ntype verifier " + literal + "\n"},
+		{"map of an embedding literal", "type Login = map[int]interface{ verifier }\n\ntype verifier " + literal + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := scan("package g\n\n" + strings.ReplaceAll(tc.src, "%s", "string"))
+			after := scan("package g\n\n" + strings.ReplaceAll(tc.src, "%s", "[]string"))
+			if len(before) == 0 {
+				t.Fatalf("no entry for the alias")
+			}
+			if diffSiteCounts(before, after) == "" {
+				t.Errorf("the method's parameter changed, the entries did not: %v", after)
+			}
+		})
+	}
+}
+
 // TestStringCredentialScannerNamedCallbacks holds that a callback's own type
 // is in the key when it is a named type or an alias, at every depth: a callback
 // that changes to another named type with the same signature is a new entry.
