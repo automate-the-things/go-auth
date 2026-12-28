@@ -216,6 +216,13 @@ func TestCredentialResidueRegisterRendering(t *testing.T) {
 		{"in an HTML comment", "Prose.\n\n<!--\n" + header + rows + "-->\n", "HTML"},
 		{"in an HTML block", "Prose.\n\n<details>\n" + header + rows + "</details>\n", "HTML"},
 		{"in an inline comment", "Prose <!-- hidden\n\n" + header + rows + "-->\n", "HTML"},
+		{"at the start of the file", header + rows, ""},
+		{"delimiter one cell short", "Prose.\n\n" + strings.Replace(header, "|---|---|---|---|---|", "|---|---|---|---|", 1) + rows, "delimiter"},
+		{"delimiter one cell long", "Prose.\n\n" + strings.Replace(header, "|---|---|---|---|---|", "|---|---|---|---|---|---|", 1) + rows, "delimiter"},
+		{"after a paragraph", "Prose.\n" + header + rows, "blank line"},
+		{"after a list item", "Prose.\n\n- item\n" + header + rows, "blank line"},
+		{"pipe in a code span splits", "Prose.\n\n" + header + "| R1 | `pkg/a/a.go:A.Do` (bind) | cause | bound | fix |\n| R1 | `pkg/b/b.go:B` | `a|b` | bound | fix |\n", "6 cells"},
+		{"escaped pipe in a code span", "Prose.\n\n" + header + "| R1 | `pkg/a/a.go:A.Do` (bind) | cause | bound | fix |\n| R1 | `pkg/b/b.go:B` | `a\\|b` | bound | fix |\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := strings.Join(checkRegister(tc.register, want, nil), "\n")
@@ -839,9 +846,18 @@ func parseRegister(register string) ([]registerRow, []string) {
 // only by a bare fence of the same character and at least the same length) or
 // opens HTML. Any line above the table that starts with "<", or holds "<!--",
 // is refused, whether or not it is closed before the table; the register has
-// none.
+// none. The header follows a blank line or starts the file, so no paragraph or
+// list item takes it in, and the delimiter has as many cells as the header.
+// Cells split at every pipe not escaped by a backslash, inside a code span too,
+// as GitHub splits them (tableCells).
 func renderingProblems(lines []string, header int) []string {
 	var problems []string
+	if header > 0 && strings.TrimSpace(lines[header-1]) != "" {
+		problems = append(problems, fmt.Sprintf("%s: the register table's header must follow a blank line, or the line above may take it in:\n%s", residueRegister, lines[header-1]))
+	}
+	if h, d := len(tableCells(lines[header])), len(tableCells(lines[header+1])); h != d {
+		problems = append(problems, fmt.Sprintf("%s: the table's delimiter row has %d cells, its header %d, so the table does not render", residueRegister, d, h))
+	}
 	for _, line := range lines[header : header+2] {
 		if !strings.HasPrefix(line, "|") {
 			problems = append(problems, fmt.Sprintf("%s: the table's header and delimiter must start with a pipe in the first column, or the table may not render:\n%s", residueRegister, line))

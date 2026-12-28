@@ -793,6 +793,38 @@ func TestStringCredentialScannerInterfaceAliases(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerInstantiatedArgs holds that the type arguments
+// of an exported alias, defined type or variable of an instantiated struct,
+// interface or function type are walked, as a parameter's are: a string
+// reached only through them gives an entry that changes with its type.
+func TestStringCredentialScannerInstantiatedArgs(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	const types = "type client struct{}\n\nfunc (client) Login(password %s) {}\n\ntype login func(password %s)\n\n" +
+		"type Box[T any] struct{ V T }\n\ntype Pair[A, B any] interface{ First(A) }\n\ntype Call[T any] func(T)\n\n"
+	for _, decl := range []string{"type Public = %s", "type Public %s", "var Public %s"} {
+		for _, arg := range []string{"Box[client]", "Box[login]", "Box[[]client]", "Pair[int, client]", "Call[client]", "Call[login]"} {
+			src := types + fmt.Sprintf(decl, arg) + "\n"
+			t.Run(fmt.Sprintf(decl, arg), func(t *testing.T) {
+				before := scan("package g\n\n" + strings.ReplaceAll(src, "%s", "string"))
+				after := scan("package g\n\n" + strings.ReplaceAll(src, "%s", "[]string"))
+				if len(before) == 0 {
+					t.Fatalf("no entry")
+				}
+				if diffSiteCounts(before, after) == "" {
+					t.Errorf("the string's type changed, the entries did not: %v", after)
+				}
+			})
+		}
+	}
+}
+
 // TestStringCredentialScannerNamedCallbacks holds that a callback's own type
 // is in the key when it is a named type or an alias, at every depth: a callback
 // that changes to another named type with the same signature is a new entry.
@@ -1221,7 +1253,7 @@ func scanBuildSignatures(root string, build scanBuild) (map[string]int, map[stri
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	loader := &typeLoader{root: root, module: module, build: build, listed: listed, byDir: map[string]*listedPackage{}, checked: map[string]*types.Package{}}
+	loader := &typeLoader{root: root, module: module, build: build, listed: listed, byDir: map[string]*listedPackage{}, checked: map[string]*types.Package{}, rhs: map[*types.TypeName]types.Type{}}
 	var paths []string
 	files := map[string]bool{}
 	for p, lp := range listed {
@@ -1242,6 +1274,7 @@ func scanBuildSignatures(root string, build scanBuild) (map[string]int, map[stri
 	scan := &signatureScan{
 		root: root, module: module, dirs: map[string]string{}, found: map[string]int{},
 		reached: map[string]*types.Named{}, defined: map[string]bool{}, problems: map[string]bool{},
+		rhs: loader.rhs,
 	}
 	for p, lp := range listed {
 		scan.dirs[p] = lp.Dir
@@ -1352,6 +1385,7 @@ type typeLoader struct {
 	byDir        map[string]*listedPackage
 	checked      map[string]*types.Package
 	problems     []string
+	rhs          map[*types.TypeName]types.Type // see signatureScan.rhs
 }
 
 func (l *typeLoader) Import(path string) (*types.Package, error) {
@@ -1425,7 +1459,27 @@ func (l *typeLoader) load(path string) (*types.Package, error) {
 			}
 		},
 	}
-	pkg, _ := conf.Check(path, typesFset, files, nil)
+	var info *types.Info
+	if scanned {
+		info = &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}}
+	}
+	pkg, _ := conf.Check(path, typesFset, files, info)
+	if info != nil {
+		for _, file := range files {
+			for _, decl := range file.Decls {
+				gen, ok := decl.(*ast.GenDecl)
+				if !ok || gen.Tok != token.TYPE {
+					continue
+				}
+				for _, spec := range gen.Specs {
+					spec := spec.(*ast.TypeSpec)
+					if obj, ok := info.Defs[spec.Name].(*types.TypeName); ok && !spec.Assign.IsValid() {
+						l.rhs[obj] = info.Types[spec.Type].Type
+					}
+				}
+			}
+		}
+	}
 	l.checked[path] = pkg
 	if shared {
 		depCache.Lock()
@@ -1478,6 +1532,10 @@ type signatureScan struct {
 	defined      map[string]bool
 	problems     map[string]bool
 	at           string // what is being recorded, for a problem
+	// rhs is what each defined type of root is declared as, such as
+	// Box[client] for type Public Box[client]: its type arguments are not
+	// in the underlying type's methods.
+	rhs map[*types.TypeName]types.Type
 }
 
 func (s *signatureScan) rel(pos token.Pos) string {
@@ -1558,7 +1616,11 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				switch n.Underlying().(type) {
 				case *types.Struct, *types.Interface, *types.Signature:
 					// Fields are out of scope; methods and signatures are
-					// listed above.
+					// listed above. The type arguments it is declared with
+					// are walked, as a parameter's are.
+					if rhs, ok := types.Unalias(s.rhs[obj]).(*types.Named); ok {
+						s.typeArgs(rhs)
+					}
 				default:
 					// A container, pointer or basic type: what it holds.
 					s.hasString(n.Underlying(), map[types.Type]bool{n: true})
@@ -1572,6 +1634,7 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				switch n.Underlying().(type) {
 				case *types.Struct, *types.Interface, *types.Signature:
 					// As for a defined type above.
+					s.typeArgs(n)
 				default:
 					// A container, pointer or basic type: the alias's own
 					// entry names what it stands for.
@@ -1579,6 +1642,13 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				}
 			}
 		}
+	}
+}
+
+// typeArgs walks the type arguments of n, as hasString walks a parameter's.
+func (s *signatureScan) typeArgs(n *types.Named) {
+	for i := range n.TypeArgs().Len() {
+		s.hasString(n.TypeArgs().At(i), map[types.Type]bool{})
 	}
 }
 
