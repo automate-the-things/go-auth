@@ -2,11 +2,14 @@
 //
 // RFC 8907 §4.5 obfuscates every packet body with an MD5-based keystream
 // (a chain of MD5(session_id || key || version || seq_no || prev_hash) blocks
-// XORed over the body). It is the only body encoding the protocol defines, so
-// a conforming TACACS+ client cannot avoid MD5. Under GODEBUG=fips140=only the
-// constructors therefore return ErrFIPSUnsupported (fips.go) rather than
-// shipping a backend that panics on first use. See docs/fips.md.
+// XORed over the body). It is the only body encoding the protocol defines for
+// production use, so a conforming TACACS+ client cannot avoid MD5. Under
+// GODEBUG=fips140=only NewAuthenticator therefore returns ErrFIPSUnsupported
+// (fips.go) rather than shipping a backend that panics on first use. See
+// docs/fips.md.
 
+// Package tacacs authenticates users against a TACACS+ server (RFC 8907) with an
+// ASCII login. It is unavailable when FIPS is enforced: see ErrFIPSUnsupported.
 package tacacs
 
 import (
@@ -44,7 +47,8 @@ var (
 	ErrClosed = errors.New("tacacs: authenticator is closed")
 )
 
-// Authenticator provides TACACS+ username/password authentication.
+// Authenticator provides TACACS+ username/password authentication. It is safe for
+// concurrent use. Create it with NewAuthenticator.
 type Authenticator struct {
 	addr string
 	// secret is the TACACS+ shared secret in locked memory. The authenticator
@@ -78,13 +82,17 @@ type Authenticator struct {
 type Option func(*Authenticator)
 
 // WithPrivLevel overrides the privilege level sent in authentication requests.
+// The default is 1. The level is sent unchanged, with no range check.
 func WithPrivLevel(level uint8) Option {
 	return func(a *Authenticator) {
 		a.privLevel = level
 	}
 }
 
-// WithTimeout sets a read/write timeout for TACACS+ operations.
+// WithTimeout bounds writing one packet, and reading one packet once its first
+// byte has arrived. It bounds neither connecting nor waiting for a reply; use
+// the context for those. By default, and when d is zero or negative, there is no
+// timeout.
 func WithTimeout(d time.Duration) Option {
 	return func(a *Authenticator) {
 		a.timeout = d
@@ -158,6 +166,9 @@ func (a *Authenticator) Close() error {
 // returns ErrFIPSUnsupported before any packet is built; the constructor
 // already refuses, so this only matters for an authenticator that did not
 // come from it.
+//
+// A nil ctx means context.Background. Without a deadline, a server that does
+// not answer blocks the call, and Close with it.
 func (a *Authenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error {
 	if fips140OnlyActive() {
 		return ErrFIPSUnsupported
