@@ -3,14 +3,17 @@
 package tpm2_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,8 +25,12 @@ import (
 )
 
 const (
-	// TPM device path - can be either real device or Unix socket
-	tpmDevicePath = "/dev/tpmrm0"
+	// devicePathEnv names the environment variable that sets the TPM device
+	// path. The path is a character device or a Unix socket.
+	devicePathEnv = "TPM2_DEVICE_PATH"
+
+	// defaultDevicePath is used when devicePathEnv is unset or empty.
+	defaultDevicePath = "/dev/tpmrm0"
 
 	// Test handles for sealed objects created during Docker image build
 	validHandle     = tpm2auth.Handle(0x81000001) // Sealed with correct password
@@ -38,6 +45,18 @@ const (
 	// PCR configuration
 	testPCR = 7 // PCR 7 is typically used for secure boot
 )
+
+// tpmDevicePath is the TPM device path every test uses.
+var tpmDevicePath, tpmDevicePathSet = devicePathFromEnv()
+
+// devicePathFromEnv returns the TPM device path, and whether the environment
+// set it.
+func devicePathFromEnv() (path string, set bool) {
+	if p := os.Getenv(devicePathEnv); p != "" {
+		return p, true
+	}
+	return defaultDevicePath, false
+}
 
 // Global mutex to serialize all TPM access across all tests.
 // TPM is a single physical resource that cannot handle concurrent operations.
@@ -354,11 +373,30 @@ func testContext(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 10*time.Second)
 }
 
-// skipIfTPMUnavailable skips the test if the TPM device is not available.
-func skipIfTPMUnavailable(t *testing.T) {
-	t.Helper()
-	if _, err := os.Stat(tpmDevicePath); os.IsNotExist(err) {
-		t.Skipf("TPM device not available at %s", tpmDevicePath)
+// checkDevicePath reports whether a test must skip because the default device
+// is absent. A path the environment set must exist: its absence is an error.
+func checkDevicePath(path string, set bool) (skip bool, err error) {
+	_, err = os.Stat(path)
+	switch {
+	case err == nil:
+		return false, nil
+	case set:
+		return false, fmt.Errorf("%s is set, but its path cannot be used: %w", devicePathEnv, err)
+	default:
+		return os.IsNotExist(err), nil
+	}
+}
+
+// skipIfTPMUnavailable skips the test if the default TPM device is absent, and
+// fails it if the path set in the environment is.
+func skipIfTPMUnavailable(tb testing.TB) {
+	tb.Helper()
+	skip, err := checkDevicePath(tpmDevicePath, tpmDevicePathSet)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if skip {
+		tb.Skipf("TPM device not available at %s", tpmDevicePath)
 	}
 }
 
@@ -371,74 +409,232 @@ func skipIfTPMUnavailable(t *testing.T) {
 // The lockout state persists in NV storage across TPM restarts.
 func resetTPMLockout(t *testing.T) {
 	t.Helper()
-
 	t.Log("Resetting TPM dictionary attack lockout counter...")
-
-	// Check if there's a helper script (set by Docker environment)
-	resetScript := os.Getenv("TPM_LOCKOUT_RESET_SCRIPT")
-	if resetScript != "" {
-		t.Logf("Using reset script: %s", resetScript)
-		cmd := exec.Command(resetScript)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Logf("Warning: Could not reset TPM lockout via script %s: %v\nOutput: %s", resetScript, err, string(output))
-		} else {
-			t.Log("Successfully reset lockout via helper script")
-		}
-		return
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if err := resetLockoutAt(ctx, tpmDevicePath); err != nil {
+		t.Logf("Warning: Could not reset TPM lockout counter: %v", err)
 	}
+}
 
-	// Fallback: Try to reset directly via tpm2-tools
-	// The TCTI must match the TPM setup. In Docker with swtpm, use swtpm TCTI.
-	// For real hardware TPMs, use device TCTI.
+// lockoutResetCommand is TPM2_DictionaryAttackLockReset, authorized by the
+// lockout hierarchy with an empty password. go-tpm has no type for it.
+var lockoutResetCommand = []byte{
+	0x80, 0x02, // TPM_ST_SESSIONS
+	0x00, 0x00, 0x00, 0x1b, // size of the command
+	0x00, 0x00, 0x01, 0x39, // TPM_CC_DictionaryAttackLockReset
+	0x40, 0x00, 0x00, 0x0a, // TPM_RH_LOCKOUT
+	0x00, 0x00, 0x00, 0x09, // size of the authorization area
+	0x40, 0x00, 0x00, 0x09, // TPM_RS_PW
+	0x00, 0x00, // empty nonce
+	0x00,       // session attributes
+	0x00, 0x00, // empty password
+}
 
-	// First, check if we're using a Unix socket (Docker/swtpm environment)
-	fileInfo, err := os.Stat(tpmDevicePath)
-	if err == nil && fileInfo.Mode()&os.ModeSocket != 0 {
-		// It's a Unix socket - likely swtpm via socat
-		// Try to determine the actual swtpm socket path
-		swtpmSock := "/tmp/swtpm-sock"
-		if _, err := os.Stat(swtpmSock); err == nil {
-			t.Logf("Detected swtpm socket at %s", swtpmSock)
-			cmd := exec.Command("tpm2_dictionarylockout", "-c")
-			cmd.Env = append(os.Environ(), "TPM2TOOLS_TCTI=swtpm:path="+swtpmSock)
-			output, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Logf("Warning: Could not reset TPM lockout counter via swtpm TCTI: %v\nOutput: %s", err, string(output))
-			} else {
-				t.Log("Successfully reset lockout via swtpm TCTI")
-			}
-			return
-		}
-
-		// Fallback: Try connecting directly to the socket as if it were a device
-		t.Logf("Attempting direct socket reset at %s", tpmDevicePath)
-		cmd := exec.Command("tpm2_dictionarylockout", "-c")
-		cmd.Env = append(os.Environ(), "TPM2TOOLS_TCTI=device:"+tpmDevicePath)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Logf("Warning: Could not reset TPM lockout counter via device TCTI: %v\nOutput: %s", err, string(output))
-		} else {
-			t.Log("Successfully reset lockout via device TCTI")
-		}
-	} else {
-		// It's a character device - use standard device TCTI
-		t.Logf("Using device TCTI for %s", tpmDevicePath)
-		cmd := exec.Command("tpm2_dictionarylockout", "-c")
-		cmd.Env = append(os.Environ(), "TPM2TOOLS_TCTI=device:"+tpmDevicePath)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Logf("Warning: Could not reset TPM lockout counter: %v\nOutput: %s", err, string(output))
-		} else {
-			t.Log("Successfully reset lockout")
-		}
+// resetLockoutAt resets the lockout counter of the TPM at devicePath. It opens
+// the path as a login does and sends the command on that connection, so the
+// reset reaches the TPM that counted the failed logins and no other. It uses no
+// other transport, such as TPM2TOOLS_TCTI.
+func resetLockoutAt(ctx context.Context, devicePath string) (err error) {
+	opened, err := sharedProvider.Open(ctx, tpm2auth.Config{DevicePath: devicePath})
+	if err != nil {
+		return err
 	}
+	defer func() { err = errors.Join(err, opened.Close(ctx)) }()
+	session, ok := opened.(*realTPMSession)
+	if !ok {
+		return fmt.Errorf("unexpected session type %T", opened)
+	}
+	rsp, err := session.tpm.Send(lockoutResetCommand)
+	if err != nil {
+		return fmt.Errorf("send the lockout reset to %s: %w", devicePath, err)
+	}
+	// A response starts with a 2-byte tag, a 4-byte size and a 4-byte code.
+	if len(rsp) < 10 {
+		return fmt.Errorf("short response to the lockout reset: %d bytes", len(rsp))
+	}
+	if rc := binary.BigEndian.Uint32(rsp[6:10]); rc != 0 {
+		return fmt.Errorf("the TPM at %s refused the lockout reset: %w", devicePath, tpm2.TPMRC(rc))
+	}
+	return nil
 }
 
 func TestMain(m *testing.M) {
 	// Set the real TPM provider for integration tests
 	tpm2auth.SetSystemTPMProvider(sharedProvider)
 	os.Exit(m.Run())
+}
+
+// TestDevicePathFromEnv verifies the default path and the override. It needs no TPM.
+func TestDevicePathFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, want string
+		set               bool
+	}{
+		{name: "empty", want: "/dev/tpmrm0"},
+		{name: "set", value: "/tmp/tpm.sock", want: "/tmp/tpm.sock", set: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(devicePathEnv, tc.value)
+			if got, set := devicePathFromEnv(); got != tc.want || set != tc.set {
+				t.Errorf("got %q, %t, want %q, %t", got, set, tc.want, tc.set)
+			}
+		})
+	}
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv(devicePathEnv, "") // restores the variable after the test
+		if err := os.Unsetenv(devicePathEnv); err != nil {
+			t.Fatal(err)
+		}
+		if got, set := devicePathFromEnv(); got != "/dev/tpmrm0" || set {
+			t.Errorf("got %q, %t, want /dev/tpmrm0, false", got, set)
+		}
+	})
+}
+
+// TestCheckDevicePath verifies that only an absent default path skips. It
+// needs no TPM.
+func TestCheckDevicePath(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	for _, tc := range []struct {
+		name, path         string
+		set, skip, wantErr bool
+	}{
+		{name: "default missing", path: missing, skip: true},
+		{name: "set but missing", path: missing, set: true, wantErr: true},
+		{name: "default present", path: dir},
+		{name: "set and present", path: dir, set: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skip, err := checkDevicePath(tc.path, tc.set)
+			if skip != tc.skip || (err != nil) != tc.wantErr {
+				t.Errorf("got skip %t, error %v, want skip %t, error %t", skip, err, tc.skip, tc.wantErr)
+			}
+		})
+	}
+}
+
+// fakeTPM listens on a Unix socket and answers every command with one response
+// code.
+type fakeTPM struct {
+	path   string
+	resets atomic.Int32 // lockout reset commands received
+	other  atomic.Int32 // other connections or commands received
+}
+
+func newFakeTPM(t *testing.T, path string, rc uint32) *fakeTPM {
+	t.Helper()
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeTPM{path: path}
+	rsp := []byte{0x80, 0x01, 0, 0, 0, 10}
+	rsp = binary.BigEndian.AppendUint32(rsp, rc)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			cmd := make([]byte, len(lockoutResetCommand))
+			_, err = io.ReadFull(conn, cmd)
+			if err == nil && bytes.Equal(cmd, lockoutResetCommand) {
+				f.resets.Add(1)
+			} else {
+				f.other.Add(1)
+			}
+			_, _ = conn.Write(rsp)
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-done
+	})
+	return f
+}
+
+// TestLockoutResetReachesTPMUnderTest verifies that the reset reaches the TPM
+// at the device path and no other, whatever TPM2TOOLS_TCTI names, and that it
+// never runs an external command. It needs no TPM.
+func TestLockoutResetReachesTPMUnderTest(t *testing.T) {
+	// Short, because a unix socket path is limited to about 100 bytes.
+	dir, err := os.MkdirTemp("", "lr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	a := newFakeTPM(t, filepath.Join(dir, "a.sock"), 0)
+	b := newFakeTPM(t, filepath.Join(dir, "b.sock"), 0)
+	refusing := newFakeTPM(t, filepath.Join(dir, "c.sock"), uint32(tpm2.TPMRCLockout))
+	all := []*fakeTPM{a, b, refusing}
+
+	// The reset command of tpm2-tools and the reset script of the Docker image
+	// can both reach another TPM, so neither may run.
+	ran := filepath.Join(dir, "ran")
+	command := filepath.Join(dir, "tpm2_dictionarylockout")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\n: >\"$FAKE_RAN\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_RAN", ran)
+	t.Setenv("TPM_LOCKOUT_RESET_SCRIPT", command)
+
+	for _, tc := range []struct {
+		name, tcti string
+		target     *fakeTPM
+		wantErr    bool
+	}{
+		{name: "transport names the host TPM", target: a, tcti: "device:/dev/tpmrm0"},
+		{name: "transport names another simulator", target: a, tcti: "swtpm:path=" + b.path},
+		{name: "no transport", target: b},
+		{name: "refused by the TPM", target: refusing, tcti: "swtpm:path=" + a.path, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(devicePathEnv, tc.target.path)
+			t.Setenv("TPM2TOOLS_TCTI", tc.tcti)
+			for _, f := range all {
+				f.resets.Store(0)
+				f.other.Store(0)
+			}
+			ctx, cancel := testContext(t)
+			defer cancel()
+			path, _ := devicePathFromEnv()
+			err := resetLockoutAt(ctx, path)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("got error %v, want error %t", err, tc.wantErr)
+			}
+			if tc.wantErr && !errors.Is(err, tpm2.TPMRCLockout) {
+				t.Errorf("got error %v, want the code of the TPM", err)
+			}
+			for _, f := range all {
+				var want int32
+				if f == tc.target {
+					want = 1
+				}
+				if got := f.resets.Load(); got != want {
+					t.Errorf("%s got %d resets, want %d", filepath.Base(f.path), got, want)
+				}
+				if got := f.other.Load(); got != 0 {
+					t.Errorf("%s got %d other commands, want none", filepath.Base(f.path), got)
+				}
+			}
+			if _, err := os.Stat(ran); err == nil {
+				t.Error("the reset ran an external command")
+			}
+		})
+	}
+	t.Run("missing path", func(t *testing.T) {
+		ctx, cancel := testContext(t)
+		defer cancel()
+		if err := resetLockoutAt(ctx, filepath.Join(dir, "missing")); !errors.Is(err, tpm2auth.ErrTPMUnavailable) {
+			t.Errorf("got error %v, want ErrTPMUnavailable", err)
+		}
+	})
 }
 
 // TestAuthenticateSuccess verifies successful unsealing with correct password.
@@ -828,9 +1024,7 @@ func TestConcurrentAuthentication(t *testing.T) {
 
 // BenchmarkAuthenticate measures TPM unsealing performance.
 func BenchmarkAuthenticate(b *testing.B) {
-	if _, err := os.Stat(tpmDevicePath); os.IsNotExist(err) {
-		b.Skipf("TPM device not available at %s", tpmDevicePath)
-	}
+	skipIfTPMUnavailable(b)
 
 	cfg := tpm2auth.Config{
 		DevicePath:    tpmDevicePath,
