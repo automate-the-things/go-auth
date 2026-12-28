@@ -4,7 +4,7 @@
 #   usage: scripts/sbom.sh <version> <out-dir>
 #
 # Writes <out-dir>/go-auth-<version>.cdx.json for the checked-out commit, with
-# every module of the build list (`go list -m all`), its licence and its scope:
+# every module of the build list (`go list -m all`), its license and its scope:
 # "required" if a shipped build uses the module, "excluded" if none does. It
 # installs nothing: scripts/install-sbom-tool.sh installs the generator. The
 # file appears only when it is complete. Module downloads go to the module
@@ -109,7 +109,7 @@ while read -r path selected; do
 	sum=$(jq -r '.Sum | ltrimstr("h1:")' "$tmp/module.json" | base64 -d | od -An -v -tx1 | tr -d ' \n')
 	[ "${#sum}" -eq 64 ] || fail "no SHA-256 for $path@$selected"
 
-	# The generator reads a licence from the files at a module's root. A stub
+	# The generator reads a license from the files at a module's root. A stub
 	# module with those files and no import gives it without resolving the
 	# dependencies of a module that is not built.
 	stub="${tmp:?}/stub"
@@ -157,7 +157,7 @@ unlicensed=$(jq -r '
 	.metadata.component, .components[]
 	| select((.licenses // []) + (.evidence.licenses // []) == [])
 	| .name' "$tmp/sbom.json")
-[ -z "$unlicensed" ] || fail "no licence found for: $unlicensed"
+[ -z "$unlicensed" ] || fail "no license found for: $unlicensed"
 
 name="go-auth-$version.cdx.json"
 mkdir -p "$out_dir"
