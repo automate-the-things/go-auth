@@ -8,6 +8,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -438,8 +441,9 @@ func TestValidateJWT_WrongIssuer(t *testing.T) {
 	})
 
 	_, err = validator.validateJWT(context.Background(), sealedForTest(t, token))
-	if err == nil {
-		t.Error("Expected error for wrong issuer")
+	// A JWT is judged without an HTTP reply, so its error names no status.
+	if !errors.Is(err, ErrInvalidToken) || err.Error() != "oauth: invalid token: invalid issuer" {
+		t.Errorf("validateJWT() error = %v, want ErrInvalidToken, invalid issuer", err)
 	}
 }
 
@@ -480,6 +484,47 @@ func TestValidateJWT_WrongAudience(t *testing.T) {
 	_, err = validator.validateJWT(context.Background(), sealedForTest(t, token))
 	if err == nil {
 		t.Error("Expected error for wrong audience")
+	}
+}
+
+// TestValidateJWT_EmptyAudience checks that a JWT refuses the empty audiences
+// introspection refuses when an audience is configured.
+func TestValidateJWT_EmptyAudience(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	validator, err := newTokenValidator(&Config{
+		Provider:     Google(),
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+		Validation:   TokenValidationConfig{Method: ValidationJWT, JWKSURL: jwksServer.URL, Audience: "api"},
+	}, newDefaultHTTPClient(30*time.Second, nil, false))
+	if err != nil {
+		t.Fatalf("newTokenValidator() failed: %v", err)
+	}
+	defer validator.Close()
+
+	for name, aud := range map[string]any{
+		"empty array":              []any{},
+		"empty string":             "",
+		"array of an empty string": []any{""},
+		"null":                     nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := createTestJWT(t, privateKey, jwt.MapClaims{
+				"sub": "user123",
+				"aud": aud,
+				"exp": time.Now().Add(time.Hour).Unix(),
+				"iat": time.Now().Unix(),
+			})
+			if _, err := validator.validateJWT(context.Background(), sealedForTest(t, token)); !errors.Is(err, ErrInvalidToken) {
+				t.Errorf("validateJWT() error = %v, want ErrInvalidToken", err)
+			}
+		})
 	}
 }
 
@@ -614,8 +659,312 @@ func TestIntrospectToken_Inactive(t *testing.T) {
 		t.Error("Expected error for inactive token")
 	}
 
-	if err != ErrInvalidToken {
+	if !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("Expected ErrInvalidToken, got %v", err)
+	}
+}
+
+// TestIntrospectToken_Replies covers the forms a 200 introspection reply can
+// take: RFC 7662 section 2.2 allows aud to be a string or an array, and an
+// error in place of a verdict is a failed introspection, not a refused token.
+func TestIntrospectToken_Replies(t *testing.T) {
+	for name, tt := range map[string]struct {
+		reply    string
+		audience []string
+		wantErr  error
+		wantText string
+	}{
+		"string audience": {reply: `{"active":true,"aud":"api"}`, audience: []string{"api"}},
+		"array audience":  {reply: `{"active":true,"aud":["api","web"]}`, audience: []string{"api", "web"}},
+		"null audience":   {reply: `{"active":true,"aud":null}`},
+		"no audience":     {reply: `{"active":true}`},
+		"number audience": {reply: `{"active":true,"aud":42}`, wantErr: ErrIntrospectionFailed,
+			wantText: "oauth: introspection failed: status 200: the reply could not be decoded"},
+		"error, no verdict": {reply: `{"error":"invalid_client","error_description":"unknown client"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: status 200: invalid_client"},
+		"error and active":  {reply: `{"active":true,"error":"server_error"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: status 200: server_error"},
+		"error, inactive":   {reply: `{"active":false,"error":"invalid_token"}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: invalid_token"},
+		"unknown error, inactive": {reply: `{"active":false,"error":"token-c94e01"}`, wantErr: ErrInvalidToken,
+			wantText: "oauth: invalid token: status 200: the reply carries an unrecognized error code"},
+		"inactive": {reply: `{"active":false}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: the token is not active"},
+		"error, inactive, wrong-typed aud": {reply: `{"active":false,"error":"invalid_token","aud":42}`, wantErr: ErrInvalidToken,
+			wantText: "oauth: invalid token: status 200: invalid_token"},
+		"inactive, wrong-typed claims": {reply: `{"active":false,"aud":42,"exp":"soon","iss":7}`, wantErr: ErrInvalidToken,
+			wantText: "oauth: invalid token: status 200: the token is not active"},
+		"wrong-typed verdict": {reply: `{"active":"no"}`, wantErr: ErrIntrospectionFailed,
+			wantText: "oauth: introspection failed: status 200: the reply could not be decoded"},
+		"no verdict": {reply: `{"sub":"u"}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: the token is not active"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(tt.reply))
+			}))
+			defer server.Close()
+
+			validator, err := newTokenValidator(&Config{
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+				Validation:   TokenValidationConfig{Method: ValidationIntrospection, IntrospectionURL: server.URL},
+			}, newDefaultHTTPClient(30*time.Second, nil, false))
+			if err != nil {
+				t.Fatalf("newTokenValidator() failed: %v", err)
+			}
+			defer validator.Close()
+
+			claims, err := validator.introspectToken(context.Background(), sealedForTest(t, "test-token"))
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) || tt.wantText != "" && err.Error() != tt.wantText {
+					t.Errorf("introspectToken() error = %v, want %v with %q", err, tt.wantErr, tt.wantText)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("introspectToken() failed: %v", err)
+			}
+			if !slices.Equal(claims.Audience, tt.audience) {
+				t.Errorf("Audience = %q, want %q", claims.Audience, tt.audience)
+			}
+		})
+	}
+}
+
+// TestIntrospectToken_ContextEndsDuringBackoff checks that a caller can match
+// both the introspection failure and the reason the context ended.
+func TestIntrospectToken_ContextEndsDuringBackoff(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			server, replied, requests := unavailableServer(t)
+			validator, err := newTokenValidator(&Config{
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+				Validation:   TokenValidationConfig{Method: ValidationIntrospection, IntrospectionURL: server.URL},
+			}, newDefaultHTTPClient(30*time.Second, nil, false))
+			if err != nil {
+				t.Fatalf("newTokenValidator() failed: %v", err)
+			}
+			defer validator.Close()
+
+			_, err = validator.introspectToken(contextEndingInBackoff(t, want, replied), sealedForTest(t, "test-token"))
+			if !errors.Is(err, ErrIntrospectionFailed) || !errors.Is(err, want) {
+				t.Errorf("error = %v, want ErrIntrospectionFailed and %v", err, want)
+			}
+			if err != nil && strings.Contains(err.Error(), "test-secret") {
+				t.Errorf("error = %v, carries the client secret", err)
+			}
+			if n := requests.Load(); n != 1 {
+				t.Errorf("the introspection endpoint got %d requests, want 1", n)
+			}
+		})
+	}
+}
+
+// TestIntrospection_Audience checks that introspection applies
+// Validation.Audience to an aud the reply carries, alone and as the fallback
+// of hybrid validation, and that a refused token is not cached.
+func TestIntrospection_Audience(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	cases := map[string]struct {
+		reply   string
+		refused bool
+	}{
+		"string, other audience":   {reply: `{"active":true,"sub":"u","aud":"other-api"}`, refused: true},
+		"array, other audiences":   {reply: `{"active":true,"sub":"u","aud":["other-api","web"]}`, refused: true},
+		"string, the audience":     {reply: `{"active":true,"sub":"u","aud":"api"}`},
+		"array with the audience":  {reply: `{"active":true,"sub":"u","aud":["web","api"]}`},
+		"no audience":              {reply: `{"active":true,"sub":"u"}`},
+		"empty array":              {reply: `{"active":true,"sub":"u","aud":[]}`, refused: true},
+		"empty string":             {reply: `{"active":true,"sub":"u","aud":""}`, refused: true},
+		"array of an empty string": {reply: `{"active":true,"sub":"u","aud":[""]}`, refused: true},
+		"null":                     {reply: `{"active":true,"sub":"u","aud":null}`, refused: true},
+		// encoding/json decodes a repeated member into the same field.
+		"the audience, then null":        {reply: `{"active":true,"sub":"u","aud":"api","aud":null}`, refused: true},
+		"the audience, then empty array": {reply: `{"active":true,"sub":"u","aud":["api"],"aud":[]}`, refused: true},
+		"null, then the audience":        {reply: `{"active":true,"sub":"u","aud":null,"aud":"api"}`},
+	}
+	for _, method := range []ValidationMethod{ValidationIntrospection, ValidationHybrid} {
+		for name, tt := range cases {
+			t.Run(string(method)+"/"+name, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.Write([]byte(tt.reply))
+				}))
+				defer server.Close()
+
+				auth, err := NewAuthenticator(&Config{
+					Provider:     Google(),
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+					Flow:         FlowTokenValidation,
+					Validation: TokenValidationConfig{
+						Method:           method,
+						JWKSURL:          jwksServer.URL,
+						IntrospectionURL: server.URL,
+						Audience:         "api",
+					},
+					Cache: CacheConfig{Enabled: true, MaxSize: 10, TTL: time.Minute},
+				})
+				if err != nil {
+					t.Fatalf("NewAuthenticator() failed: %v", err)
+				}
+				defer auth.Close()
+
+				// The token is not a JWT, so hybrid validation falls back to
+				// introspection.
+				token := sealedForTest(t, "opaque-token")
+				for range 2 {
+					claims, err := auth.ValidateToken(context.Background(), token)
+					if tt.refused {
+						if !errors.Is(err, ErrInvalidToken) || err.Error() != "oauth: invalid token: status 200: invalid audience" {
+							t.Fatalf("ValidateToken() = %v, %v; want ErrInvalidToken, invalid audience", claims, err)
+						}
+					} else if err != nil {
+						t.Fatalf("ValidateToken() failed: %v", err)
+					}
+				}
+
+				// An accepted token is answered from the cache the second
+				// time; a refused one goes back to the provider.
+				want := int32(1)
+				if tt.refused {
+					want = 2
+				}
+				if n := requests.Load(); n != want {
+					t.Errorf("the introspection endpoint got %d requests, want %d", n, want)
+				}
+			})
+		}
+	}
+}
+
+// TestIntrospection_Issuer checks that an introspection reply, also the
+// fallback of hybrid validation for a signed JWT from another issuer, is
+// refused when its iss is supplied and is not the configured issuer.
+func TestIntrospection_Issuer(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	const expected, wrong = "https://expected-issuer.com", "https://wrong-issuer.com"
+	cases := map[string]struct {
+		reply   string
+		refused bool
+	}{
+		"the other issuer":      {reply: `{"active":true,"sub":"u","aud":"api","iss":"` + wrong + `"}`, refused: true},
+		"the issuer":            {reply: `{"active":true,"sub":"u","aud":"api","iss":"` + expected + `"}`},
+		"no issuer":             {reply: `{"active":true,"sub":"u","aud":"api"}`},
+		"empty issuer":          {reply: `{"active":true,"sub":"u","aud":"api","iss":""}`, refused: true},
+		"null issuer":           {reply: `{"active":true,"sub":"u","aud":"api","iss":null}`, refused: true},
+		"the issuer, then null": {reply: `{"active":true,"sub":"u","aud":"api","iss":"` + expected + `","iss":null}`, refused: true},
+		"null, then the issuer": {reply: `{"active":true,"sub":"u","aud":"api","iss":null,"iss":"` + expected + `"}`},
+	}
+	for _, method := range []ValidationMethod{ValidationIntrospection, ValidationHybrid} {
+		for name, tt := range cases {
+			t.Run(string(method)+"/"+name, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.Write([]byte(tt.reply))
+				}))
+				defer server.Close()
+
+				auth, err := NewAuthenticator(&Config{
+					Provider:     Google(),
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+					Flow:         FlowTokenValidation,
+					Validation: TokenValidationConfig{
+						Method:           method,
+						JWKSURL:          jwksServer.URL,
+						IntrospectionURL: server.URL,
+						Issuer:           expected,
+						Audience:         "api",
+					},
+					Cache: CacheConfig{Enabled: true, MaxSize: 10, TTL: time.Minute},
+				})
+				if err != nil {
+					t.Fatalf("NewAuthenticator() failed: %v", err)
+				}
+				defer auth.Close()
+
+				// A validly signed JWT from another issuer with the configured
+				// audience: hybrid validation refuses it locally and falls
+				// back to introspection.
+				token := sealedForTest(t, createTestJWT(t, privateKey, jwt.MapClaims{
+					"sub": "u",
+					"iss": wrong,
+					"aud": "api",
+					"exp": time.Now().Add(time.Hour).Unix(),
+					"iat": time.Now().Unix(),
+				}))
+				for range 2 {
+					claims, err := auth.ValidateToken(context.Background(), token)
+					if tt.refused {
+						if !errors.Is(err, ErrInvalidToken) || err.Error() != "oauth: invalid token: status 200: invalid issuer" {
+							t.Fatalf("ValidateToken() = %v, %v; want ErrInvalidToken, invalid issuer", claims, err)
+						}
+					} else if err != nil {
+						t.Fatalf("ValidateToken() failed: %v", err)
+					}
+				}
+
+				// An accepted token is answered from the cache the second
+				// time; a refused one goes back to the provider.
+				want := int32(1)
+				if tt.refused {
+					want = 2
+				}
+				if n := requests.Load(); n != want {
+					t.Errorf("the introspection endpoint got %d requests, want %d", n, want)
+				}
+			})
+		}
+	}
+}
+
+// TestIntrospection_RequiredClaims checks that a 200 introspection reply
+// without a required claim is refused with the status, while the same claim
+// missing from a JWT, which has no reply, keeps its text.
+func TestIntrospection_RequiredClaims(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"active":true,"sub":"u"}`))
+	}))
+	defer server.Close()
+
+	validator, err := newTokenValidator(&Config{
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+		Validation: TokenValidationConfig{
+			Method:           ValidationIntrospection,
+			IntrospectionURL: server.URL,
+			RequiredClaims:   []string{"sub", "email"},
+		},
+	}, newDefaultHTTPClient(30*time.Second, nil, false))
+	if err != nil {
+		t.Fatalf("newTokenValidator() failed: %v", err)
+	}
+	defer validator.Close()
+
+	_, err = validator.introspectToken(context.Background(), sealedForTest(t, "test-token"))
+	if !errors.Is(err, ErrInvalidClaims) || err.Error() != "oauth: invalid claims: status 200: missing required claim email" {
+		t.Errorf("introspectToken() error = %v, want ErrInvalidClaims with status 200", err)
+	}
+
+	err = validator.validateRequiredClaims(&TokenClaims{Subject: "u"})
+	if !errors.Is(err, ErrInvalidClaims) || err.Error() != "oauth: invalid claims: missing required claim email" {
+		t.Errorf("validateRequiredClaims() error = %v, want ErrInvalidClaims without a status", err)
 	}
 }
 

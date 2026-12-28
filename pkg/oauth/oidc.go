@@ -37,9 +37,11 @@ type OIDCConfig struct {
 
 	// MaxAge is the maximum authentication age in seconds.
 	// If set and auth_time + max_age < now, authentication is considered stale.
+	// It is sent as max_age in the authorization URL.
 	MaxAge int
 
-	// ACRValues are the Authentication Context Class References to request.
+	// ACRValues are the Authentication Context Class References to request, in
+	// order of preference. They are sent as acr_values in the authorization URL.
 	ACRValues []string
 
 	// RequireACR causes validation to fail if the acr claim doesn't match ACRValues.

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -28,14 +27,14 @@ type sealedUserInfo struct {
 // locked pages would be a memory-exhaustion path for anyone able to present
 // distinct access tokens.
 type userInfoClient struct {
-	httpClient      *http.Client
+	httpClient      HTTPClient
 	config          *Config
 	cache           *sealedLRU
 	discoveryClient *discoveryClient
 }
 
 // newUserInfoClient creates a new UserInfo client.
-func newUserInfoClient(httpClient *http.Client, config *Config, discoveryClient *discoveryClient) *userInfoClient {
+func newUserInfoClient(httpClient HTTPClient, config *Config, discoveryClient *discoveryClient) *userInfoClient {
 	maxSize := defaultUserInfoCacheMaxSize
 	if config.OIDC != nil && config.OIDC.UserInfo.CacheMaxSize > 0 {
 		maxSize = config.OIDC.UserInfo.CacheMaxSize
@@ -124,25 +123,36 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 	// Execute request
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: request failed: %v", ErrOIDCUserInfoFailed, err)
+		return nil, fmt.Errorf("%w: request failed: %w", ErrOIDCUserInfoFailed, err)
 	}
 	defer resp.Body.Close()
 
 	// Check status code
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("%w: unexpected status %d: %s", ErrOIDCUserInfoFailed, resp.StatusCode, string(body))
+		return nil, readStatusError(ErrOIDCUserInfoFailed, resp)
+	}
+
+	body, err := readReply(ErrOIDCInvalidUserInfo, resp.StatusCode, resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	defer enclave.Wipe(body)
+
+	// An error member fails the request before the claims are looked at. It is
+	// read on its own, so that a malformed claim cannot hide it.
+	if err := errorInReply(ErrOIDCUserInfoFailed, http.StatusOK, body); err != nil {
+		return nil, err
 	}
 
 	// Parse response
 	var userInfo UserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse response: %v", ErrOIDCInvalidUserInfo, err)
+	if err := json.Unmarshal(body, &userInfo); err != nil {
+		return nil, undecodableError(ErrOIDCInvalidUserInfo, http.StatusOK)
 	}
 
 	// Validate that sub claim is present
 	if userInfo.Subject == "" {
-		return nil, fmt.Errorf("%w: missing sub claim", ErrOIDCInvalidUserInfo)
+		return nil, fmt.Errorf("%w: status %d: missing sub claim", ErrOIDCInvalidUserInfo, http.StatusOK)
 	}
 
 	// Custom is filled only by a "custom" object in the response. Without one it
@@ -165,7 +175,7 @@ func (c *userInfoClient) getUserInfoEndpoint(ctx context.Context, issuer string)
 	if c.discoveryClient != nil {
 		discovery, err := c.discoveryClient.getDiscovery(ctx, issuer)
 		if err != nil {
-			return "", fmt.Errorf("%w: failed to get discovery document: %v", ErrOIDCUserInfoFailed, err)
+			return "", fmt.Errorf("%w: failed to get discovery document: %w", ErrOIDCUserInfoFailed, err)
 		}
 		return discovery.UserInfoEndpoint, nil
 	}
