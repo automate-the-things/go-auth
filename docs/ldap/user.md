@@ -1,6 +1,6 @@
 # LDAP: user guide
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Check a username and password against an LDAP directory such as OpenLDAP or Active Directory.
@@ -162,12 +162,13 @@ err := auth.Authenticate(ctx, username, password)
 switch {
 case err == nil:
 	// logged in
-case ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials):
-	// the directory refused a bind: the user's, or the service account's
+case errors.Is(err, ldapauth.ErrInvalidCredentials):
+	// the directory refused this username and password
 case errors.Is(err, context.DeadlineExceeded):
 	// no answer in time: refuse the login, and alert
 default:
-	// anything else: refuse the login, and log err
+	// anything else, a refused service account included:
+	// refuse the login, and log err
 }
 ```
 
@@ -175,7 +176,19 @@ Show users the same message in every case. Log the details.
 
 ## Use several servers
 
-The backend talks to one server. To fail over, create one authenticator per server and give each its own service-account password. Move to the next only when the error is not `LDAPResultInvalidCredentials`; otherwise one mistyped password counts several times towards an account lockout.
+The backend talks to one server. To fail over, create one authenticator per server and give each its own service-account password.
+
+Try the next server only when the error matches neither `ldapauth.ErrInvalidCredentials` nor result code 49, and does not start with `ldap: user bind failed`; otherwise one mistyped password can count several times towards an account lockout. A code 49 that arrives after the context ended or once `Close` began does not match `ErrInvalidCredentials`, yet the directory did refuse the password; a code 49 from a refused service account is a configuration fault to repair, so stopping there is right too. An error that starts with `ldap: user bind failed` leaves it open whether the server counted the password, so the safe choice is not to try it on another server.
+
+```go
+import "github.com/go-ldap/ldap/v3"
+
+func tryNextServer(err error) bool {
+	return !errors.Is(err, ldapauth.ErrInvalidCredentials) &&
+		!ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) &&
+		!strings.HasPrefix(err.Error(), "ldap: user bind failed")
+}
+```
 
 ## Use it through the service API
 
