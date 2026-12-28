@@ -131,11 +131,13 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if err != nil {
 			// Only a known failure of the connection is tried again. Any
-			// other error that does not end the request means that the
+			// other error that is not the end of the request means that the
 			// provider sent bytes that are not a valid HTTP reply: it may
-			// have handled the request, so it is not sent again.
+			// have handled the request, so it is not sent again. That is
+			// decided from the error, not from the clock, so that a deadline
+			// that passes as the reply arrives does not hide it.
 			ended, connection := requestEnded(req), transportFailure(err)
-			if !ended && !connection {
+			if !connection && !requestCanceled(ctx, err) {
 				recordMalformed(ctx)
 			}
 			if ended || !connection {
@@ -363,10 +365,38 @@ func recordMalformed(ctx context.Context) {
 	}
 }
 
-// requestEnded reports whether req was canceled or ran out of time. The HTTP
-// client's own timeout can end the request just before its context, which has
-// the same deadline, reports it, with an error that names neither. The deadline
-// is thus compared with the time as well.
+// The errors of net/http for a request whose Cancel channel was closed, as
+// http.Client does when its own timeout expires: while the request waits for
+// a connection, and later. net/http does not export them, so only their exact
+// text identifies them; TestRetryTransport_CancellationErrors holds both
+// against the real transport.
+const (
+	requestCanceledText        = "net/http: request canceled"
+	canceledWaitingForConnText = "net/http: request canceled while waiting for connection"
+)
+
+// requestCanceled reports whether err, as the transport returned it for a
+// request with context ctx, is the end of the request and not a reply: the
+// error of a context that was canceled or ran out of time, the cause the
+// caller gave its context, or one of the errors net/http returns when the
+// request's Cancel channel is closed.
+func requestCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if cause := context.Cause(ctx); cause != nil && errors.Is(err, cause) {
+		return true
+	}
+	text := err.Error()
+	return text == requestCanceledText || text == canceledWaitingForConnText
+}
+
+// requestEnded reports whether req was canceled or ran out of time, and so
+// gets no other attempt. The HTTP client's own timeout can end the request
+// just before its context, which has the same deadline, reports it, with an
+// error that names neither. The deadline is thus compared with the time as
+// well. It does not tell whether a failed attempt got a reply: see
+// requestCanceled.
 func requestEnded(req *http.Request) bool {
 	ctx := req.Context()
 	if ctx.Err() != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -552,6 +553,99 @@ func TestDiscoveryExpiredCache_StatusBeforeAConnectionFailure(t *testing.T) {
 				t.Errorf("getDiscovery() = %v, %v, want ErrOIDCDiscoveryFailed and the failure", doc, err)
 			}
 		})
+	}
+}
+
+// TestDiscoveryExpiredCache_ReplyAtTheDeadline covers a discovery request that
+// ends at the client's own timeout while the cached document has expired,
+// through GetUserInfo and ValidateIDToken. A reply that is not valid HTTP,
+// also one the transport returns just after the deadline, refuses the request
+// and the expired endpoints get no request. The errors that the transport
+// returns for the timeout itself let the expired document stand in, and a
+// caller's own canceled context stays the caller's error.
+func TestDiscoveryExpiredCache_ReplyAtTheDeadline(t *testing.T) {
+	afterTheDeadline := func(err error) func(*http.Request, context.CancelFunc) error {
+		return func(req *http.Request, _ context.CancelFunc) error {
+			<-req.Context().Done()
+			time.Sleep(time.Millisecond) // the deadline has passed
+			return err
+		}
+	}
+	cases := map[string]struct {
+		fail     func(req *http.Request, cancel context.CancelFunc) error
+		wantUsed bool
+		want     error
+	}{
+		"a malformed reply just after the deadline":     {fail: afterTheDeadline(errors.New("malformed HTTP response " + malformedReplySecret)), want: ErrOIDCDiscoveryFailed},
+		"the deadline of the context":                   {fail: afterTheDeadline(context.DeadlineExceeded), wantUsed: true},
+		"the closed Cancel channel":                     {fail: afterTheDeadline(errors.New(requestCanceledText)), wantUsed: true},
+		"the closed Cancel channel before a connection": {fail: afterTheDeadline(errors.New(canceledWaitingForConnText)), wantUsed: true},
+		"the caller's cancel": {fail: func(req *http.Request, cancel context.CancelFunc) error {
+			cancel()
+			return context.Cause(req.Context())
+		}, want: context.Canceled},
+	}
+	calls := map[string]func(ctx context.Context, t *testing.T, auth *Authenticator, issuer string) error{
+		"GetUserInfo": func(ctx context.Context, t *testing.T, auth *Authenticator, _ string) error {
+			_, err := auth.GetUserInfo(ctx, sealedForTest(t, "access-token-9c4a"))
+			return err
+		},
+		"ValidateIDToken": func(ctx context.Context, t *testing.T, auth *Authenticator, issuer string) error {
+			idToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": issuer, "sub": "u"}).SignedString([]byte("test-key-for-hs256-at-least-32-bytes"))
+			if err != nil {
+				t.Fatalf("signing the ID token: %v", err)
+			}
+			_, err = auth.ValidateIDToken(ctx, sealedForTest(t, idToken), "", nil)
+			return err
+		},
+	}
+	const issuer = "http://provider.test"
+	for callName, call := range calls {
+		for name, tt := range cases {
+			t.Run(callName+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					var requests atomic.Int32
+					auth := authenticatorFor(t, issuer, time.Second)
+					client := auth.discoveryClient.httpClient.(*defaultHTTPClient)
+					client.client.Transport.(*retryTransport).base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						switch req.URL.Path {
+						case "/.well-known/openid-configuration":
+							return nil, tt.fail(req, cancel)
+						case "/userinfo":
+							requests.Add(1)
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     http.Header{"Content-Type": {"application/json"}},
+								Body:       io.NopCloser(strings.NewReader(`{"sub":"u"}`)),
+								Request:    req,
+							}, nil
+						}
+						return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: req}, nil
+					})
+					expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
+
+					err := call(ctx, t, auth, issuer)
+					if tt.wantUsed {
+						if errors.Is(err, ErrOIDCDiscoveryFailed) {
+							t.Errorf("%s() error = %v, want the expired document used", callName, err)
+						}
+						if callName == "GetUserInfo" && requests.Load() != 1 {
+							t.Errorf("the expired document's userinfo endpoint got %d requests, want 1", requests.Load())
+						}
+						return
+					}
+					if !errors.Is(err, tt.want) {
+						t.Errorf("%s() error = %v, want %v", callName, err, tt.want)
+					}
+					if n := requests.Load(); n != 0 {
+						t.Errorf("the expired document's userinfo endpoint got %d requests, want none", n)
+					}
+				})
+			})
+		}
 	}
 }
 

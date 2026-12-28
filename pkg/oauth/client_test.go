@@ -725,6 +725,68 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+// TestRetryTransport_CancellationErrors holds the texts by which
+// requestCanceled knows the errors of the real transport for a request whose
+// Cancel channel http.Client closed at its own timeout: while the request
+// waits for the reply and while it waits for a connection. Neither is
+// recorded as a malformed reply.
+func TestRetryTransport_CancellationErrors(t *testing.T) {
+	cases := map[string]struct {
+		stallDial bool
+		want      string
+	}{
+		"waiting for the reply":    {false, requestCanceledText},
+		"waiting for a connection": {true, canceledWaitingForConnText},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				done := make(chan struct{})
+				server := httptest.NewTestServer(t, stallUntil(done))
+				t.Cleanup(func() { close(done) }) // runs before the server's Close
+				client := newDefaultHTTPClient(time.Second, nil, false).(*defaultHTTPClient)
+				connectInMemory(client, server)
+				transport := baseTransport(client)
+				transport.ResponseHeaderTimeout = 0 // it would end the request first
+				if tt.stallDial {
+					// net/http lets a dial go on after the request is canceled.
+					dialEnd := make(chan struct{})
+					defer close(dialEnd)
+					transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+						<-dialEnd
+						return nil, errors.New("no connection")
+					}
+				}
+				var got error
+				client.client.Transport.(*retryTransport).base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					// Without the end of its context, only the Cancel channel
+					// that http.Client closes ends the request.
+					resp, err := transport.RoundTrip(req.WithContext(context.WithoutCancel(req.Context())))
+					got = err
+					return resp, err
+				})
+				ctx, replies := withReplyRecorder(context.Background())
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/", nil)
+				if err != nil {
+					t.Fatalf("Failed to create request: %v", err)
+				}
+				if _, err := client.Do(req); err == nil {
+					t.Fatal("Do() error = nil, want the timeout")
+				}
+				if got == nil || got.Error() != tt.want {
+					t.Errorf("the transport returned %v, want %q", got, tt.want)
+				}
+				if got != nil && !requestCanceled(ctx, got) {
+					t.Errorf("requestCanceled(%v) = false, want true", got)
+				}
+				if replies.malformedReply() {
+					t.Error("malformedReply() = true, want false")
+				}
+			})
+		})
+	}
+}
+
 // TestRefreshToken_SubmissionsAfterAFailedReply counts the submissions of a
 // refresh grant with the real default client. A reply that is not valid HTTP
 // may come from a provider that handled the grant, so the grant is sent once;
