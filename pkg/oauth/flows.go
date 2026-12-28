@@ -228,17 +228,17 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	}
 
 	var tokenResp struct {
-		AccessToken  json.RawMessage `json:"access_token"`
-		TokenType    string          `json:"token_type"`
-		RefreshToken json.RawMessage `json:"refresh_token"`
-		ExpiresIn    int64           `json:"expires_in"`
-		Scope        string          `json:"scope"`
-		IDToken      json.RawMessage `json:"id_token"`
+		AccessToken  rawMember `json:"access_token"`
+		TokenType    string    `json:"token_type"`
+		RefreshToken rawMember `json:"refresh_token"`
+		ExpiresIn    int64     `json:"expires_in"`
+		Scope        string    `json:"scope"`
+		IDToken      rawMember `json:"id_token"`
 	}
 	defer func() {
-		enclave.Wipe(tokenResp.AccessToken)
-		enclave.Wipe(tokenResp.RefreshToken)
-		enclave.Wipe(tokenResp.IDToken)
+		tokenResp.AccessToken.wipe()
+		tokenResp.RefreshToken.wipe()
+		tokenResp.IDToken.wipe()
 	}()
 
 	if err := json.Unmarshal(respBody, &tokenResp); err != nil {
@@ -248,7 +248,7 @@ func parseTokenResponse(respBody []byte) (*Token, error) {
 	token := &Token{TokenType: tokenResp.TokenType}
 
 	fields := []struct {
-		raw  json.RawMessage
+		raw  rawMember
 		dest *enclave.ByteAccess
 	}{
 		{tokenResp.AccessToken, &token.accessToken},
@@ -358,7 +358,7 @@ const maxErrorCode = 64
 // not. code is set only when the member is a JSON string that decodes to one
 // of the knownErrorCodes, and is then the list's own string, so that nothing a
 // provider sends can reach an error text.
-func replyErrorCode(raw json.RawMessage) (code string, present bool) {
+func replyErrorCode(raw []byte) (code string, present bool) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte(`""`)) {
 		return "", false
 	}
@@ -452,7 +452,7 @@ func hexDigit(h byte) (int, bool) {
 // and the code when it is known, otherwise errUnrecognizedErrorCode.
 // error_description and every other member are left out, since a provider can
 // echo input there.
-func replyError(sentinel error, status int, raw json.RawMessage) error {
+func replyError(sentinel error, status int, raw []byte) error {
 	if code, _ := replyErrorCode(raw); code != "" {
 		return fmt.Errorf("%w: status %d: %s", sentinel, status, code)
 	}
@@ -464,18 +464,57 @@ func replyError(sentinel error, status int, raw json.RawMessage) error {
 // beside it cannot hide it. cut reports that body is only the start of the
 // reply, cut at maxErrorReply; cutErrorMember then reads it. The caller wipes
 // the result.
-func replyErrorMember(body []byte, cut bool) json.RawMessage {
+func replyErrorMember(body []byte, cut bool) rawMember {
 	if cut {
 		return cutErrorMember(body)
 	}
 	var reply struct {
-		Error json.RawMessage `json:"error"`
+		Error rawMember `json:"error"`
 	}
 	if json.Unmarshal(body, &reply) != nil {
-		enclave.Wipe(reply.Error)
+		reply.Error.wipe()
 		return nil
 	}
 	return reply.Error
+}
+
+// rawMember is a raw JSON member of a provider's reply, such as a token or an
+// error code, which can hold a credential. encoding/json decodes a repeated
+// member into the same field, and keys match without regard to case, so the
+// last member counts. json.RawMessage would append each value to the earlier
+// one's buffer cut to length zero, leaving the tail of a longer earlier value
+// beyond the new length, or dropping its buffer unwiped when the new value is
+// longer. UnmarshalJSON wipes the earlier value over its full capacity before
+// it stores a copy of the new one; the owner calls wipe when done.
+type rawMember []byte
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for null
+// too, since the field is not a pointer, and the member is then "null".
+func (m *rawMember) UnmarshalJSON(data []byte) error {
+	m.wipe()
+	*m = newRawMember(data)
+	return nil
+}
+
+// newRawMember returns a copy of data in a buffer from memberBuffer, or nil
+// for nil.
+func newRawMember(data []byte) rawMember {
+	if data == nil {
+		return nil
+	}
+	buf := memberBuffer(len(data))
+	copy(buf, data)
+	return buf
+}
+
+// memberBuffer returns a new buffer of n bytes for the value of a rawMember.
+// A test replaces it to hold on to every buffer handed out.
+var memberBuffer = func(n int) []byte { return make([]byte, n) }
+
+// wipe clears the member over its full capacity and empties it.
+func (m *rawMember) wipe() {
+	enclave.Wipe((*m)[:cap(*m)])
+	*m = nil
 }
 
 // cutErrorMember finds the top-level "error" member in body, the start of a
@@ -489,7 +528,7 @@ func replyErrorMember(body []byte, cut bool) json.RawMessage {
 // the cut is not well formed, there is no member. Keys match "error" without
 // regard to case, as json.Unmarshal matches them. body is scanned in place:
 // no decoder buffer holds a copy. The caller wipes the result, a copy.
-func cutErrorMember(body []byte) json.RawMessage {
+func cutErrorMember(body []byte) rawMember {
 	i := skipJSONSpace(body, 0)
 	if i == len(body) || body[i] != '{' {
 		return nil
@@ -535,12 +574,12 @@ func cutErrorMember(body []byte) json.RawMessage {
 			if skipJSONSpace(body, i+1) != len(body) {
 				return nil
 			}
-			return bytes.Clone(found)
+			return newRawMember(found)
 		default:
 			return nil
 		}
 	}
-	return bytes.Clone(found)
+	return newRawMember(found)
 }
 
 // Results of jsonValueEnd besides an index.
@@ -644,7 +683,7 @@ func errorInReply(sentinel error, status int, body []byte) error {
 // describes.
 func errorInBody(sentinel error, status int, body []byte, cut bool) error {
 	raw := replyErrorMember(body, cut)
-	defer enclave.Wipe(raw)
+	defer raw.wipe()
 	if _, present := replyErrorCode(raw); !present {
 		return nil
 	}
@@ -663,7 +702,7 @@ func undecodableError(sentinel error, status int) error {
 // describes.
 func replyStatus(status int, body []byte, cut bool) string {
 	raw := replyErrorMember(body, cut)
-	defer enclave.Wipe(raw)
+	defer raw.wipe()
 	code, present := replyErrorCode(raw)
 	switch {
 	case code != "":

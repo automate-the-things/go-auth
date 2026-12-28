@@ -128,6 +128,9 @@
   second `Close` no longer panics with `OIDC.ValidateNonce` on ([#133]).
 - `pkg/oauth`: an `error` in a token reply with status 200 fails the exchange,
   and the returned error carries the status and its code ([#133]).
+- `pkg/oauth`: a reply that repeats `access_token`, `refresh_token`,
+  `id_token` or `error`, also under a key in another case, leaves no unwiped
+  copy of the earlier value; the last member still counts ([#133]).
 - `pkg/oauth`: token introspection accepts a string `aud`, and a 200 reply that
   carries an `error` and does not say `"active": false` returns
   `ErrIntrospectionFailed` with the status and the code ([#133]).

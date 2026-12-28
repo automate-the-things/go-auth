@@ -256,7 +256,7 @@ func hex4(s []byte) (rune, bool) {
 // sealJSONString decodes the JSON string literal raw directly into locked
 // pages. An absent, null or empty value yields a nil enclave and no error: an
 // enclave cannot be empty, and an empty token is no token.
-func sealJSONString(raw json.RawMessage) (enclave.ByteAccess, error) {
+func sealJSONString(raw []byte) (enclave.ByteAccess, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
