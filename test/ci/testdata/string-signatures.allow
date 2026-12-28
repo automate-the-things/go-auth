@@ -1,0 +1,89 @@
+# Strings in the exported API of pkg/ that are not credentials
+# (gate: test/ci/string_credentials_test.go).
+#
+# One line per string: "path:function value type". The value is the parameter's
+# or result's kind and position, param<n> or result<n>, with "=name" when it has
+# a name; the type is its type, with packages of the module named by their path
+# in it, and "...elem" for a variadic one, so a change of type or of position,
+# also inside a map or a callback, is a new line to review. A string a callback
+# takes or returns is "param<n>=callback.param<m>=name", at every depth. A type
+# parameter built from string is "typeparam<n>=Name constraint". A named type of the
+# module built from string is "path:Name type underlying". A method of an
+# unexported type, or of a generic type with its type arguments, is listed when
+# an exported signature hands the type out or takes it.
+#
+# Adding a line is a security review. A password, PIN, code, seed, token or
+# secret does not belong here: it goes in an enclave.ByteAccess, or, when it has
+# to be a string, in the test's stringCredentials list.
+
+# User names, client IDs and directory names: they identify, and prove nothing.
+pkg/api/api.go:Handler.Authenticate param2=username string
+pkg/api/api.go:HandlerFunc param2=username string
+pkg/api/api.go:HandlerFunc.Authenticate param2=username string
+pkg/api/api.go:passwordAuthenticator.Authenticate param2=username string
+pkg/ldap/authenticator.go:Authenticator.Authenticate param2=username string
+pkg/ldap/authenticator.go:ldapConn.Bind param1=username string
+pkg/ldap/authenticator.go:WithServiceAccount param1=dn string
+pkg/ldap/authenticator.go:WithUserDNTemplate param1=template string
+pkg/oauth/authenticator.go:Authenticator.Authenticate param2 string
+pkg/oauth/authenticator.go:Authenticator.AuthenticatePassword param2=username string
+pkg/pam/auth.go:Authenticator.Authenticate param2=username string
+pkg/pam/auth.go:SessionOpener.Open param3=username string
+pkg/radius/authenticator.go:Authenticator.Authenticate param2=username string
+pkg/tacacs/authenticator.go:Authenticator.Authenticate param2=username string
+pkg/yubikey/authenticator.go:OTPValidator.Validate param2=clientID string
+pkg/yubikey/yubicloud_validator.go:HTTPValidator.Validate param2=clientID string
+
+# Addresses, networks, service names and provider endpoints.
+pkg/ldap/authenticator.go:NewAuthenticator param1=url string
+pkg/oauth/provider.go:Auth0 param1=domain string
+pkg/oauth/provider.go:Keycloak param1=baseURL string
+pkg/oauth/provider.go:Keycloak param2=realm string
+pkg/oauth/provider.go:Okta param1=domain string
+pkg/oauth/provider.go:Provider.AuthURL result1 string
+pkg/oauth/provider.go:Provider.IntrospectionURL result1 string
+pkg/oauth/provider.go:Provider.Issuer result1 string
+pkg/oauth/provider.go:Provider.JWKSURL result1 string
+pkg/oauth/provider.go:Provider.Name result1 string
+pkg/oauth/provider.go:Provider.TokenURL result1 string
+pkg/oauth/provider.go:Provider.UserInfoURL result1 string
+pkg/pam/auth.go:NewAuthenticator param1=service string
+pkg/pam/auth.go:SessionOpener.Open param2=service string
+pkg/radius/authenticator.go:NewAuthenticator param1=address string
+pkg/radius/authenticator.go:WithNetwork param1=network string
+pkg/radius/authenticator.go:dialContext.DialContext param3=addr string
+pkg/radius/authenticator.go:dialContext.DialContext param2=network string
+pkg/tacacs/authenticator.go:NewAuthenticator param1=addr string
+pkg/tacacs/authenticator.go:WithDialContext param1=dial.param3=addr string
+pkg/tacacs/authenticator.go:WithDialContext param1=dial.param2=network string
+pkg/yubikey/yubicloud_validator.go:NewHTTPValidator param2=endpoint string
+
+# The authorization URL and what it carries through the user's browser: state,
+# nonce and the caller's own parameters. The PKCE verifier is not in it, only
+# its S256 challenge.
+pkg/oauth/authenticator.go:Authenticator.BuildAuthURL param2=additionalParams map[string]string
+pkg/oauth/authenticator.go:Authenticator.BuildAuthURL result1 string
+pkg/oauth/authenticator.go:Authenticator.BuildAuthURL param1=state string
+pkg/oauth/authenticator.go:Authenticator.GenerateNonce result1 string
+pkg/oauth/authenticator.go:Authenticator.GetIdentityClaims param3=nonce string
+pkg/oauth/authenticator.go:Authenticator.ValidateIDToken param3=nonce string
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE param2=additionalParams map[string]string
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE result1=authURL string
+pkg/oauth/pkce.go:Authenticator.BuildAuthURLPKCE param1=state string
+
+# Cache keys: the token's SHA-256 fingerprint, never the token.
+pkg/oauth/cache.go:TokenCache.Delete param1=key string
+pkg/oauth/cache.go:TokenCache.Get param1=key string
+pkg/oauth/cache.go:TokenCache.Set param1=key string
+
+# Named string types of exported constants: the names of a backend, an OAuth
+# flow, a token validation method, an OTP type and an OTP hash algorithm.
+pkg/api/api.go:BackendName type string
+pkg/oauth/config.go:FlowType type string
+pkg/oauth/config.go:ValidationMethod type string
+pkg/otp/authenticator.go:Algorithm type string
+pkg/otp/authenticator.go:Type type string
+
+# Redacted placeholders.
+pkg/oauth/pkce.go:Verifier.GoString result1 string
+pkg/oauth/pkce.go:Verifier.String result1 string
