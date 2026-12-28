@@ -328,6 +328,8 @@ func TACACS(auth passwordAuthenticator) Handler {
 
 // LDAP creates a Handler that delegates to an LDAP authenticator.
 // It forwards the username and the password, and ignores the OTP.
+// With an ldapauth.Authenticator, a login ends when its context or the
+// authenticator's WithTimeout limit does, whichever is first.
 // NewService refuses the Handler when auth is nil.
 func LDAP(auth passwordAuthenticator) Handler {
 	if isNil(auth) {
