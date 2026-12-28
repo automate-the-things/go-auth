@@ -670,6 +670,15 @@ func TestExchangeToken_BrokenRedirect(t *testing.T) {
 			if !tt.unusable && !errors.As(err, &opErr) {
 				t.Errorf("error = %v, want the *net.OpError reachable", err)
 			}
+			// The refusal must come from the dial of the redirect's target, not
+			// from a proxy that HTTP_PROXY or HTTPS_PROXY names.
+			dialed := false
+			for cause := err; cause != nil; cause = nextCause(cause) {
+				dialed = dialed || strings.HasPrefix(cause.Error(), "dial tcp "+refusedHost+":")
+			}
+			if !tt.unusable && !dialed {
+				t.Errorf("error = %v, want a cause from the dial of %s", err, refusedHost)
+			}
 		})
 	}
 }
