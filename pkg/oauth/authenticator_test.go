@@ -193,6 +193,110 @@ func TestDiscoveryIncompleteDocument(t *testing.T) {
 	}
 }
 
+// TestDiscoveryExpiredCache covers a discovery fetch that fails while the
+// cached document has expired. An explicit provider error and an ended
+// context reach the callers of GetUserInfo and ValidateIDToken; a network
+// failure and a 5xx still fall back to the stale document.
+func TestDiscoveryExpiredCache(t *testing.T) {
+	calls := map[string]struct {
+		call     func(ctx context.Context, auth *Authenticator, issuer string) error
+		sentinel error
+	}{
+		"GetUserInfo": {func(ctx context.Context, auth *Authenticator, _ string) error {
+			_, err := auth.GetUserInfo(ctx, sealedForTest(t, "access-token"))
+			return err
+		}, ErrOIDCUserInfoFailed},
+		"ValidateIDToken": {func(ctx context.Context, auth *Authenticator, issuer string) error {
+			idToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": issuer, "sub": "u"}).SignedString([]byte("test-key-for-hs256-at-least-32-bytes"))
+			if err != nil {
+				t.Fatalf("signing the ID token: %v", err)
+			}
+			_, err = auth.ValidateIDToken(ctx, sealedForTest(t, idToken), "", nil)
+			return err
+		}, ErrOIDCDiscoveryFailed},
+	}
+	reply := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			w.Write([]byte(body))
+		}
+	}
+	stall := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	cases := map[string]struct {
+		discovery http.HandlerFunc
+		context   func() (context.Context, context.CancelFunc)
+		// want is nil when the stale document is used.
+		want     []error
+		wantText string
+	}{
+		"error in a 200 reply": {discovery: reply(http.StatusOK, `{"error":"temporarily_unavailable"}`),
+			want: []error{ErrOIDCDiscoveryFailed}, wantText: "oauth: oidc discovery failed: status 200: temporarily_unavailable"},
+		"400 reply": {discovery: reply(http.StatusBadRequest, `{"error":"invalid_request"}`),
+			want: []error{ErrOIDCDiscoveryFailed}, wantText: "oauth: oidc discovery failed: status 400: invalid_request"},
+		"canceled": {discovery: stall, context: func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(50*time.Millisecond, cancel)
+			return ctx, cancel
+		}, want: []error{ErrOIDCDiscoveryFailed, context.Canceled}},
+		"deadline": {discovery: stall, context: func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 50*time.Millisecond)
+		}, want: []error{ErrOIDCDiscoveryFailed, context.DeadlineExceeded}},
+		"503 reply": {discovery: reply(http.StatusServiceUnavailable, `{"error":"server_error"}`)},
+		"network failure": {discovery: func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("Hijack() failed: %v", err)
+				return
+			}
+			conn.Close()
+		}},
+	}
+	for callName, c := range calls {
+		for name, tt := range cases {
+			t.Run(callName+"/"+name, func(t *testing.T) {
+				auth, issuer := discoveryAuthenticator(t, tt.discovery)
+				if err := auth.discoveryClient.SetDiscovery(&OIDCDiscoveryConfig{
+					Issuer:                           issuer,
+					AuthorizationEndpoint:            issuer + "/authorize",
+					TokenEndpoint:                    issuer + "/token",
+					UserInfoEndpoint:                 issuer + "/userinfo",
+					JWKSUri:                          issuer + "/jwks",
+					ResponseTypesSupported:           []string{"code"},
+					SubjectTypesSupported:            []string{"public"},
+					IDTokenSigningAlgValuesSupported: []string{"RS256"},
+					FetchedAt:                        time.Now().Add(-48 * time.Hour),
+				}); err != nil {
+					t.Fatalf("SetDiscovery() failed: %v", err)
+				}
+				ctx, cancel := context.Background(), context.CancelFunc(func() {})
+				if tt.context != nil {
+					ctx, cancel = tt.context()
+				}
+				defer cancel()
+
+				err := c.call(ctx, auth, issuer)
+				if tt.want == nil {
+					// The stale document is used, so the call fails later,
+					// never on discovery.
+					if errors.Is(err, ErrOIDCDiscoveryFailed) {
+						t.Errorf("%s() error = %v, want the stale document used", callName, err)
+					}
+					return
+				}
+				for _, want := range append(tt.want, c.sentinel) {
+					if !errors.Is(err, want) {
+						t.Errorf("%s() error = %v, want %v reachable", callName, err, want)
+					}
+				}
+				if tt.wantText != "" && (err == nil || !strings.HasSuffix(err.Error(), tt.wantText)) {
+					t.Errorf("%s() error = %v, want it to end with %q", callName, err, tt.wantText)
+				}
+			})
+		}
+	}
+}
+
 // TestDiscoveryContextEnd covers a context that ends while the discovery
 // document is fetched: the public calls that need discovery keep the context
 // error and ErrOIDCDiscoveryFailed reachable.

@@ -212,9 +212,47 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 		return nil, readStatusError(ErrIntrospectionFailed, resp)
 	}
 
-	// Parse introspection response
+	reply, err := readReply(ErrIntrospectionFailed, resp.StatusCode, resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	defer enclave.Wipe(reply)
+
+	claims, err := v.introspectionClaims(reply)
+	var rejected *claimError
+	if errors.As(err, &rejected) {
+		// A claim of this reply refused the token: name the reply's status.
+		return nil, fmt.Errorf("%w: status %d: %s", rejected.sentinel, http.StatusOK, rejected.reason)
+	}
+	return claims, err
+}
+
+// introspectionClaims converts the body of an introspection reply with status
+// 200 to claims and checks them.
+func (v *tokenValidator) introspectionClaims(reply []byte) (*TokenClaims, error) {
+	// The verdict and the error member are read before, and apart from, the
+	// optional claims, so that a malformed claim cannot hide them. An error is
+	// a failed introspection, not a verdict on the token, unless the reply
+	// also says that the token is inactive. Then the token is refused, and
+	// the error keeps the status and the code.
+	var verdict struct {
+		Active *bool `json:"active"`
+	}
+	verdictErr := json.Unmarshal(reply, &verdict)
+	replyErr := errorInReply(ErrIntrospectionFailed, http.StatusOK, reply)
+	inactive := verdictErr == nil && verdict.Active != nil && !*verdict.Active
+	switch {
+	case inactive && replyErr != nil:
+		return nil, errorInReply(ErrInvalidToken, http.StatusOK, reply)
+	case replyErr != nil:
+		return nil, replyErr
+	case verdictErr != nil:
+		return nil, undecodableError(ErrIntrospectionFailed, http.StatusOK)
+	case inactive || verdict.Active == nil:
+		return nil, fmt.Errorf("%w: status %d: the token is not active", ErrInvalidToken, http.StatusOK)
+	}
+
 	var result struct {
-		Active        *bool            `json:"active"`
 		Scope         string           `json:"scope"`
 		ClientID      string           `json:"client_id"`
 		Username      string           `json:"username"`
@@ -230,43 +268,15 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 		EmailVerified bool             `json:"email_verified"`
 		Name          string           `json:"name"`
 	}
-
-	reply, err := readReply(ErrIntrospectionFailed, resp.StatusCode, resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	defer enclave.Wipe(reply)
-
-	// The error member is read on its own, so that a malformed field cannot
-	// hide it.
-	replyErr := errorInReply(ErrIntrospectionFailed, http.StatusOK, reply)
 	if err := json.Unmarshal(reply, &result); err != nil {
-		if replyErr != nil {
-			return nil, replyErr
-		}
 		return nil, undecodableError(ErrIntrospectionFailed, http.StatusOK)
-	}
-
-	// An error is a failed introspection, not a verdict on the token, unless the
-	// reply also says that the token is inactive. Then the token is refused,
-	// and the error keeps the status and the code.
-	inactive := result.Active != nil && !*result.Active
-	if replyErr != nil {
-		if !inactive {
-			return nil, replyErr
-		}
-		return nil, errorInReply(ErrInvalidToken, http.StatusOK, reply)
-	}
-
-	if result.Active == nil || inactive {
-		return nil, fmt.Errorf("%w: status %d: the token is not active", ErrInvalidToken, http.StatusOK)
 	}
 
 	// RFC 7662 makes iss optional, so an absent iss is accepted. A supplied
 	// one, even "" or null, must be the configured issuer: hybrid validation
 	// falls back here for a JWT whose issuer it refused.
 	if result.Iss.supplied && v.config.Validation.Issuer != "" && result.Iss.value != v.config.Validation.Issuer {
-		return nil, fmt.Errorf("%w: invalid issuer", ErrInvalidToken)
+		return nil, &claimError{sentinel: ErrInvalidToken, reason: "invalid issuer"}
 	}
 
 	// Convert to TokenClaims
@@ -337,8 +347,6 @@ func (a *suppliedAudience) UnmarshalJSON(data []byte) error {
 	return a.values.UnmarshalJSON(data)
 }
 
-// checkAudience refuses an audience that does not contain the configured one.
-// Without a configured audience every audience passes.
 // suppliedIssuer is the iss member of an introspection reply. supplied is set
 // whenever the member is present, null included, so that an empty value is
 // told apart from an absent one.
@@ -360,9 +368,23 @@ func (i *suppliedIssuer) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &i.value)
 }
 
+// claimError refuses a token by one of its claims. Its text is the sentinel's
+// and the reason, as for a JWT; the introspection path adds the reply's
+// status between them.
+type claimError struct {
+	sentinel error
+	reason   string
+}
+
+func (e *claimError) Error() string { return e.sentinel.Error() + ": " + e.reason }
+
+func (e *claimError) Unwrap() error { return e.sentinel }
+
+// checkAudience refuses an audience that does not contain the configured one.
+// Without a configured audience every audience passes.
 func (v *tokenValidator) checkAudience(audience []string) error {
 	if v.config.Validation.Audience != "" && !containsString(audience, v.config.Validation.Audience) {
-		return fmt.Errorf("%w: invalid audience", ErrInvalidToken)
+		return &claimError{sentinel: ErrInvalidToken, reason: "invalid audience"}
 	}
 	return nil
 }
@@ -416,7 +438,7 @@ func (v *tokenValidator) validateRequiredClaims(claims *TokenClaims) error {
 	// Verify all required claims are present
 	for _, required := range v.config.Validation.RequiredClaims {
 		if !availableClaims[required] {
-			return fmt.Errorf("%w: missing required claim %s", ErrInvalidClaims, required)
+			return &claimError{sentinel: ErrInvalidClaims, reason: "missing required claim " + required}
 		}
 	}
 

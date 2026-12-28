@@ -466,41 +466,69 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-// TestRoundTrip_CancelDuringBackoff cancels the context after the first 503.
-// The bubble's clock moves only while every goroutine waits, so any time spent
-// in the backoff shows as elapsed time.
-func TestRoundTrip_CancelDuringBackoff(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
+// TestRoundTrip_ContextEndsDuringBackoff ends the context 20 ms after the
+// first 503, while the 100 ms backoff runs. The bubble's clock moves only
+// while every goroutine waits, so RoundTrip must return at 20 ms exactly,
+// without a second attempt.
+func TestRoundTrip_ContextEndsDuringBackoff(t *testing.T) {
+	const after = 20 * time.Millisecond
+	for name, tt := range map[string]struct {
+		context func(parent context.Context, replied <-chan struct{}) (context.Context, context.CancelFunc)
+		want    error
+	}{
+		"canceled": {func(parent context.Context, replied <-chan struct{}) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(parent)
+			go func() {
+				<-replied
+				time.Sleep(after)
+				cancel()
+			}()
+			return ctx, cancel
+		}, context.Canceled},
+		"deadline": {func(parent context.Context, _ <-chan struct{}) (context.Context, context.CancelFunc) {
+			// The first reply comes at once, so the deadline falls in the
+			// backoff.
+			return context.WithTimeout(parent, after)
+		}, context.DeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				replied := make(chan struct{})
+				ctx, cancel := tt.context(t.Context(), replied)
+				defer cancel()
 
-		attempts := 0
-		transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
-			attempts++
-			cancel()
-			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
-		})}
+				attempts := 0
+				transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					attempts++
+					if attempts == 1 {
+						close(replied)
+					}
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+				})}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://provider.test", nil)
-		if err != nil {
-			t.Fatalf("Failed to create request: %v", err)
-		}
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://provider.test", nil)
+				if err != nil {
+					t.Fatalf("Failed to create request: %v", err)
+				}
 
-		start := time.Now()
-		resp, err := transport.RoundTrip(req)
-		if err == nil {
-			resp.Body.Close()
-		}
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("RoundTrip() error = %v, want context.Canceled", err)
-		}
-		if elapsed := time.Since(start); elapsed != 0 {
-			t.Errorf("RoundTrip() returned %v after the cancellation, want at once", elapsed)
-		}
-		if attempts != 1 {
-			t.Errorf("Expected 1 attempt, got %d", attempts)
-		}
-	})
+				start := time.Now()
+				resp, err := transport.RoundTrip(req)
+				elapsed := time.Since(start)
+				if err == nil {
+					resp.Body.Close()
+				}
+				if !errors.Is(err, tt.want) {
+					t.Errorf("RoundTrip() error = %v, want %v", err, tt.want)
+				}
+				if elapsed != after {
+					t.Errorf("RoundTrip() returned after %v, want %v, before the 100ms backoff ends", elapsed, after)
+				}
+				if attempts != 1 {
+					t.Errorf("RoundTrip() made %d attempts, want 1", attempts)
+				}
+			})
+		})
+	}
 }
 
 // TestRoundTrip_NoRetryWithoutGetBody covers a body that cannot be sent again:
