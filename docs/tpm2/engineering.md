@@ -131,8 +131,10 @@ unsealed data.
   that one login at a time reaches the TPM.
   The tests for several PCRs and for a bad handle check that the login fails, not
   which error it returns.
-- The same tests can use a [host TPM](#run-with-a-host-tpm). Tests that need the
-  device skip when `/dev/tpmrm0` is absent.
+- The same tests can use a [host TPM](#run-with-a-host-tpm), or the device or
+  Unix socket named in `TPM2_DEVICE_PATH`. When the variable is unset or empty
+  they use `/dev/tpmrm0`, and the tests that need the device skip if it is
+  absent. When the variable names a path that does not exist, those tests fail.
 
 ### Test your own code
 
@@ -162,6 +164,18 @@ command from the repository root.
    go test -v -tags integration ./test/integration/tpm2
    ```
 
+   This uses `/dev/tpmrm0`, and the tests that need the TPM skip if it is
+   absent. To use another character device or a Unix socket, name it in
+   `TPM2_DEVICE_PATH`; an empty value means the default. A path you name must
+   exist, or those tests fail:
+
+   ```bash
+   TPM2_DEVICE_PATH=/dev/tpmrm1 go test -v -tags integration ./test/integration/tpm2
+   ```
+
+   The setup script does not read this variable. Create the
+   [test objects](#test-objects) on the TPM you name first.
+
 3. Remove the objects when you are done:
 
    ```bash
@@ -169,10 +183,11 @@ command from the repository root.
    ```
 
 Some tests fail a login on purpose. Afterwards they reset the lockout counter,
-so that later logins are not refused. They run the script named in
-`TPM_LOCKOUT_RESET_SCRIPT` if it is set, as it is in the Docker image, and
-otherwise `tpm2_dictionarylockout -c`. A failed reset does not fail the test: it
-only logs a warning, which `go test -v` shows.
+so that later logins are not refused. They send the command to the same device
+path as the logins, with an empty lockout password, so it reaches the TPM under
+test and no other. `TPM2TOOLS_TCTI` and `TPM_LOCKOUT_RESET_SCRIPT` do not affect
+it. A failed reset does not fail the test: it only logs a warning, which
+`go test -v` shows.
 
 ### Test objects
 

@@ -539,6 +539,7 @@ type launcherResult struct {
 	status  int
 	out     string
 	goArgs  string // "<CGO_ENABLED> <go arguments>", empty when go was not run
+	goTPM   string // the TPM2_DEVICE_PATH go was given
 	started string // the fake daemons that were started, one per line
 }
 
@@ -560,7 +561,7 @@ func newLauncherSandbox(t *testing.T) *launcherSandbox {
 		}
 	}
 	fakes := map[string]string{
-		"go":     "#!/bin/sh\nprintf '%s %s\\n' \"$CGO_ENABLED\" \"$*\" >\"$FAKE_GO_ARGS\"\ncat \"$FAKE_GO_OUTPUT\"\nexit \"$FAKE_GO_STATUS\"\n",
+		"go":     "#!/bin/sh\nprintf '%s %s\\n' \"$CGO_ENABLED\" \"$*\" >\"$FAKE_GO_ARGS\"\nprintf '%s\\n' \"$TPM2_DEVICE_PATH\" >\"$FAKE_GO_TPM\"\ncat \"$FAKE_GO_OUTPUT\"\nexit \"$FAKE_GO_STATUS\"\n",
 		"swtpm":  "#!/bin/sh\necho swtpm >>\"$FAKE_STARTED\"\nexec sleep 60\n",
 		"socat":  "#!/bin/sh\necho socat >>\"$FAKE_STARTED\"\nexec sleep 60\n",
 		"stdin0": "#!/bin/sh\ncat >/dev/null\n",
@@ -592,11 +593,13 @@ func (sb *launcherSandbox) listenTPM(t *testing.T) {
 func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env []string, args ...string) launcherResult {
 	t.Helper()
 	output, goArgs := filepath.Join(sb.dir, "go-output"), filepath.Join(sb.dir, "go-args")
+	goTPM := filepath.Join(sb.dir, "go-tpm")
 	if err := os.WriteFile(output, []byte(goOutput), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	started := filepath.Join(sb.dir, "started")
 	_ = os.Remove(goArgs)
+	_ = os.Remove(goTPM)
 	_ = os.Remove(started)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -606,7 +609,8 @@ func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env 
 		"RUN_SUITE_SRC="+filepath.Join(sb.dir, "src"),
 		"RUN_SUITE_TMP="+sb.tmp,
 		"RUN_SUITE_SOFTHSM_MODULE="+filepath.Join(sb.dir, "no-softhsm.so"),
-		"RUN_SUITE_TPM_DEVICE="+filepath.Join(sb.dir, "no-dev", "tpmrm0"),
+		"TPM2_DEVICE_PATH=", // the launcher must set it, not the caller
+		"FAKE_GO_TPM="+goTPM,
 		"FAKE_GO_OUTPUT="+output,
 		"FAKE_GO_ARGS="+goArgs,
 		"FAKE_STARTED="+started,
@@ -625,6 +629,9 @@ func (sb *launcherSandbox) run(t *testing.T, goOutput string, goStatus int, env 
 	}
 	if b, err := os.ReadFile(goArgs); err == nil {
 		res.goArgs = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile(goTPM); err == nil {
+		res.goTPM = strings.TrimSpace(string(b))
 	}
 	if b, err := os.ReadFile(started); err == nil {
 		res.started = strings.TrimSpace(string(b))
@@ -647,6 +654,7 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 		status   int
 		want     string
 		goArgs   string // checked when set; "-" means go must not run
+		goTPM    string // checked when set: TPM2_DEVICE_PATH, below the sandbox's tmp
 		noDaemon bool   // no fake daemon may have started
 	}{
 		{name: "failed run", args: []string{"otp"}, goOutput: "=== RUN   TestA\n--- FAIL: TestA (0.00s)\nFAIL\n", goStatus: 1,
@@ -669,20 +677,19 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 		{name: "auth passing", args: []string{"auth"}, goOutput: pass,
 			env:    func(sb *launcherSandbox) []string { return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t)} },
 			status: 0, want: "run-suite: PASSED auth", goArgs: "1 test -count=1 -v -tags integration pkcs11 ./test/integration/auth"},
-		{name: "tpm2 refused", args: []string{"tpm2"}, goOutput: pass, tpm: true,
+		{name: "tpm2 passing on the relay socket", args: []string{"tpm2"}, goOutput: pass, tpm: true,
+			env:    func(sb *launcherSandbox) []string { return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t)} },
+			status: 0, want: "run-suite: PASSED tpm2", goArgs: "1 test -count=1 -v -tags integration -timeout 120s ./test/integration/tpm2",
+			goTPM: "go-auth-suite/tpm-device.sock"},
+		{name: "tpm2 replaces the caller's device path", args: []string{"tpm2"}, goOutput: pass, tpm: true,
 			env: func(sb *launcherSandbox) []string {
-				return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t), "RUN_SUITE_TPM_DEVICE=" + sb.notADir(t) + "/tpmrm0"}
+				return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t), "TPM2_DEVICE_PATH=/dev/tpmrm0"}
 			},
-			status: 3, want: "run-suite: REFUSED tpm2: the simulator started and was provisioned", goArgs: "-"},
+			status: 0, want: "run-suite: PASSED tpm2", goTPM: "go-auth-suite/tpm-device.sock"},
 		{name: "tpm2 with a skipped subtest", args: []string{"tpm2"}, goOutput: subtestSkip, tpm: true,
-			env: func(sb *launcherSandbox) []string {
-				return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t), "RUN_SUITE_TPM_DEVICE=" + filepath.Join(sb.dir, "tpmrm0")}
-			},
+			env:    func(sb *launcherSandbox) []string { return []string{"RUN_SUITE_SOFTHSM_MODULE=" + sb.softhsm(t)} },
 			status: 1, want: "run-suite: FAILED tpm2: a test was skipped"},
 		{name: "tpm2 without the SoftHSM module", args: []string{"tpm2"}, goOutput: pass, tpm: true,
-			env: func(sb *launcherSandbox) []string {
-				return []string{"RUN_SUITE_TPM_DEVICE=" + filepath.Join(sb.dir, "tpmrm0")}
-			},
 			status: 1, want: "run-suite: FAILED tpm2: the SoftHSM module", goArgs: "-", noDaemon: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -703,6 +710,9 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 			}
 			if tc.noDaemon && res.started != "" {
 				t.Errorf("daemons started before the failure: %q", res.started)
+			}
+			if want := filepath.Join(sb.tmp, tc.goTPM); tc.goTPM != "" && res.goTPM != want {
+				t.Errorf("go got TPM2_DEVICE_PATH=%q, want %q", res.goTPM, want)
 			}
 			switch tc.goArgs {
 			case "":
@@ -725,16 +735,6 @@ func TestDevcontainer_LauncherVerdicts(t *testing.T) {
 func (sb *launcherSandbox) softhsm(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(sb.dir, "libsofthsm2.so")
-	if err := os.WriteFile(p, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-// notADir is a regular file, so no one, root included, can make a link under it.
-func (sb *launcherSandbox) notADir(t *testing.T) string {
-	t.Helper()
-	p := filepath.Join(sb.dir, "not-a-dir")
 	if err := os.WriteFile(p, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
