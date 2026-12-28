@@ -16,9 +16,11 @@
 
 ### Fixed
 
-- `pkg/oauth`: `Validation.ClockSkew` (60 seconds by default) now applies to
-  `exp` and `nbf` of a JWT access token and of an ID token. A token that
-  expired, or becomes valid, within that tolerance was refused ([#133]).
+- `pkg/oauth`: `Validation.ClockSkew` now applies to `exp` and `nbf` of a JWT
+  access token and of an ID token. A token that expired, or becomes valid,
+  within that tolerance was refused. Its default of 60 seconds now holds for
+  every flow; the authorization-code, client-credentials and password flows
+  used a tolerance of 0 when it was omitted ([#133]).
 - `pkg/oauth`: the error of `ValidateIDToken` for an expired ID token matches
   `ErrExpiredToken` beside `ErrOIDCInvalidIDToken`. Another refusal of the
   signature or the standard claims also matches its cause, such as

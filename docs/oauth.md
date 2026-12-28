@@ -505,11 +505,23 @@ returns `ErrInvalidToken`. A token without `exp` is accepted unless
 `RequiredClaims` lists it.
 
 `ValidateIDToken` applies the same tolerance to `exp`, `nbf` and `iat` of an ID
-token. Each refusal matches `ErrOIDCInvalidIDToken`, and that of an expired
-token matches `ErrExpiredToken` too. With `OIDC.MaxAge` above 0 the ID token
-must also carry `auth_time`: without it the error is `ErrOIDCInvalidIDToken`,
-and `ErrOIDCAuthTimeTooOld` when the authentication is older than `MaxAge` plus
-the tolerance.
+token. A token that cannot be parsed, a bad signature, a refused standard claim
+(`iss`, `aud`, `azp`) and a refused time claim (`exp`, `nbf`, `iat`) return an
+error that matches `ErrOIDCInvalidIDToken`; that of an expired token matches
+`ErrExpiredToken` too. With `OIDC.MaxAge` above 0 the ID token must also carry
+`auth_time`: without it the error is `ErrOIDCInvalidIDToken` as well.
+
+These errors are returned on their own and do not match
+`ErrOIDCInvalidIDToken`:
+
+- nonce: `ErrOIDCInvalidNonce`, and from the nonce store also
+  `ErrOIDCNonceNotFound` or `ErrOIDCNonceExpired`
+- `at_hash`: `ErrOIDCInvalidAtHash`
+- `acr`: `ErrOIDCInvalidACR`
+- an authentication older than `MaxAge` plus the tolerance:
+  `ErrOIDCAuthTimeTooOld`
+- `ErrOIDCNotEnabled`, `ErrOIDCMissingIDToken` and `ErrOIDCDiscoveryFailed`,
+  before the token is checked
 
 ### Introspection (Remote)
 
@@ -629,7 +641,7 @@ err := service.Login(ctx, api.LoginRequest{
 - `InsecureSkipVerify`: Disable TLS verification (not recommended)
 - `Validation.Issuer`: Expected token issuer
 - `Validation.Audience`: Expected token audience
-- `Validation.ClockSkew`: Tolerance for every comparison of a token's times with the clock: JWT, ID token, introspection reply and cached token (default: 60s)
+- `Validation.ClockSkew`: Tolerance for every comparison of a token's times with the clock: JWT, ID token, introspection reply and cached token (default: 60s, in every flow)
 - `Validation.RequiredClaims`: Claims that must be present
 - `OIDC.MaxAge`: Maximum age of the authentication in seconds, sent as `max_age`; above 0 the ID token must carry `auth_time` (default: 0, no limit)
 

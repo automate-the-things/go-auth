@@ -198,6 +198,11 @@ func (c *Config) Validate() error {
 		c.Timeout = 30 * time.Second
 	}
 
+	// Set default clock skew for every flow: each one reads token times.
+	if c.Validation.ClockSkew <= 0 {
+		c.Validation.ClockSkew = 60 * time.Second
+	}
+
 	return nil
 }
 
@@ -225,11 +230,6 @@ func (c *Config) validateTokenValidation() error {
 		// Introspection URL is optional for hybrid (JWT-only fallback is acceptable)
 	default:
 		return fmt.Errorf("%w: validation method %s", ErrInvalidConfiguration, c.Validation.Method)
-	}
-
-	// Set default clock skew
-	if c.Validation.ClockSkew <= 0 {
-		c.Validation.ClockSkew = 60 * time.Second
 	}
 
 	return nil

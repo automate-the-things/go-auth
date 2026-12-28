@@ -211,6 +211,101 @@ func TestTokenTimes_IDToken(t *testing.T) {
 	}
 }
 
+// TestClockSkewDefault checks that NewAuthenticator gives every flow the
+// 60-second ClockSkew when it is omitted, and keeps an explicit value.
+func TestClockSkewDefault(t *testing.T) {
+	issuer := newTestIssuer(t, `{}`)
+	for _, flow := range []FlowType{FlowTokenValidation, FlowAuthorizationCode, FlowClientCredentials, FlowPassword} {
+		for _, tt := range []struct {
+			name     string
+			skew     time.Duration
+			wantSkew time.Duration
+		}{
+			{name: "omitted", wantSkew: 60 * time.Second},
+			{name: "explicit", skew: 5 * time.Second, wantSkew: 5 * time.Second},
+		} {
+			t.Run(string(flow)+"/"+tt.name, func(t *testing.T) {
+				config := &Config{
+					Provider:     newTestProvider(issuer.URL+"/auth", issuer.URL+"/token"),
+					ClientID:     "client",
+					ClientSecret: sealedForTest(t, "client-secret"),
+					RedirectURL:  "https://client.example/callback",
+					Flow:         flow,
+					Validation:   TokenValidationConfig{ClockSkew: tt.skew},
+				}
+				if flow == FlowTokenValidation {
+					config.Validation.JWKSURL = issuer.URL + "/jwks"
+				}
+				auth, err := NewAuthenticator(config)
+				if err != nil {
+					t.Fatalf("NewAuthenticator() failed: %v", err)
+				}
+				t.Cleanup(func() {
+					if err := auth.Close(); err != nil {
+						t.Errorf("Close() failed: %v", err)
+					}
+				})
+				if got := auth.config.Validation.ClockSkew; got != tt.wantSkew {
+					t.Errorf("ClockSkew = %v, want %v", got, tt.wantSkew)
+				}
+			})
+		}
+	}
+}
+
+// TestTokenTimes_IDTokenDefaultSkew checks that an ID token of the
+// authorization-code flow gets the default tolerance when ClockSkew is omitted.
+func TestTokenTimes_IDTokenDefaultSkew(t *testing.T) {
+	issuer := newTestIssuer(t, `{}`)
+	config := &Config{
+		Provider:     newTestProvider(issuer.URL+"/auth", issuer.URL+"/token"),
+		ClientID:     "client",
+		ClientSecret: sealedForTest(t, "client-secret"),
+		RedirectURL:  "https://client.example/callback",
+		Flow:         FlowAuthorizationCode,
+		Validation: TokenValidationConfig{
+			Method:  ValidationJWT,
+			JWKSURL: issuer.URL + "/jwks",
+			Issuer:  issuer.URL,
+		},
+		OIDC: &OIDCConfig{Enabled: true},
+	}
+	auth, err := NewAuthenticator(config)
+	if err != nil {
+		t.Fatalf("NewAuthenticator() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := auth.Close(); err != nil {
+			t.Errorf("Close() failed: %v", err)
+		}
+	})
+
+	for name, tt := range map[string]struct {
+		exp     time.Duration
+		expired bool
+	}{
+		"expired 30 s ago": {exp: -30 * time.Second},
+		"expired 90 s ago": {exp: -90 * time.Second, expired: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := issuer.current.Load().sign(t, jwt.MapClaims{
+				"iss": issuer.URL, "sub": "user", "aud": "client",
+				"iat": fromNow(-time.Hour), "exp": fromNow(tt.exp),
+			})
+			claims, err := auth.ValidateIDToken(context.Background(), sealedForTest(t, token), "", nil)
+			if !tt.expired {
+				if err != nil || claims.Subject != "user" {
+					t.Fatalf("ValidateIDToken() = %v, %v; want the claims of user", claims, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrOIDCInvalidIDToken) || !errors.Is(err, ErrExpiredToken) {
+				t.Errorf("ValidateIDToken() = %v, %v; want ErrOIDCInvalidIDToken and ErrExpiredToken", claims, err)
+			}
+		})
+	}
+}
+
 // TestTokenTimes_ParserLeeway checks the parser on its own, since the callers
 // compare exp and nbf again after it.
 func TestTokenTimes_ParserLeeway(t *testing.T) {
