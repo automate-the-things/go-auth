@@ -1022,10 +1022,11 @@ func TestClose_CleansUpResources(t *testing.T) {
 	}
 }
 
-// TestClose_StopsTheBackgroundGoroutines counts the goroutines an authenticator
-// starts by the function they run: the key refresh, the nonce sweep and the
-// cache sweep. Other tests may leave their own, so the count is compared with
-// the one before the authenticator was made.
+// TestClose_StopsTheBackgroundGoroutines identifies the goroutines an
+// authenticator starts by their ID in the stack dump and by the function they
+// run: the key refresh, the nonce sweep and the cache sweep. Other tests may
+// leave their own goroutines, which may also end at any time, so only
+// goroutines whose ID was not there before the authenticator was made count.
 func TestClose_StopsTheBackgroundGoroutines(t *testing.T) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -1036,7 +1037,8 @@ func TestClose_StopsTheBackgroundGoroutines(t *testing.T) {
 	defer jwksServer.Close()
 
 	background := []string{"jwkset.NewStorageFromHTTP.func", "(*nonceStore).cleanupLoop(", "(*lruCache).cleanupExpired("}
-	count := func() map[string]int {
+	// goroutines maps the ID of every goroutine to its stack.
+	goroutines := func() map[string]string {
 		buf := make([]byte, 1<<20)
 		for n := runtime.Stack(buf, true); ; n = runtime.Stack(buf, true) {
 			if n < len(buf) {
@@ -1045,32 +1047,29 @@ func TestClose_StopsTheBackgroundGoroutines(t *testing.T) {
 			}
 			buf = make([]byte, 2*len(buf))
 		}
-		counts := make(map[string]int)
+		stacks := make(map[string]string)
 		for _, stack := range strings.Split(string(buf), "\n\n") {
-			for _, name := range background {
-				if strings.Contains(stack, name) {
-					counts[name]++
-				}
+			// Each stack starts with "goroutine <ID> [<state>...]:".
+			fields := strings.Fields(stack)
+			if len(fields) < 2 || fields[0] != "goroutine" {
+				t.Fatalf("unexpected stack dump entry %q", stack)
 			}
+			stacks[fields[1]] = stack
 		}
-		return counts
+		return stacks
 	}
-	// waitFor polls: a goroutine starts and ends a moment after it is told to.
-	waitFor := func(when string, want map[string]int, extra int) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for _, name := range background {
-			for got := count()[name]; got != want[name]+extra; got = count()[name] {
-				if time.Now().After(deadline) {
-					t.Errorf("%s: %d goroutines run %s, want %d", when, got, name, want[name]+extra)
-					break
-				}
-				time.Sleep(5 * time.Millisecond)
+	// poll calls done until it reports true or 5 seconds have passed: a
+	// goroutine starts and ends a moment after it is told to.
+	poll := func(done func() bool) bool {
+		for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				return false
 			}
 		}
+		return true
 	}
 
-	before := count()
+	before := goroutines()
 	auth, err := NewAuthenticator(&Config{
 		Provider:     Google(),
 		ClientID:     "test-client",
@@ -1083,12 +1082,53 @@ func TestClose_StopsTheBackgroundGoroutines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAuthenticator() failed: %v", err)
 	}
-	waitFor("after NewAuthenticator", before, 1)
+
+	// started maps each function to the IDs of the new goroutines that run it.
+	var started map[string][]string
+	if !poll(func() bool {
+		started = make(map[string][]string)
+		for id, stack := range goroutines() {
+			if _, old := before[id]; old {
+				continue
+			}
+			for _, name := range background {
+				if strings.Contains(stack, name) {
+					started[name] = append(started[name], id)
+				}
+			}
+		}
+		for _, name := range background {
+			if len(started[name]) != 1 {
+				return false
+			}
+		}
+		return true
+	}) {
+		for _, name := range background {
+			if len(started[name]) != 1 {
+				t.Errorf("after NewAuthenticator: new goroutines %q run %s, want exactly one", started[name], name)
+			}
+		}
+		auth.Close()
+		return
+	}
 
 	if err := auth.Close(); err != nil {
 		t.Errorf("Close() failed: %v", err)
 	}
-	waitFor("after Close", before, 0)
+	var left []string
+	if !poll(func() bool {
+		left = nil
+		now := goroutines()
+		for _, name := range background {
+			if _, alive := now[started[name][0]]; alive {
+				left = append(left, name+" (goroutine "+started[name][0]+")")
+			}
+		}
+		return len(left) == 0
+	}) {
+		t.Errorf("after Close: %q still run", left)
+	}
 }
 
 // Helper functions
