@@ -1232,7 +1232,7 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 // function of another package or a method of another type with the same name
 // is a different object, and a name in a comment or a string is no use.
 type packageCalls struct {
-	byName map[string]*types.Func       // "pkg/...go:Func" or "pkg/...go:Recv.Method"
+	byName map[string]*types.Func        // "pkg/...go:Func" or "pkg/...go:Recv.Method"
 	uses   map[*types.Func][]*types.Func // what each declared function uses
 }
 
