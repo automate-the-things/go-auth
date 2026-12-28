@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 var (
@@ -159,7 +161,8 @@ var (
 
 // unfollowedDockerfileForms reports the forms parseDockerfile does not
 // follow, so that what they run or fetch cannot pass the checks above unseen:
-// an escape directive, a here-document, ONBUILD, SHELL and ADD of a URL.
+// an escape directive, a here-document, ONBUILD, SHELL, ADD of a URL and a RUN
+// in exec form, whose JSON escapes can spell a pipe or a command name.
 func unfollowedDockerfileForms(dockerfile string) []string {
 	var problems []string
 	notUnderstood := func(what string) {
@@ -172,6 +175,8 @@ func unfollowedDockerfileForms(dockerfile string) []string {
 		switch {
 		case in.op == "ONBUILD" || in.op == "SHELL":
 			notUnderstood(in.op + " " + in.args)
+		case in.op == "RUN" && isExecForm(in.args):
+			notUnderstood("a RUN in exec form: " + in.args)
 		case (in.op == "RUN" || in.op == "COPY" || in.op == "ADD") && strings.Contains(in.args, "<<"):
 			notUnderstood("a here-document in " + in.op + " " + in.args)
 		case in.op == "ADD" && remoteSource.MatchString(in.args):
@@ -179,6 +184,22 @@ func unfollowedDockerfileForms(dockerfile string) []string {
 		}
 	}
 	return problems
+}
+
+// isExecForm reports whether the arguments of a RUN are in exec form: after
+// its --flags, a valid JSON array of strings, which is how Docker decides. A
+// shell command such as [ -f x ] && ... is not one.
+func isExecForm(args string) bool {
+	rest := strings.TrimSpace(args)
+	for strings.HasPrefix(rest, "--") {
+		i := strings.IndexFunc(rest, unicode.IsSpace)
+		if i < 0 {
+			return false
+		}
+		rest = strings.TrimSpace(rest[i:])
+	}
+	var argv []string
+	return strings.HasPrefix(rest, "[") && json.Unmarshal([]byte(rest), &argv) == nil
 }
 
 // sourcePinFile matches a shell command that sources the pin file and
@@ -447,6 +468,15 @@ func TestHydraInstallProblems_CatchUnpinnedInstalls(t *testing.T) {
 		{"ONBUILD", from + pinned + good + "ONBUILD RUN curl -sSf https://example.test/get | sh\n", notUnderstood},
 		{"SHELL", from + `SHELL ["/bin/sh", "-c", "curl -sSf https://example.test/get | sh; :"]` + "\n" + pinned + good, notUnderstood},
 		{"ADD of a URL", from + pinned + good + "ADD https://example.test/hydra.tgz /tmp/\n", notUnderstood},
+		{"exec form, pipe into sh", from + pinned + good + `RUN ["/bin/sh", "-c", "curl -fsSL https://example.test/get | sh"]` + "\n", notUnderstood},
+		{"exec form, ; and &&", from + pinned + good + `RUN ["/bin/sh", "-c", "true; curl -fsSL https://example.test/get && echo ok | sh"]` + "\n", notUnderstood},
+		{"exec form, a JSON escape for the pipe", from + pinned + good + `RUN ["/bin/sh", "-c", "curl -fsSL https://example.test/get \u007c sh"]` + "\n", notUnderstood},
+		{"exec form, a JSON escape in the command name", from + pinned + good + `RUN ["/bin/sh", "-c", "\u0063url -fsSL https://example.test/get | sh"]` + "\n", notUnderstood},
+		{"exec form after --mount", from + pinned + good + `RUN --mount=type=cache,target=/x ["/bin/sh", "-c", "curl -fsSL https://example.test/get | sh"]` + "\n", notUnderstood},
+		{"exec form, harmless", from + pinned + good + `RUN ["echo", "ok"]` + "\n", notUnderstood},
+		{"control, shell form starting with [", from + pinned + good + "RUN [ -f x ] && echo ok\n", ""},
+		{"control, shell form starting with [[", from + pinned + good + "RUN [[ -f x ]] && echo ok\n", ""},
+		{"control, shell form with a flag and [", from + pinned + good + "RUN --mount=type=cache,target=/x [ -f x ] && echo ok\n", ""},
 		{"quoted semicolon in the URL", from + pinned + good + `RUN curl -fsSL 'https://example.test/bootstrap;version=2' | sh` + "\n", inShell},
 		{"wget into sh", from + pinned + `RUN . scripts/tool-pins.sh; wget -qO- "$HYDRA_URL_AMD64" | sh` + "\n", inShell},
 
