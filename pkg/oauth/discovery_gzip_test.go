@@ -299,6 +299,7 @@ func TestDiscoveryExpiredCache_NoBearerAfterMalformedGzip(t *testing.T) {
 				transport := baseTransport(auth.discoveryClient.httpClient)
 				inMemory := transport.DialContext
 				var dials atomic.Int32
+				transport.Proxy = nil // the dial must get the request's host
 				transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 					if addr == "127.0.0.1:80" && tt.refuseAfter > 0 && int(dials.Add(1)) > tt.refuseAfter {
 						return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}

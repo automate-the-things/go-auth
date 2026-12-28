@@ -489,6 +489,7 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 							t.Fatalf("url.Parse() failed: %v", err)
 						}
 						inMemory := transport.DialContext
+						transport.Proxy = nil // the dial must get the request's host
 						transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 							if host, _, _ := net.SplitHostPort(addr); host == target.Hostname() && tt.dialErr != nil {
 								return nil, tt.dialErr

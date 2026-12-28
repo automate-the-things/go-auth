@@ -23,6 +23,9 @@ const refusedTarget = "refused.test:80"
 // refuse connections to refusedTarget.
 func refuseTarget(client HTTPClient) {
 	transport := baseTransport(client)
+	// The dial gets the request's host only without a proxy, which the default
+	// transport would take from HTTP_PROXY or HTTPS_PROXY.
+	transport.Proxy = nil
 	inMemory := transport.DialContext
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr == refusedTarget {

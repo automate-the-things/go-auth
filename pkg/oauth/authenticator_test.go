@@ -278,7 +278,11 @@ func baseTransport(client HTTPClient) *http.Transport {
 // httptest.NewTestServer made, at every address. A bubble needs it: its clock
 // stands still while a goroutine waits for a real socket.
 func connectInMemory(client HTTPClient, server *httptest.Server) {
-	baseTransport(client).DialContext = server.Client().Transport.(*http.Transport).DialContext
+	transport := baseTransport(client)
+	// The dial gets the request's host only without a proxy, which the default
+	// transport would take from HTTP_PROXY or HTTPS_PROXY.
+	transport.Proxy = nil
+	transport.DialContext = server.Client().Transport.(*http.Transport).DialContext
 }
 
 // bubbleDiscovery returns, for a test in a synctest bubble, an Authenticator

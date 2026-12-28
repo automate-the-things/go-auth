@@ -70,6 +70,7 @@ func memoryClient(server *httptest.Server, timeout time.Duration, refuseAfterFir
 	client := newDefaultHTTPClient(timeout, nil, false)
 	transport := baseTransport(client)
 	transport.DisableKeepAlives = true
+	transport.Proxy = nil // the dial must get the request's host
 	dial := server.Client().Transport.(*http.Transport).DialContext
 	var dials atomic.Int32
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {

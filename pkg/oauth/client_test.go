@@ -553,6 +553,9 @@ const refusedURL = "http://" + refusedHost
 // refuseDials makes transport refuse the connection to refusedHost and dial
 // every other address as before.
 func refuseDials(transport *http.Transport) {
+	// The dial gets the request's host only without a proxy, which the default
+	// transport would take from HTTP_PROXY or HTTPS_PROXY.
+	transport.Proxy = nil
 	dial := transport.DialContext
 	if dial == nil {
 		dial = new(net.Dialer).DialContext
@@ -769,6 +772,7 @@ func TestRetryTransport_CancellationErrors(t *testing.T) {
 					// net/http lets a dial go on after the request is canceled.
 					dialEnd := make(chan struct{})
 					defer close(dialEnd)
+					transport.Proxy = nil // the dial must get the request's host
 					transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
 						<-dialEnd
 						return nil, errors.New("no connection")

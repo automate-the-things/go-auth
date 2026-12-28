@@ -165,7 +165,9 @@ func discoveredUserInfoError(t *testing.T, endpoint string, fail func(n int, add
 	if own {
 		auth.userInfoClient.httpClient = &http.Client{Transport: &http.Transport{DialContext: dial}}
 	} else {
-		baseTransport(auth.userInfoClient.httpClient).DialContext = dial
+		transport := baseTransport(auth.userInfoClient.httpClient)
+		transport.Proxy = nil // the dial must get the request's host
+		transport.DialContext = dial
 	}
 	_, err := auth.GetUserInfo(context.Background(), sealedForTest(t, "access-token"))
 	return err
@@ -177,7 +179,9 @@ func discoveredUserInfoError(t *testing.T, endpoint string, fail func(n int, add
 func TestFetchUserInfo_ConfiguredURLKeepsItsText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := newDefaultHTTPClient(bubbleTimeout, nil, false)
-		baseTransport(client).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		transport := baseTransport(client)
+		transport.Proxy = nil // the dial must get the request's host
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return nil, dialFailure(addr, syscall.ECONNREFUSED)
 		}
 		_, err := newUserInfoClient(client, &Config{}, nil).fetchUserInfo(context.Background(), discoveredUserInfoURL, false, sealedForTest(t, "access-token"))
