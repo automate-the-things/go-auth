@@ -265,7 +265,7 @@ func (v *tokenValidator) introspectionClaims(reply []byte) (*TokenClaims, error)
 		Iss           suppliedIssuer   `json:"iss"`
 		Jti           string           `json:"jti"`
 		Email         string           `json:"email"`
-		EmailVerified bool             `json:"email_verified"`
+		EmailVerified suppliedBool     `json:"email_verified"`
 		Name          string           `json:"name"`
 	}
 	if err := json.Unmarshal(reply, &result); err != nil {
@@ -285,9 +285,11 @@ func (v *tokenValidator) introspectionClaims(reply []byte) (*TokenClaims, error)
 		Issuer:        result.Iss.value,
 		Audience:      result.Aud.values,
 		Email:         result.Email,
-		EmailVerified: result.EmailVerified,
+		EmailVerified: result.EmailVerified.value,
 		Name:          result.Name,
 		Custom:        make(map[string]interface{}),
+
+		emailVerifiedSupplied: result.EmailVerified.supplied,
 	}
 
 	if result.Username != "" && claims.Subject == "" {
@@ -368,6 +370,32 @@ func (i *suppliedIssuer) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &i.value)
 }
 
+// suppliedBool is a bool member of an introspection reply, such as
+// email_verified. supplied is set only for a bool value, so that an absent or
+// null member is told apart from an explicit false.
+type suppliedBool struct {
+	value    bool
+	supplied bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for null
+// too, since the field is not a pointer. A value that is neither a bool nor
+// null fails the decoding, as it did for a plain bool field.
+func (b *suppliedBool) UnmarshalJSON(data []byte) error {
+	// encoding/json decodes a repeated member into the same field, so the
+	// last occurrence decides, a null one included.
+	b.supplied = false
+	b.value = false
+	if string(data) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(data, &b.value); err != nil {
+		return err
+	}
+	b.supplied = true
+	return nil
+}
+
 // claimError refuses a token by one of its claims. Its text is the sentinel's
 // and the reason, as for a JWT; the introspection path adds the reply's
 // status between them.
@@ -426,7 +454,7 @@ func (v *tokenValidator) validateRequiredClaims(claims *TokenClaims) error {
 		"iat":            !claims.IssuedAt.IsZero(),
 		"nbf":            !claims.NotBefore.IsZero(),
 		"email":          claims.Email != "",
-		"email_verified": true, // Always present (bool default is false)
+		"email_verified": claims.emailVerifiedSupplied, // an explicit false counts as present
 		"name":           claims.Name != "",
 	}
 

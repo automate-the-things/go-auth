@@ -144,6 +144,12 @@ type TokenClaims struct {
 	// EmailVerified indicates if the email is verified (OIDC).
 	EmailVerified bool
 
+	// emailVerifiedSupplied records that the token supplied email_verified as
+	// a bool, so that a required email_verified that is absent, null or of
+	// another type is told apart from an explicit false. Only the validator
+	// reads it, before the claims are cached; a cached copy does not keep it.
+	emailVerifiedSupplied bool
+
 	// Name is the user's display name (if present in claims).
 	Name string
 
@@ -258,6 +264,7 @@ func claimsFromJWT(token *jwt.Token) (*TokenClaims, error) {
 
 	if emailVerified, ok := claims["email_verified"].(bool); ok {
 		tc.EmailVerified = emailVerified
+		tc.emailVerifiedSupplied = true
 	}
 
 	if name, ok := claims["name"].(string); ok {
