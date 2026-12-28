@@ -45,6 +45,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"os"
 	"path"
@@ -272,8 +273,9 @@ func TestCredentialResidueRegisterGroups(t *testing.T) {
 // the reviewed lists goes missing.
 func TestCredentialResidueRegisterNames(t *testing.T) {
 	const registerHeader = "| ID | file:function | Dependency / cause | Bound | Fix |\n|---|---|---|---|---|\n"
-	const source = "package a\n\ntype A struct{}\n\nfunc (A) Do() {}\n\nfunc (A) Undo() {}\n\nfunc helper() {}\n\nfunc (*A) mac() {}\n"
+	const source = "package a\n\ntype A struct{}\n\nfunc helper() {}\n\nfunc (*A) mac() {}\n\nfunc (a A) Do() { helper(); a.mac() }\n\nfunc (A) Undo() {}\n"
 	row := func(column string) string { return "| R1 | " + column + " | cause | bound | fix |\n" }
+	body := func(do string) string { return strings.Replace(source, "{ helper(); a.mac() }", "{ "+do+"}", 1) }
 	const site, sibling = "`pkg/a/a.go:A.Do`", "`pkg/a/a.go:A.Undo`"
 	const owner = "R1 pkg/a/a.go:A.Do"
 	const helpers = " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`, argument `code`)"
@@ -285,7 +287,7 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 		support, names         [][]string
 		packages               [][]string
 		siblings               bool // the register has a second R1 row
-		problem                string
+		problem, absent        string
 	}{
 		{name: "site with its supporting functions", register: row(site + helpers)},
 		{name: "renamed helper", register: row(site + helpers), source: strings.Replace(source, "helper()", "helper2()", 1), problem: "pkg/a/a.go:helper is not declared"},
@@ -309,6 +311,14 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 		{name: "supporting functions moved to a sibling row", register: row(site+" (argument `code`)") + row(sibling+" (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)"), siblings: true, problem: "not a reviewed group of supportingRegisterFunctions"},
 		{name: "reviewed name moved to a sibling row", register: row(site+" (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)") + row(sibling+" (argument `code`)"), siblings: true, problem: "names \"code\", which is not"},
 		{name: "reviewed package moved to a sibling row", register: row(site+helpers) + row(sibling+" in `pkg/a`"), packages: [][]string{{owner, "pkg/a"}}, siblings: true, problem: "names the package \"pkg/a\", which is not on registerPackages"},
+		{name: "supporting functions reached through a helper of the package", register: row(site + helpers), source: body("via(a) }\n\nfunc via(a A) { helper(); a.mac() ")},
+		{name: "supporting function used as a value", register: row(site + helpers), source: body("f := helper; f(); g := a.mac; g() ")},
+		{name: "calls removed, declarations kept", register: row(site + helpers), source: body(""), problem: "pkg/a/a.go:A.Do does not reach the supporting function pkg/a/a.go:helper"},
+		{name: "only another function calls them", register: row(site + helpers), source: body("}\n\nfunc other(a A) { helper(); a.mac() "), problem: "pkg/a/a.go:A.Do does not reach the supporting function pkg/a/a.go:A.mac"},
+		{name: "names only in a comment and a string", register: row(site + helpers), source: body("/* helper(); a.mac() */ _ = \"helper\" "), problem: "pkg/a/a.go:A.Do does not reach the supporting function pkg/a/a.go:helper"},
+		{name: "a local variable and another type's method of the same name", register: row(site + helpers), source: body("helper := func() {}; helper(); B{}.mac() }\n\ntype B struct{}\n\nfunc (B) mac() {"), problem: "pkg/a/a.go:A.Do does not reach the supporting function pkg/a/a.go:A.mac"},
+		{name: "one of two supporting functions still called", register: row(site + helpers), source: body("helper() "), problem: "pkg/a/a.go:A.Do does not reach the supporting function pkg/a/a.go:A.mac", absent: "reach the supporting function pkg/a/a.go:helper"},
+		{name: "a function of the same name in another package", register: row(site + helpers), source: strings.Replace(body("b.helper(); a.mac() "), "package a\n", "package a\n\nimport b \"example.com/b\"\n", 1), problem: "pkg/a/a.go:A.Do does not reach the supporting function pkg/a/a.go:helper"},
 		{name: "file of a supporting function missing", register: row(site + " (with `pkg/z/z.go:helper`, argument `code`)"), support: [][]string{{owner, "pkg/z/z.go:helper"}}, problem: "cannot read pkg/z/z.go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -341,6 +351,9 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 			}
 			if !strings.Contains(got, tc.problem) {
 				t.Errorf("want a problem containing %q, got:\n%s", tc.problem, got)
+			}
+			if tc.absent != "" && strings.Contains(got, tc.absent) {
+				t.Errorf("want no problem containing %q, got:\n%s", tc.absent, got)
 			}
 		})
 	}
@@ -978,8 +991,9 @@ func registeredSites(residues map[string]bool) map[string]bool {
 
 // supportingRegisterFunctions are the reviewed functions a row names beside
 // its sites, in full. They are not sites: each must be declared in the file it
-// names, and all of a row's must be on that one row, so none is renamed,
-// added, dropped or moved unnoticed.
+// names and still be reached from each owning site, and all of a row's must be
+// on that one row, so none is renamed, added, dropped, left unused or moved
+// unnoticed.
 var supportingRegisterFunctions = [][]string{
 	// The Message-Authenticator HMAC, keyed by the shared secret, that the
 	// EAP-TLS conversation computes and checks on every round trip.
@@ -1141,6 +1155,7 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 		}
 	}
 	declared := map[string]map[string]bool{}
+	calls := map[string]*packageCalls{}
 	for _, group := range review.support {
 		id, sites, _ := strings.Cut(group[0], " ")
 		switch n := supported[groupKey(id, strings.Fields(sites))+" | "+strings.Join(slices.Sorted(slices.Values(group[1:])), " ")]; {
@@ -1169,6 +1184,27 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 			}
 			if !declared[file][name] {
 				problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: %s is not declared in %s", fn, file))
+				continue
+			}
+			// Each owning site must still reach it, by a call or a use as a
+			// value, directly or through functions of its package.
+			for _, site := range strings.Fields(sites) {
+				dir := path.Dir(strings.SplitN(site, ".go:", 2)[0])
+				if dir != path.Dir(file) {
+					problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: %s is not in the package of %s", fn, site))
+					continue
+				}
+				if calls[dir] == nil {
+					pc, err := loadPackageCalls(review.root, dir)
+					if err != nil {
+						problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: cannot read %s: %v", dir, err))
+						continue
+					}
+					calls[dir] = pc
+				}
+				if !calls[dir].reaches(site, fn) {
+					problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: %s does not reach the supporting function %s", site, fn))
+				}
 			}
 		}
 	}
@@ -1189,6 +1225,100 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 	}
 	sort.Strings(problems)
 	return problems
+}
+
+// packageCalls is which functions and methods of one package each one uses,
+// by a call or as a value, resolved with go/types: a local variable, a
+// function of another package or a method of another type with the same name
+// is a different object, and a name in a comment or a string is no use.
+type packageCalls struct {
+	byName map[string]*types.Func       // "pkg/...go:Func" or "pkg/...go:Recv.Method"
+	uses   map[*types.Func][]*types.Func // what each declared function uses
+}
+
+// loadPackageCalls type-checks the non-test files of dir, of every build, with
+// imports left empty: only the package's own functions need to resolve, so
+// errors about the rest are ignored and nothing is compiled.
+func loadPackageCalls(root, dir string) (*packageCalls, error) {
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(dir)))
+	if err != nil {
+		return nil, err
+	}
+	fset := token.NewFileSet()
+	var files []*ast.File
+	var rels []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(dir), name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		if len(files) > 0 && file.Name.Name != files[0].Name.Name {
+			continue
+		}
+		files = append(files, file)
+		rels = append(rels, dir+"/"+name)
+	}
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{Importer: emptyImporter{}, FakeImportC: true, Error: func(error) {}}
+	pkg, _ := conf.Check(dir, fset, files, info)
+	pc := &packageCalls{byName: map[string]*types.Func{}, uses: map[*types.Func][]*types.Func{}}
+	for i, file := range files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			obj, ok := info.Defs[fn.Name].(*types.Func)
+			if !ok {
+				continue
+			}
+			pc.byName[rels[i]+":"+funcName(fn)] = obj
+			ast.Inspect(fn, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok {
+					if used, ok := info.Uses[id].(*types.Func); ok && used.Pkg() == pkg {
+						pc.uses[obj] = append(pc.uses[obj], used.Origin())
+					}
+				}
+				return true
+			})
+		}
+	}
+	return pc, nil
+}
+
+// reaches reports whether the function named from uses the function named to,
+// directly or through other functions of the package.
+func (pc *packageCalls) reaches(from, to string) bool {
+	start, target := pc.byName[from], pc.byName[to]
+	if start == nil || target == nil {
+		return false
+	}
+	seen := map[*types.Func]bool{start: true}
+	for queue := []*types.Func{start}; len(queue) > 0; queue = queue[1:] {
+		for _, next := range pc.uses[queue[0]] {
+			if next == target {
+				return true
+			}
+			if !seen[next] {
+				seen[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
+}
+
+// emptyImporter gives every import as an empty package.
+type emptyImporter struct{}
+
+func (emptyImporter) Import(p string) (*types.Package, error) {
+	pkg := types.NewPackage(p, path.Base(p))
+	pkg.MarkComplete()
+	return pkg, nil
 }
 
 // declaredFunctions returns the functions and methods a Go file declares, as

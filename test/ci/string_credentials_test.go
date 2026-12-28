@@ -825,6 +825,50 @@ func TestStringCredentialScannerInstantiatedArgs(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerCallbackArgs holds that the type arguments of an
+// instantiated callback type are walked wherever the callback is, as a
+// parameter's are: the string is reached only through the instantiation.
+func TestStringCredentialScannerCallbackArgs(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	const types = "type client struct{}\n\nfunc (client) Login(password %s) {}\n\ntype login func(password %s)\n\n" +
+		"type Hook[T any] func()\n\ntype Two[A, B any] func() A\n\ntype hooked = Hook[client]\n\n"
+	for _, decl := range []string{
+		"func Register(h Hook[client]) {}",
+		"func Register(h Hook[login]) {}",
+		"func Make() Hook[client] { return nil }",
+		"func Outer(cb func(h Hook[client])) {}",
+		"func Outer(cb func() Hook[client]) {}",
+		"func Outer(cb Hook[Hook[client]]) {}",
+		"func Slice(hs []Hook[client]) {}",
+		"func Map(m map[string]Hook[client]) {}",
+		"func Aliased(h hooked) {}",
+		"type Public = Hook[client]",
+		"type Public Hook[client]",
+		"var Public Hook[client]",
+		"func Nested(h Hook[[]client]) {}",
+		"func Second(h Two[int, client]) {}",
+	} {
+		src := types + decl + "\n"
+		t.Run(decl, func(t *testing.T) {
+			before := scan("package g\n\n" + strings.ReplaceAll(src, "%s", "string"))
+			after := scan("package g\n\n" + strings.ReplaceAll(src, "%s", "[]string"))
+			if len(before) == 0 {
+				t.Fatalf("no entry")
+			}
+			if diffSiteCounts(before, after) == "" {
+				t.Errorf("the string's type changed, the entries did not: %v", after)
+			}
+		})
+	}
+}
+
 // TestStringCredentialScannerNamedCallbacks holds that a callback's own type
 // is in the key when it is a named type or an alias, at every depth: a callback
 // that changes to another named type with the same signature is a new entry.
@@ -1678,7 +1722,8 @@ func (s *signatureScan) listed(n *types.Named) bool {
 
 // reach notes a named type of root an exported signature uses: when its
 // methods, with these type arguments, are not listed under its own name, a
-// consumer can still call them. It is kept as a type, with its type arguments.
+// consumer can still call them. It is kept as a type, with its type arguments,
+// and those are walked.
 func (s *signatureScan) reach(t types.Type) {
 	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || !s.inRoot(n.Obj()) || s.listed(n) {
@@ -1694,6 +1739,10 @@ func (s *signatureScan) reach(t types.Type) {
 		return
 	}
 	s.reached[key] = n
+	// Its type arguments are walked here, in the one place every branch that
+	// stops at a type passes (callbacks, aliases, variables, hasString), so a
+	// string reached only through the instantiation is not lost.
+	s.typeArgs(n)
 }
 
 // maxArgDepth bounds how deeply a reached type's type arguments nest, so that a
