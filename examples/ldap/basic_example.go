@@ -41,6 +41,9 @@ func basicExample() {
 	// Create LDAP authenticator
 	// The user DN template is used to construct the full DN from the username
 	// %s is replaced with the username during authentication
+	// NewAuthenticator refuses a missing or invalid template; it does not
+	// contact the server
+	// WithTimeout limits each login as a whole, from the connect to the bind
 	auth, err := ldapauth.NewAuthenticator(
 		"ldap://ldap.example.com:389",
 		ldapauth.WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com"),
@@ -51,7 +54,8 @@ func basicExample() {
 	}
 	defer auth.Close()
 
-	// Create context with timeout
+	// Create context with timeout; the login ends at this deadline or at the
+	// WithTimeout limit, whichever is first
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -85,7 +89,9 @@ func startTLSExample() {
 	fmt.Println("--- Example 2: LDAP with StartTLS ---")
 
 	// Create LDAP authenticator with StartTLS enabled
-	// StartTLS upgrades a plain LDAP connection to TLS
+	// StartTLS upgrades a plain LDAP connection to TLS before the bind
+	// The server's certificate must be valid for the host in the URL; the
+	// system's CAs are trusted unless WithTLSConfig sets others
 	auth, err := ldapauth.NewAuthenticator(
 		"ldap://ldap.example.com:389",
 		ldapauth.WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com"),
