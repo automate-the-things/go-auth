@@ -1,10 +1,13 @@
 package oauth
 
 import (
+	"compress/flate"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -135,7 +138,7 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	}
 
 	body, err := readReply(ErrOIDCDiscoveryFailed, resp.StatusCode, resp.Body)
-	if errors.Is(err, errReplyTooLarge) {
+	if errors.Is(err, errReplyTooLarge) || malformedCompression(resp, err) {
 		return nil, err // the provider sent it: not a network failure
 	}
 	if err != nil {
@@ -165,11 +168,25 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	return &doc, nil
 }
 
+// malformedCompression reports whether err, from reading the body of resp,
+// comes from compressed data that cannot be decoded: a bad gzip header or
+// checksum, or corrupt deflate data. When the transport decompressed the
+// reply, an unexpected end counts too, because a truncated gzip stream cannot
+// be told apart from a connection that broke.
+func malformedCompression(resp *http.Response, err error) bool {
+	var corrupt flate.CorruptInputError
+	if errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || errors.As(err, &corrupt) {
+		return true
+	}
+	return resp.Uncompressed && errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 // transientDiscoveryError marks a failed fetch that an expired cached document
-// may stand in for: a 5xx reply, or a network failure or the HTTP client's own
-// timeout that no reply came before or whose newest earlier reply was a 5xx.
-// A 4xx, also one followed by network failures or the client's timeout, and
-// an oversized reply are not transient. The newest status comes from the
+// may stand in for: a 5xx reply, a network failure or the HTTP client's own
+// timeout that no reply came before or whose newest earlier reply was a 5xx,
+// or a 200 reply whose plain body breaks off or times out. A 4xx, also one
+// followed by network failures or the client's timeout, an oversized reply
+// and a 200 reply with malformed compressed data are not transient. The newest status comes from the
 // replyRecorder of the request, not from the client's error. Its text and
 // errors.Is are those of the error it carries.
 type transientDiscoveryError struct {
