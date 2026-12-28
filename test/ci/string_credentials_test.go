@@ -689,6 +689,73 @@ func TestStringCredentialScannerAliases(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerAliasTargets holds that an exported alias of a
+// named type of the module that holds a string is an entry of its own, when the
+// alias is the package's only exported declaration. An alias of a struct
+// without methods is not: fields are out of scope.
+func TestStringCredentialScannerAliasTargets(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"unexported string type", "package g\n\ntype secret string\n\ntype Secret = secret\n"},
+		{"unexported slice type", "package g\n\ntype secrets []string\n\ntype Secrets = secrets\n"},
+		{"unexported map type", "package g\n\ntype secrets map[string]int\n\ntype Secrets = secrets\n"},
+		{"unexported pointer type", "package g\n\ntype secret *string\n\ntype Secret = secret\n"},
+		{"exported string type", "package g\n\ntype Inner string\n\ntype Secret = Inner\n"},
+		{"internal string type", "package g\n\nimport \"example.com/m/pkg/g/internal/in\"\n\ntype Secret = in.Secret\n"},
+		{"instantiated generic container", "package g\n\ntype box[T any] []T\n\ntype Secrets = box[string]\n"},
+		{"alias of an alias", "package g\n\ntype secret string\n\ntype mid = secret\n\ntype Secret = mid\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := collectStringSignatures(writeModule(t, map[string]string{
+				"g/g.go":              tc.src,
+				"g/internal/in/in.go": "package in\n\ntype Secret string\n",
+			}))
+			if err != nil {
+				t.Fatalf("scan fixture: %v", err)
+			}
+			found := false
+			for key := range got {
+				if strings.HasPrefix(key, "pkg/g/g.go:Secret") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("no entry for the alias: %v", got)
+			}
+		})
+	}
+
+	got, err := collectStringSignatures(writeModule(t, map[string]string{
+		"g/g.go": "package g\n\ntype secret struct{ value string }\n\ntype Secret = secret\n",
+	}))
+	if err != nil {
+		t.Fatalf("scan fixture: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("an alias of a struct without methods gave entries: %v", got)
+	}
+}
+
+// TestStringCredentialScannerVariables holds that an exported variable that
+// is or holds a string is an entry under its own name with its type, whatever
+// the type: a changed type is a new entry.
+func TestStringCredentialScannerVariables(t *testing.T) {
+	got, err := collectStringSignatures(writeModule(t, map[string]string{
+		"g/g.go": "package g\n\ntype secret string\n\nvar Password string\n\nvar Keys []string\n\nvar Named secret\n\nvar Count int\n",
+	}))
+	if err != nil {
+		t.Fatalf("scan fixture: %v", err)
+	}
+	want := map[string]int{
+		"pkg/g/g.go:Password value string":    1,
+		"pkg/g/g.go:Keys value []string":      1,
+		"pkg/g/g.go:Named value pkg/g.secret": 1,
+		"pkg/g/g.go:secret type string":       1,
+	}
+	if diff := diffSiteCounts(want, got); diff != "" {
+		t.Errorf("scanner found the wrong strings:\n%s", diff)
+	}
+}
+
 // TestStringCredentialScannerNamedCallbacks holds that a callback's own type
 // is in the key when it is a named type or an alias, at every depth: a callback
 // that changes to another named type with the same signature is a new entry.
@@ -1402,7 +1469,11 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.reach(obj.Type())
 				s.record(s.at+s.callbackName(obj.Type()), sig)
 			} else {
-				s.hasString(obj.Type(), map[types.Type]bool{})
+				// A variable that is or holds a string: its own entry, with
+				// its type, so a changed type is a new entry.
+				if s.hasString(obj.Type(), map[types.Type]bool{}) {
+					s.found[s.at+" value "+types.TypeString(obj.Type(), s.qualifier)]++
+				}
 				if anonymousStruct(obj.Type()) {
 					// The methods its embedded types promote, under its name.
 					s.methods(rel, name, obj.Type())
@@ -1455,10 +1526,20 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 					// A container, pointer or basic type: what it holds.
 					s.hasString(n.Underlying(), map[types.Type]bool{n: true})
 				}
-			case !s.listed(n) && s.inRoot(n.Obj()):
-				// An alias of a type whose methods, with these type
-				// arguments, are not listed under its own name.
-				s.methods(rel, name, t)
+			case s.inRoot(n.Obj()):
+				if !s.listed(n) {
+					// An alias of a type whose methods, with these type
+					// arguments, are not listed under its own name.
+					s.methods(rel, name, t)
+				}
+				switch n.Underlying().(type) {
+				case *types.Struct, *types.Interface, *types.Signature:
+					// As for a defined type above.
+				default:
+					// A container, pointer or basic type: the alias's own
+					// entry names what it stands for.
+					s.hasString(obj.Type(), map[types.Type]bool{})
+				}
 			}
 		}
 	}
