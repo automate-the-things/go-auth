@@ -663,14 +663,14 @@ func TestGetUserInfo_ContextEndsDuringBackoff(t *testing.T) {
 // for a reply and 64 KiB for one with an error status.
 func TestReplyLimits_DocumentedSizes(t *testing.T) {
 	const mib, kib64 = 1048576, 65536
-	if body, err := readReply(ErrTokenExchangeFailed, http.StatusOK, strings.NewReader(strings.Repeat("a", mib))); err != nil || len(body) != mib {
+	if body, _, err := readReply(ErrTokenExchangeFailed, replyOf(http.StatusOK, strings.NewReader(strings.Repeat("a", mib)))); err != nil || len(body) != mib {
 		t.Errorf("a reply of 1 MiB: %d bytes, error %v, want all of it", len(body), err)
 	}
-	if _, err := readReply(ErrTokenExchangeFailed, http.StatusOK, strings.NewReader(strings.Repeat("a", mib+1))); !errors.Is(err, errReplyTooLarge) {
+	if _, _, err := readReply(ErrTokenExchangeFailed, replyOf(http.StatusOK, strings.NewReader(strings.Repeat("a", mib+1)))); !errors.Is(err, errReplyTooLarge) {
 		t.Errorf("a reply of 1 MiB and a byte: error = %v, want errReplyTooLarge", err)
 	}
 	for size, wantCut := range map[int]bool{kib64: false, kib64 + 1: true} {
-		body, cut, err := readErrorReply(ErrTokenExchangeFailed, http.StatusBadRequest, strings.NewReader(strings.Repeat("a", size)))
+		body, cut, err := readReply(ErrTokenExchangeFailed, replyOf(http.StatusBadRequest, strings.NewReader(strings.Repeat("a", size))))
 		if err != nil || len(body) != kib64 || cut != wantCut {
 			t.Errorf("an error reply of %d bytes: %d bytes, cut %v, error %v, want %d bytes, cut %v", size, len(body), cut, err, kib64, wantCut)
 		}

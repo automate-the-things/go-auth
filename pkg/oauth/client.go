@@ -252,16 +252,15 @@ func (b *prefixedBody) Close() error {
 	return b.rest.Close()
 }
 
-// drainReply reads and closes a reply that is about to be retried and returns
-// its status and error code as replyStatus describes them; the rest of the
-// body is left out. At most maxErrorReply bytes are kept, and a known code
-// before that cutoff is kept. The reply's size is decided as
-// readSizedErrorReply decides it for every endpoint, and a reply that is too
-// large is described as such, without its code.
+// drainReply reads and closes a reply that is about to be retried, as
+// readReply reads every reply, and returns its status and error code as
+// replyStatus describes them, or that it is too large, without its code. A
+// read that fails leaves the plain status; the caller's context that ended
+// then ends the call at the wait before the next attempt.
 func drainReply(resp *http.Response) (description string, tooLarge bool) {
 	defer resp.Body.Close()
-	body, cut, tooLarge, err := readSizedErrorReply(errRetriedReply, resp)
-	if tooLarge {
+	body, cut, err := readReply(errRetriedReply, resp)
+	if errors.Is(err, errReplyTooLarge) {
 		return fmt.Sprintf("status %d: %v", resp.StatusCode, errReplyTooLarge), true
 	}
 	if err != nil {
@@ -271,7 +270,7 @@ func drainReply(resp *http.Response) (description string, tooLarge bool) {
 	return replyStatus(resp.StatusCode, body, cut), false
 }
 
-// errRetriedReply is the sentinel readErrorReply needs for a reply that is
+// errRetriedReply is the sentinel readReply needs for a reply that is
 // drained before a retry; its error is never returned.
 var errRetriedReply = errors.New("oauth: retried reply")
 

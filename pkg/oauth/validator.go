@@ -227,7 +227,7 @@ func (v *tokenValidator) sendIntrospection(ctx context.Context, body []byte) (*T
 		return nil, readStatusError(ErrIntrospectionFailed, resp)
 	}
 
-	reply, err := readReply(ErrIntrospectionFailed, resp.StatusCode, resp.Body)
+	reply, _, err := readReply(ErrIntrospectionFailed, resp)
 	if err != nil {
 		return nil, err
 	}

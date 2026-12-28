@@ -53,23 +53,27 @@
   connection breaks still counts as a network failure, also a 5xx of unknown
   length that breaks before 1 MiB, and so does a redirect to a valid target
   that cannot be reached, whatever the length of the redirect ([#133]).
-- `pkg/oauth`: a token, introspection, userinfo or discovery reply longer
-  than 1 MiB is refused without being parsed, at every status, as the final
-  reply and as one that is retried. The error matches the endpoint's error
-  (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
+- `pkg/oauth`: every token, introspection, userinfo and discovery reply is
+  read by one rule, at every status, as the final reply and as one that is
+  retried. A reply that declares more than 1 MiB is refused without being
+  read, and one longer than 1 MiB without being parsed. The error matches the
+  endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,
   `ErrOIDCUserInfoFailed`, `ErrOIDCInvalidUserInfo` for a 200, or
   `ErrOIDCDiscoveryFailed`), names the status and says "the reply is too
   large", also when the read fails with the byte past the limit, and names no
   code from the reply; when network failures follow a retried reply that is
   too large, the error says so of the last reply (`last reply: status 503:
-  the reply is too large; then: ...`). A reply that declares more than 1 MiB
-  is refused without being read. Of a reply with an error status, or one
-  that is retried, the first 64 KiB are kept; without a declared length it is
-  read on to 1 MiB to know its size, and a broken connection, the caller's
-  context or the HTTP client's own timeout that ends the reading before the
-  limit leaves the reply as read so far. Of a redirect that is followed, the
-  code comes from the first 2 KiB, which net/http reads before it follows
-  the redirect, and only when the declared length is at most that ([#133]).
+  the reply is too large; then: ...`). Of a reply with an error status the
+  first 64 KiB are kept; without a declared length the rest is read on to
+  1 MiB to know its size. A reading that ends before the limit, by a broken
+  connection, the caller's context or the HTTP client's own timeout, refuses
+  the reply with its status, the code of the kept part when the status is not
+  200, and the cause, which `errors.Is` matches (`status 503:
+  temporarily_unavailable; reading the reply: timeout`); a retried reply read
+  that way is the last reply with its plain status. Every buffer that held a
+  refused reply is wiped. Of a redirect that is followed, the code comes from
+  the first 2 KiB, which net/http reads before it follows the redirect, and
+  only when the declared length is at most that ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,
   introspection, userinfo, discovery) names the status, 200 included, also
   when the reply cannot be read or decoded or lacks its access token or `sub`,
@@ -114,7 +118,7 @@
   target ([#133]).
 - `pkg/oauth`: a token exchange, introspection, userinfo or discovery request
   that fails because its context was canceled or ran out of time, also while
-  the reply is read, returns an error that matches `context.Canceled` or
+  the reply is read, after its first 64 KiB too, returns an error that matches `context.Canceled` or
   `context.DeadlineExceeded` beside its `ErrTokenExchangeFailed`,
   `ErrIntrospectionFailed`, `ErrOIDCUserInfoFailed`, `ErrOIDCInvalidUserInfo`
   or `ErrOIDCDiscoveryFailed`. `GetUserInfo` and `ValidateIDToken` keep both

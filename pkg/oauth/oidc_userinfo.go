@@ -142,7 +142,7 @@ func (c *userInfoClient) fetchUserInfo(ctx context.Context, userInfoURL string, 
 		return nil, readStatusError(ErrOIDCUserInfoFailed, resp)
 	}
 
-	body, err := readReply(ErrOIDCInvalidUserInfo, resp.StatusCode, resp.Body)
+	body, _, err := readReply(ErrOIDCInvalidUserInfo, resp)
 	if err != nil {
 		return nil, err
 	}

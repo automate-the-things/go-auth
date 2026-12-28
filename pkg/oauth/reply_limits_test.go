@@ -26,9 +26,8 @@ func paddedJSON(t *testing.T, start string, size int) string {
 }
 
 // TestReplySizeLimit covers a reply with status 200 at each endpoint: one of
-// exactly maxReply bytes is read, and one of maxReply+1 bytes that would be
-// valid JSON is refused with the endpoint's sentinel, the status and
-// errReplyTooLarge.
+// exactly maxReply bytes is read. One byte more is refused, as
+// TestReadReply_Endings shows.
 func TestReplySizeLimit(t *testing.T) {
 	endpoints := map[string]struct {
 		// start opens a valid reply; host is the server's host.
@@ -99,39 +98,97 @@ func TestReplySizeLimit(t *testing.T) {
 		},
 	}
 	for name, e := range endpoints {
-		for _, size := range []int{maxReply, maxReply + 1} {
-			t.Run(name+"/"+map[bool]string{true: "limit", false: "limit+1"}[size == maxReply], func(t *testing.T) {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					w.Write([]byte(paddedJSON(t, e.start(r.Host), size)))
-				}))
-				defer server.Close()
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(paddedJSON(t, e.start(r.Host), maxReply)))
+			}))
+			defer server.Close()
 
-				err := e.call(t, server.URL)
-				if size == maxReply {
-					if err != nil {
-						t.Errorf("a reply of %d bytes: error = %v, want success", size, err)
-					}
-					return
-				}
-				if !errors.Is(err, e.sentinel) || !errors.Is(err, errReplyTooLarge) || !strings.Contains(err.Error(), "status 200") {
-					t.Errorf("a reply of %d bytes: error = %v, want %v, errReplyTooLarge and status 200", size, err, e.sentinel)
-				}
-			})
-		}
+			if err := e.call(t, server.URL); err != nil {
+				t.Errorf("a reply of %d bytes: error = %v, want success", maxReply, err)
+			}
+		})
 	}
 }
 
-// TestReadReply_TooLarge checks that an oversized reply is refused before it
-// is parsed and that the bytes read are wiped.
-func TestReadReply_TooLarge(t *testing.T) {
-	body, err := readReply(ErrOIDCDiscoveryFailed, http.StatusOK, strings.NewReader(strings.Repeat(" ", maxReply)+"{}"))
-	if body != nil {
-		t.Errorf("readReply() body has %d bytes, want nil", len(body))
+// keepingReader gives data in reads, then err, or the end when err is nil,
+// and keeps every slice it was given to read into.
+type keepingReader struct {
+	data  []byte
+	err   error
+	given [][]byte
+}
+
+func (r *keepingReader) Read(p []byte) (int, error) {
+	r.given = append(r.given, p)
+	if len(r.data) == 0 {
+		if r.err != nil {
+			return 0, r.err
+		}
+		return 0, io.EOF
 	}
-	const want = "oauth: oidc discovery failed: status 200: the reply is too large"
-	if !errors.Is(err, errReplyTooLarge) || err == nil || err.Error() != want {
-		t.Errorf("readReply() error = %v, want %q", err, want)
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+// unwiped is the number of bytes that are not zero in the slices r was given.
+func (r *keepingReader) unwiped() int {
+	n := 0
+	for _, p := range r.given {
+		for _, b := range p {
+			if b != 0 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// TestReadReply_WipesRejected checks that every byte of a refused reply is
+// wiped once it is refused: one above the limit, one whose read failed, and an
+// error reply whose rest after the kept part is read on and discarded. The
+// reader keeps every buffer it filled, the smaller ones that a growing buffer
+// leaves behind included.
+func TestReadReply_WipesRejected(t *testing.T) {
+	pad := func(n int) []byte { return []byte(replyStart + strings.Repeat("a", n-len(replyStart))) }
+	for name, tt := range map[string]struct {
+		status int
+		data   []byte
+		err    error
+		want   error
+	}{
+		"200 above the limit":                    {http.StatusOK, pad(maxReply + 1), nil, errReplyTooLarge},
+		"200 above the limit with a failed read": {http.StatusOK, pad(maxReply + 1), io.ErrUnexpectedEOF, errReplyTooLarge},
+		"200 whose read fails":                   {http.StatusOK, pad(100 << 10), io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
+		"400 above the limit":                    {http.StatusBadRequest, pad(2 << 20), nil, errReplyTooLarge},
+		"400 whose read fails before 64 KiB":     {http.StatusBadRequest, pad(1 << 10), io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
+		"400 whose read fails after 64 KiB":      {http.StatusBadRequest, pad(100 << 10), io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
+		"400 whose rest is discarded":            {http.StatusBadRequest, pad(200 << 10), nil, ErrOIDCUserInfoFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &keepingReader{data: tt.data, err: tt.err}
+			var err error
+			if tt.status == http.StatusOK {
+				var body []byte
+				body, _, err = readReply(ErrOIDCInvalidUserInfo, replyOf(tt.status, r))
+				if body != nil {
+					t.Errorf("readReply() body has %d bytes, want nil", len(body))
+				}
+			} else {
+				err = readStatusError(ErrOIDCUserInfoFailed, replyOf(tt.status, r))
+			}
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("error = %v, want %v", err, tt.want)
+			}
+			if len(r.given) < 2 {
+				t.Fatalf("the reply was read in %d reads, want several", len(r.given))
+			}
+			if n := r.unwiped(); n != 0 {
+				t.Errorf("%d bytes of the reply are not wiped", n)
+			}
+		})
 	}
 }
 

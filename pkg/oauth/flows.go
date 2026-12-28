@@ -203,7 +203,7 @@ func (f *flowHandler) sendTokenRequest(ctx context.Context, tokenURL string, bod
 	}
 
 	// Residue R5: the transport's response copies are not ours; this one is wiped.
-	respBody, err := readReply(ErrTokenExchangeFailed, resp.StatusCode, resp.Body)
+	respBody, _, err := readReply(ErrTokenExchangeFailed, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -684,93 +684,118 @@ func statusError(sentinel error, status int, body []byte, cut bool) error {
 	return fmt.Errorf("%w: status %d", sentinel, status)
 }
 
-// readReply reads the body r of a reply with status, at most maxReply bytes.
-// It reads one byte more to tell a longer reply apart: that reply is refused
-// with errReplyTooLarge and never parsed in part. The size is checked first,
-// so a read that brings the extra byte together with an error still counts
-// as too large; the error then matches errReplyTooLarge and the read's cause.
-// A failed read keeps the status and its cause, so errors.Is finds a context
-// error; the text names only the kind of the cause, which can quote the reply.
-// What was read is wiped on every error. The caller wipes the result.
-func readReply(sentinel error, status int, r io.Reader) ([]byte, error) {
-	body, err := io.ReadAll(io.LimitReader(r, maxReply+1))
-	if len(body) > maxReply {
-		enclave.Wipe(body)
-		if err != nil {
-			return nil, fmt.Errorf("%w: status %d: %w; reading the reply: %w", sentinel, status, errReplyTooLarge, redact(err))
+// readReply reads the body of resp, a provider's reply, by one rule for every
+// endpoint and status, final or about to be retried; no other code of this
+// package reads a provider's body. sentinel names the endpoint in every error.
+//
+//   - A declared length above maxReply refuses the reply with errReplyTooLarge
+//     before any of its body is read.
+//   - A reply with status 200 is kept whole, up to maxReply bytes. Of any other
+//     status at most the first maxErrorReply bytes are kept, and cut reports
+//     that the reply went on; the rest of a reply of unknown length (chunked,
+//     or decompressed by the transport) is read on to maxReply+1 bytes and
+//     wiped, and the rest of one with a declared length is left unread.
+//   - A reply longer than maxReply is refused with errReplyTooLarge and never
+//     parsed in part, nor is its code named. When the read that brings byte
+//     maxReply+1 also fails, the error matches errReplyTooLarge and the cause.
+//   - A read that fails before, the caller's context or the client's timeout
+//     included, refuses the reply with the status, the code of the kept part
+//     when it is not 200 and has one, and the cause, which errors.Is finds;
+//     the text names only the kind of the cause, which can quote the reply.
+//   - Every buffer that held the reply is wiped, except the result, which the
+//     caller wipes.
+func readReply(sentinel error, resp *http.Response) (body []byte, cut bool, err error) {
+	status := resp.StatusCode
+	if resp.ContentLength > maxReply {
+		return nil, false, fmt.Errorf("%w: status %d: %w", sentinel, status, errReplyTooLarge)
+	}
+	keep := maxErrorReply
+	if status == http.StatusOK {
+		keep = maxReply
+	}
+	body, readErr := readAtMost(resp.Body, keep+1)
+	size := len(body)
+	if size > keep {
+		enclave.Wipe(body[keep:])
+		body, cut = body[:keep], true
+		if readErr == nil && keep < maxReply && resp.ContentLength < 0 {
+			var n int
+			n, readErr = discardAtMost(resp.Body, maxReply+1-size)
+			size += n
 		}
-		return nil, fmt.Errorf("%w: status %d: %w", sentinel, status, errReplyTooLarge)
 	}
-	if err != nil {
+	if size > maxReply {
 		enclave.Wipe(body)
-		return nil, fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, status, redact(err))
+		if readErr != nil {
+			return nil, false, fmt.Errorf("%w: status %d: %w; reading the reply: %w", sentinel, status, errReplyTooLarge, redact(readErr))
+		}
+		return nil, false, fmt.Errorf("%w: status %d: %w", sentinel, status, errReplyTooLarge)
 	}
-	return body, nil
+	if readErr != nil {
+		defer enclave.Wipe(body)
+		if status != http.StatusOK {
+			if codeErr := errorInBody(sentinel, status, body, true); codeErr != nil {
+				return nil, false, fmt.Errorf("%w; reading the reply: %w", codeErr, redact(readErr))
+			}
+		}
+		return nil, false, fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, status, redact(readErr))
+	}
+	return body, cut, nil
 }
 
-// readErrorReply reads the start of a reply with an error status, or of one
-// about to be retried: at most maxErrorReply bytes, and one more to report
-// whether the reply was cut. The caller wipes the result.
-func readErrorReply(sentinel error, status int, r io.Reader) (body []byte, cut bool, err error) {
-	body, err = readReply(sentinel, status, io.LimitReader(r, maxErrorReply+1))
-	if err != nil {
-		return nil, false, err
+// readAtMost reads r into a buffer of its own until r ends, a read fails or
+// limit bytes are read, and returns what it read with the error, if any; the
+// end of r is no error. Each smaller buffer it leaves behind as it grows is
+// wiped. The caller wipes the result, also on an error.
+func readAtMost(r io.Reader, limit int) ([]byte, error) {
+	buf := make([]byte, 0, min(limit, 512))
+	for len(buf) < limit {
+		if len(buf) == cap(buf) {
+			grown := make([]byte, len(buf), min(limit, 2*cap(buf)))
+			copy(grown, buf)
+			enclave.Wipe(buf)
+			buf = grown
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if errors.Is(err, io.EOF) {
+			return buf, nil
+		}
+		if err != nil {
+			return buf, err
+		}
 	}
-	if len(body) > maxErrorReply {
-		enclave.Wipe(body[maxErrorReply:])
-		return body[:maxErrorReply], true, nil
-	}
-	return body, false, nil
+	return buf, nil
 }
 
-// readStatusError reads a reply with status other than 200 and returns its
-// error. A reply longer than maxReply is refused with errReplyTooLarge and
-// the status, and no code from it is named.
+// discardAtMost reads and wipes at most limit bytes of r, as readAtMost
+// ends, and returns how many it read.
+func discardAtMost(r io.Reader, limit int) (int, error) {
+	buf := make([]byte, min(limit, 32<<10))
+	defer enclave.Wipe(buf)
+	read := 0
+	for read < limit {
+		n, err := r.Read(buf[:min(len(buf), limit-read)])
+		read += n
+		if errors.Is(err, io.EOF) {
+			return read, nil
+		}
+		if err != nil {
+			return read, err
+		}
+	}
+	return read, nil
+}
+
+// readStatusError reads resp, a reply with status other than 200, as
+// readReply does, and returns its error.
 func readStatusError(sentinel error, resp *http.Response) error {
-	body, cut, tooLarge, err := readSizedErrorReply(sentinel, resp)
-	if tooLarge {
-		return fmt.Errorf("%w: status %d: %w", sentinel, resp.StatusCode, errReplyTooLarge)
-	}
+	body, cut, err := readReply(sentinel, resp)
 	if err != nil {
 		return err
 	}
 	defer enclave.Wipe(body)
 	return statusError(sentinel, resp.StatusCode, body, cut)
-}
-
-// readSizedErrorReply reads the error reply resp, the final one or one about to
-// be retried, of any endpoint, as readErrorReply does, and also decides
-// whether the reply is longer than maxReply, which refuses it at every status:
-// a declared length above the limit decides without reading, and a reply of
-// unknown length (chunked, or decompressed by the transport) is read on to
-// maxReply+1 bytes, of which no more than the first maxErrorReply are kept.
-// A connection that breaks before the limit, the caller's context and the
-// client's timeout end the reading and leave the reply as read so far.
-func readSizedErrorReply(sentinel error, resp *http.Response) (body []byte, cut, tooLarge bool, err error) {
-	if resp.ContentLength > maxReply {
-		return nil, false, true, nil
-	}
-	body, cut, err = readErrorReply(sentinel, resp.StatusCode, resp.Body)
-	if err != nil || !cut || resp.ContentLength >= 0 {
-		return body, cut, false, err
-	}
-	// readErrorReply read maxErrorReply+1 bytes; the rest up to maxReply+1 is
-	// read into buf and wiped.
-	rest := int64(maxReply - maxErrorReply)
-	buf := make([]byte, 32<<10)
-	defer enclave.Wipe(buf)
-	for rest > 0 {
-		n, readErr := resp.Body.Read(buf[:min(int64(len(buf)), rest)])
-		rest -= int64(n)
-		if readErr != nil {
-			break
-		}
-	}
-	if rest == 0 {
-		enclave.Wipe(body)
-		return nil, false, true, nil
-	}
-	return body, cut, false, nil
 }
 
 // newFormRequest builds a POST carrying body as an

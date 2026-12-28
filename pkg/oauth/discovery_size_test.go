@@ -36,7 +36,7 @@ func TestReadReply_TooLargeWithReadError(t *testing.T) {
 	for _, cause := range []error{io.ErrUnexpectedEOF, context.DeadlineExceeded} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			r := &failingReader{data: bytes.Repeat([]byte(" "), maxReply+1), err: cause}
-			body, err := readReply(ErrOIDCDiscoveryFailed, http.StatusOK, r)
+			body, _, err := readReply(ErrOIDCDiscoveryFailed, replyOf(http.StatusOK, r))
 			if body != nil {
 				t.Errorf("readReply() body has %d bytes, want nil", len(body))
 			}

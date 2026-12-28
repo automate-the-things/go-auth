@@ -141,13 +141,10 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 		return nil, err
 	}
 
-	// A declared length above the limit is refused before the body is read:
-	// the provider announced a reply that is refused in any case, so a
-	// connection that breaks before the limit does not make it transient.
-	if resp.ContentLength > maxReply {
-		return nil, fmt.Errorf("%w: status %d: %w", ErrOIDCDiscoveryFailed, resp.StatusCode, errReplyTooLarge)
-	}
-	body, err := readReply(ErrOIDCDiscoveryFailed, resp.StatusCode, resp.Body)
+	// An oversized reply is refused, also one that declares a length above the
+	// limit and breaks off before it: the provider sent it, so it is not a
+	// failure of the network.
+	body, _, err := readReply(ErrOIDCDiscoveryFailed, resp)
 	if errors.Is(err, errReplyTooLarge) || malformedCompression(resp, err) {
 		return nil, err // the provider sent it: not a network failure
 	}
@@ -202,7 +199,7 @@ func malformedCompression(resp *http.Response, err error) bool {
 // redirect that cannot be followed, an oversized reply at any status, 5xx
 // included, also as the newest reply before network failures or the client's
 // timeout (also one whose read failed with its last byte, or one that declares
-// a length above the limit and breaks off before it; see readSizedErrorReply),
+// a length above the limit and breaks off before it; see readReply),
 // a 200 reply with malformed compressed data, and any
 // error that failureKind does not recognize as a failure of the connection.
 // The newest reply comes from the replyRecorder of the request, not from the
