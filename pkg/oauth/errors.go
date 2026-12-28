@@ -6,16 +6,21 @@ var (
 	// ErrMissingToken indicates no token was provided for validation.
 	ErrMissingToken = errors.New("oauth: missing token")
 
-	// ErrInvalidToken indicates the token is malformed or has an invalid signature.
+	// ErrInvalidToken indicates the token was refused: it is malformed or not yet
+	// valid, its signature is not accepted, its issuer or audience is wrong, or
+	// the introspection reply does not say that it is active.
 	ErrInvalidToken = errors.New("oauth: invalid token")
 
-	// ErrExpiredToken indicates the token has expired.
+	// ErrExpiredToken indicates the token has expired, by the exp of the JWT or
+	// of the introspection reply. An expired ID token matches it beside
+	// ErrOIDCInvalidIDToken.
 	ErrExpiredToken = errors.New("oauth: token expired")
 
 	// ErrInvalidConfiguration indicates the authenticator configuration is invalid.
 	ErrInvalidConfiguration = errors.New("oauth: invalid configuration")
 
-	// ErrProviderNotSupported indicates the requested provider is not supported.
+	// ErrProviderNotSupported is exported, but no function of this package
+	// returns it.
 	ErrProviderNotSupported = errors.New("oauth: provider not supported")
 
 	// ErrFlowNotSupported indicates the requested OAuth flow is not supported.

@@ -819,15 +819,15 @@ A reply longer than 1 MiB is refused with the error of the operation, such as
 | Error | When it comes |
 |---|---|
 | `ErrMissingToken` | The token to validate is nil, destroyed or blank, or `GetIdentityClaims` got a nil `Token` |
-| `ErrInvalidToken` | The JWT is malformed or not yet valid, its signature or key is not accepted, the issuer or audience is wrong, or introspection says the token is not active |
-| `ErrExpiredToken` | The JWT has expired |
-| `ErrInvalidClaims` | A claim named in `Validation.RequiredClaims` is missing |
+| `ErrInvalidToken` | The JWT is malformed or its signature or key is not accepted, the JWT or the introspection reply is not yet valid or has the wrong issuer or audience, or the reply does not say that the token is active. An ID token refused for one of the JWT reasons can match it beside `ErrOIDCInvalidIDToken` |
+| `ErrExpiredToken` | The JWT or the introspection reply has expired. An expired ID token matches it beside `ErrOIDCInvalidIDToken` |
+| `ErrInvalidClaims` | A claim named in `Validation.RequiredClaims` is missing. For an ID token it comes with `ErrOIDCInvalidIDToken` |
 | `ErrIntrospectionFailed` | The introspection request failed, or its reply is an error or cannot be used |
-| `ErrJWKSFetchFailed` | `NewAuthenticator` could not set up the key set, because `Validation.JWKSURL` is empty or not a valid URL, or a JWT was validated after `Close` |
-| `ErrTokenExchangeFailed` | A client credentials, password, authorization code or refresh request failed, a required argument is missing, or the reply is an error or has no access token |
+| `ErrJWKSFetchFailed` | `NewAuthenticator` could not set up the key set, because `Validation.JWKSURL` is empty or not a valid URL, or a JWT was validated after `Close`. For an ID token it comes with `ErrOIDCInvalidIDToken`, also when the method is `ValidationIntrospection` |
+| `ErrTokenExchangeFailed` | A client credentials, password, authorization code or refresh request failed, a required argument is missing, or the reply is an error, cannot be used or has no access token |
 | `ErrMalformedTokenResponse` | A token in the token endpoint's reply is not a JSON string; comes with `ErrTokenExchangeFailed` |
 | `ErrVerifierConsumed` | The PKCE verifier is nil, already used or destroyed; comes with `ErrTokenExchangeFailed` |
-| `ErrInvalidConfiguration` | `NewAuthenticator` or `CustomProvider` refused its configuration, `additionalParams` sets a reserved parameter, `NewVerifier` refused its value, or the method needs a setting that is missing |
+| `ErrInvalidConfiguration` | `NewAuthenticator` or `CustomProvider` refused its configuration, `additionalParams` sets a reserved parameter, `NewVerifier` refused its value, `BuildAuthURLPKCE` could not create the verifier, or the method needs a setting that is missing, such as `RefreshToken` with `FlowTokenValidation` |
 | `ErrFlowNotSupported` | `Config.Flow` is unknown, or the method belongs to another flow than the configured one |
 | `ErrCredentialUnavailable` | An enclave that a request needs is nil or destroyed, such as the client secret after `Close`; comes with the error of the operation |
 | `ErrCredentialChanged` | An enclave changed size while a request was built from it. This is a defect, not something to handle |
@@ -842,18 +842,18 @@ function of the package returns them to a caller.
 |---|---|
 | `ErrOIDCNotEnabled` | An OpenID Connect method was called without `OIDC.Enabled`, or `GetUserInfo` without `OIDC.UserInfo.Enabled` |
 | `ErrOIDCDiscoveryFailed` | The discovery document could not be fetched or decoded, or the reply has status 200 and an `error` member |
-| `ErrOIDCInvalidDiscovery` | The discovery document lacks a required member |
+| `ErrOIDCInvalidDiscovery` | The discovery document lacks a required member. `ValidateIDToken` returns it with `ErrOIDCDiscoveryFailed` |
 | `ErrOIDCMissingIDToken` | The ID token is nil, destroyed or blank, or `GetIdentityClaims` got a token without one while `OIDC.RequireIDToken` is on |
-| `ErrOIDCInvalidIDToken` | The ID token is malformed, expired or not yet valid, its signature is not accepted, or its issuer, audience or `azp` is wrong |
+| `ErrOIDCInvalidIDToken` | The ID token is malformed, expired, not yet valid or issued in the future, its signature is not accepted or cannot be checked, its issuer, audience or `azp` is wrong, a claim named in `Validation.RequiredClaims` is missing, or it has no `auth_time` while `OIDC.MaxAge` is above 0 |
 | `ErrOIDCInvalidNonce` | The nonce is missing on one side or does not match the ID token |
 | `ErrOIDCNonceNotFound` | The nonce did not come from this authenticator's `GenerateNonce`, was already used, or was removed after it expired |
 | `ErrOIDCNonceExpired` | The nonce is older than `OIDC.NonceLifetime` |
 | `ErrOIDCNonceStoreClosed` | `GenerateNonce` was called after `Close` while `OIDC.ValidateNonce` is on |
 | `ErrOIDCInvalidAtHash` | The `at_hash` claim does not match the access token, or could not be checked |
-| `ErrOIDCUnsupportedAtHashAlgorithm` | The ID token's algorithm has no hash for `at_hash`; comes with `ErrOIDCInvalidAtHash` |
-| `ErrOIDCAuthTimeTooOld` | The user's last login, the `auth_time` claim, is longer ago than the configuration allows |
+| `ErrOIDCUnsupportedAtHashAlgorithm` | The ID token's algorithm has no hash for `at_hash`; comes with `ErrOIDCInvalidAtHash`. Every algorithm the package accepts has one, so no method returns this error today |
+| `ErrOIDCAuthTimeTooOld` | The user's last login, the `auth_time` claim, is longer ago than `OIDC.MaxAge` plus the tolerance `Validation.ClockSkew` |
 | `ErrOIDCInvalidACR` | `OIDC.RequireACR` is on and the `acr` claim is not one of `OIDC.ACRValues` |
-| `ErrOIDCUserInfoFailed` | The UserInfo request failed, or the reply has status 200 and an `error` member |
+| `ErrOIDCUserInfoFailed` | The access token is nil or destroyed, no UserInfo endpoint is known, the UserInfo request failed, the reply has status 200 and an `error` member, or the result could not be cached |
 | `ErrOIDCInvalidUserInfo` | The UserInfo reply has status 200 but could not be read or decoded, is too long, or has no `sub` |
 
 A discovery document is cached for `OIDC.DiscoveryCacheTTL` (default: 24
