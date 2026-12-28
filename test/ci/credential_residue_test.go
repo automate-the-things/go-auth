@@ -93,7 +93,7 @@ func TestCredentialResidueAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the residue register: %v", err)
 	}
-	for _, problem := range checkRegister(string(register), registeredSites(residues), multiSiteRegisterRows) {
+	for _, problem := range checkRegisterReviewed(string(register), registeredSites(residues), realRegisterReview()) {
 		t.Error(problem)
 	}
 }
@@ -116,7 +116,7 @@ func TestCredentialResidueRegisterRowDeletion(t *testing.T) {
 	deleted := 0
 	for _, row := range rows {
 		deleted++
-		if problems := checkRegister(strings.Replace(register, row.text+"\n", "", 1), want, multiSiteRegisterRows); len(problems) == 0 {
+		if problems := checkRegisterReviewed(strings.Replace(register, row.text+"\n", "", 1), want, realRegisterReview()); len(problems) == 0 {
 			t.Errorf("deleting this row of %s goes unnoticed:\n%s", residueRegister, row.text)
 		}
 	}
@@ -205,6 +205,68 @@ func TestCredentialResidueRegisterGroups(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := strings.Join(checkRegister(registerHeader+tc.register, want, groups), "\n")
+			if tc.problem == "" && got != "" {
+				t.Errorf("unexpected problems:\n%s", got)
+			}
+			if !strings.Contains(got, tc.problem) {
+				t.Errorf("want a problem containing %q, got:\n%s", tc.problem, got)
+			}
+		})
+	}
+}
+
+// TestCredentialResidueRegisterNames holds that every quoted name in the
+// file:function column is a site, a package, a reviewed supporting function
+// declared in the file it names, or a reviewed other name; and that nothing on
+// the reviewed lists goes missing.
+func TestCredentialResidueRegisterNames(t *testing.T) {
+	const registerHeader = "| ID | file:function | Dependency / cause | Bound | Fix |\n|---|---|---|---|---|\n"
+	const source = "package a\n\ntype A struct{}\n\nfunc (A) Do() {}\n\nfunc helper() {}\n\nfunc (*A) mac() {}\n"
+	row := func(column string) string { return "| R1 | " + column + " | cause | bound | fix |\n" }
+	const site = "`pkg/a/a.go:A.Do`"
+	const helpers = " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`, argument `code`)"
+	want := map[string]bool{"R1 pkg/a/a.go:A.Do": true}
+	support := [][]string{{"R1", "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}
+	names := []string{"R1 code"}
+	for _, tc := range []struct {
+		name, register, source string
+		support                [][]string
+		names                  []string
+		problem                string
+	}{
+		{name: "site with its supporting functions", register: row(site + helpers)},
+		{name: "renamed helper", register: row(site + helpers), source: strings.Replace(source, "helper()", "helper2()", 1), problem: "pkg/a/a.go:helper is not declared"},
+		{name: "renamed method", register: row(site + helpers), source: strings.Replace(source, "mac()", "sum()", 1), problem: "pkg/a/a.go:A.mac is not declared"},
+		{name: "stale helper beside a valid site", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac` / `pkg/a/a.go:gone`, argument `code`)"), problem: "the R1 row for pkg/a/a.go:gone is not a listed site"},
+		{name: "unqualified name", register: row(site + helpers + " and `mac`"), problem: "names \"mac\", which is not"},
+		{name: "unqualified file", register: row(site + helpers + " in `a.go`"), problem: "names \"a.go\", which is not"},
+		{name: "supporting function on no reviewed list", register: row(site + helpers), support: [][]string{}, problem: "the R1 row for pkg/a/a.go:helper is not a listed site"},
+		{name: "reviewed supporting functions on no row", register: row(site + " (argument `code`)"), problem: "no R1 row names the supporting functions"},
+		{name: "reviewed name on no row", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)"), problem: "no R1 row names `code`"},
+		{name: "site moved to the supporting list", register: row(site + helpers), support: [][]string{{"R1", "pkg/a/a.go:A.Do", "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}, problem: "is a listed site, not a supporting function"},
+		{name: "supporting functions split in two rows", register: row(site+" (with `pkg/a/a.go:helper`, argument `code`)") + row("`pkg/a/a.go:A.mac`"), problem: "not a reviewed group of supportingRegisterFunctions"},
+		{name: "file of a supporting function missing", register: row(site + " (with `pkg/z/z.go:helper`, argument `code`)"), support: [][]string{{"R1", "pkg/z/z.go:helper"}}, problem: "cannot read pkg/z/z.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			src := tc.source
+			if src == "" {
+				src = source
+			}
+			if err := os.MkdirAll(filepath.Join(root, "pkg", "a"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "pkg", "a", "a.go"), []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			review := registerReview{support: support, names: names, root: root}
+			if tc.support != nil {
+				review.support = tc.support
+			}
+			if tc.names != nil {
+				review.names = tc.names
+			}
+			got := strings.Join(checkRegisterReviewed(registerHeader+tc.register, want, review), "\n")
 			if tc.problem == "" && got != "" {
 				t.Errorf("unexpected problems:\n%s", got)
 			}
@@ -582,6 +644,8 @@ type registerRow struct {
 	name   string   // the first name in its file:function column
 	// packages are the other pkg/ names in that column that are not sites.
 	packages []string
+	// others are the quoted names in that column that are neither.
+	others []string
 }
 
 var (
@@ -658,6 +722,8 @@ func parseRegister(register string) ([]registerRow, []string) {
 				problems = append(problems, fmt.Sprintf("%s: %q is a malformed site, want `pkg/...go:function`:\n%s", residueRegister, part, line))
 			case strings.HasPrefix(part, "pkg/"):
 				row.packages = append(row.packages, part)
+			default:
+				row.others = append(row.others, part)
 			}
 		}
 		rows = append(rows, row)
@@ -753,22 +819,94 @@ func registeredSites(residues map[string]bool) map[string]bool {
 	return want
 }
 
-// checkRegister compares the register's rows with the "ID path:function" pairs
-// it must name. Each pair needs exactly one row, so no row can be deleted
-// unnoticed, and a row may not name anything else.
+// supportingRegisterFunctions are the reviewed functions a row names beside
+// its sites, each row's as its ID and the functions in full. They are not
+// sites: each must be declared in the file it names, and all of a row's must be
+// one row, so none is renamed, added or dropped unnoticed.
+var supportingRegisterFunctions = [][]string{
+	// The Message-Authenticator HMAC, keyed by the shared secret, that the
+	// EAP-TLS conversation computes and checks on every round trip.
+	{"R2", "pkg/radius/eap.go:setMessageAuthenticator", "pkg/radius/eap.go:verifyMessageAuthenticator"},
+}
+
+// registerNames are the reviewed quoted names of the file:function column that
+// are neither a site, a package nor a supporting function, as "ID name".
+var registerNames = []string{
+	"R7 code", // the argument of the two exchange functions that carries the code
+}
+
+// registerReview is what the register is checked against besides its sites.
+type registerReview struct {
+	groups  [][]string // reviewed rows of more than one site
+	support [][]string // reviewed supporting functions, by row
+	names   []string   // reviewed other names, as "ID name"
+	root    string     // where the files of the supporting functions are read
+}
+
+// realRegisterReview is the review of this repository's register.
+func realRegisterReview() registerReview {
+	return registerReview{groups: multiSiteRegisterRows, support: supportingRegisterFunctions, names: registerNames, root: repoRoot}
+}
+
+// checkRegister checks the register against its sites and reviewed groups
+// only, with no supporting functions and no other names.
 func checkRegister(register string, want map[string]bool, groups [][]string) []string {
+	return checkRegisterReviewed(register, want, registerReview{groups: groups})
+}
+
+// checkRegisterReviewed compares the register's rows with the "ID
+// path:function" pairs it must name. Each pair needs exactly one row, so no row
+// can be deleted unnoticed, and a row may name nothing else than its sites, its
+// package, and the supporting functions and names of the review.
+func checkRegisterReviewed(register string, want map[string]bool, review registerReview) []string {
 	rows, problems := parseRegister(register)
 	named := map[string]int{}
 	// A reviewed group must be one row when its sites are to be named.
 	reviewed, grouped := map[string]bool{}, map[string]int{}
-	for _, group := range groups {
+	for _, group := range review.groups {
 		reviewed[groupKey(group[0], group[1:])] = true
 	}
+	supporting, supported := map[string]bool{}, map[string]int{}
+	for _, group := range review.support {
+		for _, fn := range group[1:] {
+			supporting[group[0]+" "+fn] = true
+		}
+		supported[groupKey(group[0], group[1:])] = 0
+	}
+	others := map[string]int{}
+	for _, name := range review.names {
+		others[name] = 0
+	}
 	for _, row := range rows {
+		for _, name := range row.others {
+			key := row.id + " " + name
+			if _, ok := others[key]; !ok {
+				problems = append(problems, fmt.Sprintf("%s: this row names %q, which is not a site `pkg/...go:function`, a package, a reviewed supporting function or a reviewed name of registerNames:\n%s", residueRegister, name, row.text))
+				continue
+			}
+			others[key]++
+		}
+		var sites, helpers []string
+		for _, site := range row.sites {
+			if supporting[row.id+" "+site] {
+				helpers = append(helpers, site)
+			} else {
+				sites = append(sites, site)
+			}
+		}
+		row.sites = sites
+		if len(helpers) > 0 {
+			key := groupKey(row.id, helpers)
+			if _, ok := supported[key]; ok {
+				supported[key]++
+			} else {
+				problems = append(problems, fmt.Sprintf("%s: the supporting functions of this row are not a reviewed group of supportingRegisterFunctions:\n%s", residueRegister, row.text))
+			}
+		}
 		if row.closed {
 			// A closed row names a site that is gone; it must be a reviewed one.
 			key := row.id + " " + row.name
-			if len(row.sites) > 0 || len(row.packages) > 1 {
+			if len(row.sites) > 0 || len(helpers) > 0 || len(row.packages) > 1 {
 				problems = append(problems, fmt.Sprintf("%s: a closed row names only its reviewed package, this closed row names more:\n%s", residueRegister, row.text))
 				continue
 			}
@@ -802,7 +940,7 @@ func checkRegister(register string, want map[string]bool, groups [][]string) []s
 			problems = append(problems, fmt.Sprintf("%s: more than one %s row names %s", residueRegister, id, site))
 		}
 	}
-	for _, group := range groups {
+	for _, group := range review.groups {
 		all := true
 		for _, site := range group[1:] {
 			all = all && want[group[0]+" "+site]
@@ -817,8 +955,62 @@ func checkRegister(register string, want map[string]bool, groups [][]string) []s
 			problems = append(problems, fmt.Sprintf("%s: no %s row names `%s`", residueRegister, id, site))
 		}
 	}
+	declared := map[string]map[string]bool{}
+	for _, group := range review.support {
+		switch n := supported[groupKey(group[0], group[1:])]; {
+		case n == 0:
+			problems = append(problems, fmt.Sprintf("%s: no %s row names the supporting functions %s", residueRegister, group[0], strings.Join(group[1:], ", ")))
+		case n > 1:
+			problems = append(problems, fmt.Sprintf("%s: more than one %s row names the supporting functions %s", residueRegister, group[0], strings.Join(group[1:], ", ")))
+		}
+		for _, fn := range group[1:] {
+			if want[group[0]+" "+fn] {
+				problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: %s is a listed site, not a supporting function", fn))
+			}
+			file, name, ok := strings.Cut(fn, ".go:")
+			if !ok || !registerSitePattern.MatchString(fn) {
+				problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: %q is malformed, want `pkg/...go:function`", fn))
+				continue
+			}
+			file += ".go"
+			if declared[file] == nil {
+				decls, err := declaredFunctions(filepath.Join(review.root, filepath.FromSlash(file)))
+				if err != nil {
+					problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: cannot read %s: %v", file, err))
+					continue
+				}
+				declared[file] = decls
+			}
+			if !declared[file][name] {
+				problems = append(problems, fmt.Sprintf("supportingRegisterFunctions: %s is not declared in %s", fn, file))
+			}
+		}
+	}
+	for name, n := range others {
+		if n == 0 {
+			id, other, _ := strings.Cut(name, " ")
+			problems = append(problems, fmt.Sprintf("%s: no %s row names `%s` of registerNames", residueRegister, id, other))
+		}
+	}
 	sort.Strings(problems)
 	return problems
+}
+
+// declaredFunctions returns the functions and methods a Go file declares, as
+// "Func" or "Recv.Method". Parsing ignores build constraints, so a file of any
+// build is read.
+func declaredFunctions(path string) (map[string]bool, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	decls := map[string]bool{}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			decls[funcName(fn)] = true
+		}
+	}
+	return decls, nil
 }
 
 // groupKey names a row's sites under its ID, in any order.

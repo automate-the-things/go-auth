@@ -486,6 +486,72 @@ func Deep() deep { return deep{} }
 	}
 }
 
+// TestStringCredentialScannerAnonymousStructs holds that the methods an
+// anonymous struct promotes are scanned wherever a consumer can reach it: an
+// exported variable lists them under its own name, and a parameter, result,
+// element, field or type argument of that type is an entry of its own, so a
+// change of what the struct embeds is a new entry.
+func TestStringCredentialScannerAnonymousStructs(t *testing.T) {
+	got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": `package g
+
+import "strings"
+
+type store struct{}
+
+func (*store) Save(pin string) {}
+
+type Box[T any] struct{ v T }
+
+var Default struct{ *strings.Builder }
+
+var Pointer *struct{ *strings.Builder }
+
+var Module struct{ *store }
+
+type Wrapper = struct{ *store }
+
+func Slice(s []struct{ *strings.Builder }) {}
+
+func Map() map[int]struct{ *strings.Builder } { return nil }
+
+func Chan(c chan struct{ *store }) {}
+
+func Field(p struct{ Inner struct{ *strings.Builder } }) {}
+
+func Result() (r struct{ *store }) { return }
+
+func Arg(b Box[struct{ *strings.Builder }]) {}
+
+func Plain(p struct{ n int }) {}
+`}))
+	if err != nil {
+		t.Fatalf("scan fixture: %v", err)
+	}
+	for _, want := range []string{
+		"pkg/g/g.go:Default.String result1 string",
+		"pkg/g/g.go:Default.WriteString param1=s string",
+		"pkg/g/g.go:Pointer.String result1 string",
+		"pkg/g/g.go:Pointer.WriteString param1=s string",
+		"pkg/g/g.go:Module.Save param1=pin string",
+		"pkg/g/g.go:Wrapper.Save param1=pin string",
+		"pkg/g/g.go:Slice param1=s []struct{*strings.Builder}",
+		"pkg/g/g.go:Map result1 map[int]struct{*strings.Builder}",
+		"pkg/g/g.go:Chan param1=c chan struct{*pkg/g.store}",
+		"pkg/g/g.go:Field param1=p struct{Inner struct{*strings.Builder}}",
+		"pkg/g/g.go:Result result1=r struct{*pkg/g.store}",
+		"pkg/g/g.go:Arg param1=b pkg/g.Box[struct{*strings.Builder}]",
+	} {
+		if got[want] != 1 {
+			t.Errorf("missing %q in %v", want, got)
+		}
+	}
+	for key := range got {
+		if strings.Contains(key, ":Plain ") {
+			t.Errorf("a struct that promotes no method is no entry: %q", key)
+		}
+	}
+}
+
 // TestStringCredentialScannerAliases holds that an alias in an entry's type is
 // followed: a change of what it stands for, at any depth, changes the entries.
 func TestStringCredentialScannerAliases(t *testing.T) {
@@ -1193,6 +1259,10 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.record(s.at, sig)
 			} else {
 				s.hasString(obj.Type(), map[types.Type]bool{})
+				if anonymousStruct(obj.Type()) {
+					// The methods its embedded types promote, under its name.
+					s.methods(rel, name, obj.Type())
+				}
 			}
 		case *types.TypeName:
 			switch t := obj.Type().(type) {
@@ -1220,6 +1290,17 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 			}
 		}
 	}
+}
+
+// anonymousStruct reports whether t is a struct literal type or a pointer to
+// one.
+func anonymousStruct(t types.Type) bool {
+	t = types.Unalias(t)
+	if p, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(p.Elem())
+	}
+	_, ok := t.(*types.Struct)
+	return ok
 }
 
 // inRoot reports whether a type is declared under root.
@@ -1459,7 +1540,9 @@ func (s *signatureScan) addVars(function, prefix, kind string, vars *types.Tuple
 }
 
 // hasString reports whether t is or is built from string. It follows named
-// types, except into structs and interfaces, and every type argument. A type it
+// types, except into structs and interfaces, and every type argument. An
+// anonymous struct is built from string also when a method it promotes takes or
+// returns one. A type it
 // cannot classify is a problem, not a skip.
 func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 	some := func(ts ...types.Type) bool {
@@ -1542,9 +1625,21 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 		}
 		return some(append(vars(t.Params()), vars(t.Results())...)...) || found
 	case *types.Struct:
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
 		var ts []types.Type
 		for i := range t.NumFields() {
 			ts = append(ts, t.Field(i).Type())
+		}
+		// An anonymous struct has no name to list its promoted methods
+		// under: one built from string makes the whole struct an entry.
+		set := types.NewMethodSet(types.NewPointer(t))
+		for i := range set.Len() {
+			if m := set.At(i).Obj(); m.Exported() {
+				ts = append(ts, set.At(i).Type())
+			}
 		}
 		return some(ts...)
 	case *types.Interface:
