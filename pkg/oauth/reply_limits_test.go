@@ -223,25 +223,25 @@ func TestCutErrorReply_Retried(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 0
-				transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				client := stubClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 					attempts++
 					if attempts > 1 {
 						return nil, netErr
 					}
 					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(tt.body))}, nil
-				})}
+				}))
 				req, err := http.NewRequest(http.MethodGet, "http://provider.test", nil)
 				if err != nil {
 					t.Fatalf("Failed to create request: %v", err)
 				}
-				_, err = transport.RoundTrip(req)
+				_, err = client.Do(req)
 				want := "last reply: status 503"
 				if tt.want != "" {
 					want += ": " + tt.want
 				}
-				want += "; then: " + netErr.Error()
+				want += "; then: " + getProvider + netErr.Error()
 				if err == nil || err.Error() != want {
-					t.Errorf("RoundTrip() error = %v, want %q", err, want)
+					t.Errorf("Do() error = %v, want %q", err, want)
 				}
 			})
 		})

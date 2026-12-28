@@ -14,13 +14,13 @@ import (
 // discoveryClient handles OIDC discovery document fetching and caching.
 type discoveryClient struct {
 	mu         sync.RWMutex
-	httpClient *http.Client
+	httpClient HTTPClient
 	config     *OIDCConfig
 	cache      *OIDCDiscoveryConfig
 }
 
 // newDiscoveryClient creates a new discovery client.
-func newDiscoveryClient(httpClient *http.Client, config *OIDCConfig) *discoveryClient {
+func newDiscoveryClient(httpClient HTTPClient, config *OIDCConfig) *discoveryClient {
 	return &discoveryClient{
 		httpClient: httpClient,
 		config:     config,
@@ -99,8 +99,9 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	}
 
 	// Create request
-	// The retry transport records the status of every reply here, so that the
-	// newest one is known whatever error the HTTP client returns.
+	// The retry transport records every reply here, and the default client
+	// uses this recorder for the call, so that the newest reply is known
+	// whatever error the HTTP client returns.
 	reqCtx, replies := withReplyRecorder(ctx)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, discoveryURL, nil)
 	if err != nil {

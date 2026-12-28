@@ -364,9 +364,18 @@ func (c *closeRecorder) Close() error {
 	return nil
 }
 
+// getProvider is how http.Client's error names a GET of http://provider.test.
+const getProvider = `Get "http://provider.test": `
+
+// stubClient is the default client with base below its retry transport.
+func stubClient(base http.RoundTripper) *defaultHTTPClient {
+	return &defaultHTTPClient{client: &http.Client{Transport: &retryTransport{base: base}}}
+}
+
 // TestRoundTrip_NetworkFailuresAfterAReply covers attempts that end in network
-// failures after the provider has replied: the error keeps the newest reply's
-// status and known code, never its description, beside the network error.
+// failures after the provider has replied: the client's error keeps the newest
+// reply's status and known code, never its description, beside the network
+// error.
 func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 	type step struct {
@@ -386,7 +395,7 @@ func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 				{http.StatusTooManyRequests, `{"error":"temporarily_unavailable","error_description":"client-secret-7f3a9c"}`},
 				failure, failure,
 			},
-			want:     "last reply: status 429: temporarily_unavailable; then: " + netErr.Error(),
+			want:     "last reply: status 429: temporarily_unavailable; then: " + getProvider + netErr.Error(),
 			notWants: []string{"client-secret-7f3a9c", "error_description"},
 		},
 		{
@@ -396,7 +405,7 @@ func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 				{http.StatusServiceUnavailable, `{"error":"server_error"}`},
 				failure,
 			},
-			want: "last reply: status 503: server_error; then: " + netErr.Error(),
+			want: "last reply: status 503: server_error; then: " + getProvider + netErr.Error(),
 		},
 		{
 			name: "an unrecognized code",
@@ -404,20 +413,20 @@ func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 				{http.StatusServiceUnavailable, `{"error":"token-c94e01"}`},
 				failure, failure,
 			},
-			want:     "last reply: status 503: the reply carries an unrecognized error code; then: " + netErr.Error(),
+			want:     "last reply: status 503: the reply carries an unrecognized error code; then: " + getProvider + netErr.Error(),
 			notWants: []string{"token-c94e01"},
 		},
 		{
 			name:  "network failures only",
 			steps: []step{failure, failure, failure},
-			want:  netErr.Error(),
+			want:  getProvider + netErr.Error(),
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var bodies []*closeRecorder
 				attempt := 0
-				transport := &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				client := stubClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 					s := tt.steps[attempt]
 					attempt++
 					if s.status == 0 {
@@ -426,31 +435,31 @@ func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 					body := &closeRecorder{Reader: strings.NewReader(s.body)}
 					bodies = append(bodies, body)
 					return &http.Response{StatusCode: s.status, Body: body}, nil
-				})}
+				}))
 
 				req, err := http.NewRequest(http.MethodGet, "http://provider.test", nil)
 				if err != nil {
 					t.Fatalf("Failed to create request: %v", err)
 				}
 
-				resp, err := transport.RoundTrip(req)
+				resp, err := client.Do(req)
 				if err == nil {
 					resp.Body.Close()
-					t.Fatal("RoundTrip() succeeded, want the network error")
+					t.Fatal("Do() succeeded, want the network error")
 				}
 				if !errors.Is(err, netErr) {
-					t.Errorf("RoundTrip() error = %v, want the network error reachable", err)
+					t.Errorf("Do() error = %v, want the network error reachable", err)
 				}
 				if err.Error() != tt.want {
-					t.Errorf("RoundTrip() error = %q, want %q", err, tt.want)
+					t.Errorf("Do() error = %q, want %q", err, tt.want)
 				}
 				for _, notWant := range tt.notWants {
 					if strings.Contains(err.Error(), notWant) {
-						t.Errorf("RoundTrip() error = %q, carries %q", err, notWant)
+						t.Errorf("Do() error = %q, carries %q", err, notWant)
 					}
 				}
 				if attempt != len(tt.steps) {
-					t.Errorf("RoundTrip() made %d attempts, want %d", attempt, len(tt.steps))
+					t.Errorf("Do() made %d attempts, want %d", attempt, len(tt.steps))
 				}
 				for i, body := range bodies {
 					if !body.closed {
@@ -463,9 +472,9 @@ func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 }
 
 // TestRoundTrip_RecordsNewestStatus checks that the retry transport stores
-// the status of every reply in the request's replyRecorder, so that the
-// newest one is known behind the *url.Error of http.Client, also across a
-// redirect, and that the error text is the same as before.
+// every reply in the request's replyRecorder, so that the newest one is known
+// behind the *url.Error of http.Client, also across a redirect, and that the
+// client's error names it once, before that *url.Error.
 func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
 	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 	for name, tt := range map[string]struct {
@@ -482,7 +491,7 @@ func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				attempt := 0
-				client := &http.Client{Transport: &retryTransport{base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				client := stubClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 					attempt++
 					if attempt > len(tt.statuses) {
 						return nil, netErr
@@ -492,7 +501,7 @@ func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
 						resp.Header.Set("Location", "http://provider.test/moved")
 					}
 					return resp, nil
-				})}}
+				}))
 				ctx, replies := withReplyRecorder(context.Background())
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://provider.test", nil)
 				if err != nil {
@@ -510,8 +519,11 @@ func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
 				if got := replies.newest(); got != tt.wantStatus {
 					t.Errorf("newest recorded status = %d, want %d", got, tt.wantStatus)
 				}
-				if want := tt.wantText + netErr.Error(); urlErr.Err.Error() != want {
-					t.Errorf("transport error text = %q, want %q", urlErr.Err.Error(), want)
+				if urlErr.Err != netErr {
+					t.Errorf("transport error = %v, want the network error itself", urlErr.Err)
+				}
+				if want := tt.wantText + urlErr.Error(); err.Error() != want {
+					t.Errorf("Do() error = %q, want %q", err, want)
 				}
 			})
 		})
