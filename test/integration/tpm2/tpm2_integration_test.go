@@ -3,15 +3,17 @@
 package tpm2_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,10 +31,6 @@ const (
 
 	// defaultDevicePath is used when devicePathEnv is unset or empty.
 	defaultDevicePath = "/dev/tpmrm0"
-
-	// tctiEnv names the environment variable that sets the transport of
-	// tpm2-tools.
-	tctiEnv = "TPM2TOOLS_TCTI"
 
 	// Test handles for sealed objects created during Docker image build
 	validHandle     = tpm2auth.Handle(0x81000001) // Sealed with correct password
@@ -412,46 +410,53 @@ func skipIfTPMUnavailable(tb testing.TB) {
 func resetTPMLockout(t *testing.T) {
 	t.Helper()
 	t.Log("Resetting TPM dictionary attack lockout counter...")
-	if err := resetLockoutAt(t.Logf, tpmDevicePath); err != nil {
-		t.Errorf("Could not reset TPM lockout counter: %v", err)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if err := resetLockoutAt(ctx, tpmDevicePath); err != nil {
+		t.Logf("Warning: Could not reset TPM lockout counter: %v", err)
 	}
 }
 
-// resetLockoutAt resets the lockout counter of the TPM at devicePath with
-// tpm2_dictionarylockout and the transport that reaches it. It returns an error when it cannot
-// tell which transport reaches that TPM, and logs a failed reset as a warning.
-func resetLockoutAt(logf func(format string, args ...any), devicePath string) error {
-	tcti, err := lockoutResetTCTI(devicePath)
+// lockoutResetCommand is TPM2_DictionaryAttackLockReset, authorized by the
+// lockout hierarchy with an empty password. go-tpm has no type for it.
+var lockoutResetCommand = []byte{
+	0x80, 0x02, // TPM_ST_SESSIONS
+	0x00, 0x00, 0x00, 0x1b, // size of the command
+	0x00, 0x00, 0x01, 0x39, // TPM_CC_DictionaryAttackLockReset
+	0x40, 0x00, 0x00, 0x0a, // TPM_RH_LOCKOUT
+	0x00, 0x00, 0x00, 0x09, // size of the authorization area
+	0x40, 0x00, 0x00, 0x09, // TPM_RS_PW
+	0x00, 0x00, // empty nonce
+	0x00,       // session attributes
+	0x00, 0x00, // empty password
+}
+
+// resetLockoutAt resets the lockout counter of the TPM at devicePath. It opens
+// the path as a login does and sends the command on that connection, so the
+// reset reaches the TPM that counted the failed logins and no other. It uses no
+// other transport, such as TPM2TOOLS_TCTI.
+func resetLockoutAt(ctx context.Context, devicePath string) (err error) {
+	opened, err := sharedProvider.Open(ctx, tpm2auth.Config{DevicePath: devicePath})
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("tpm2_dictionarylockout", "-c")
-	cmd.Env = append(os.Environ(), tctiEnv+"="+tcti)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		logf("Warning: Could not reset TPM lockout counter via %s: %v\nOutput: %s", tcti, err, string(output))
-		return nil
+	defer func() { err = errors.Join(err, opened.Close(ctx)) }()
+	session, ok := opened.(*realTPMSession)
+	if !ok {
+		return fmt.Errorf("unexpected session type %T", opened)
 	}
-	logf("Successfully reset lockout via %s", tcti)
+	rsp, err := session.tpm.Send(lockoutResetCommand)
+	if err != nil {
+		return fmt.Errorf("send the lockout reset to %s: %w", devicePath, err)
+	}
+	// A response starts with a 2-byte tag, a 4-byte size and a 4-byte code.
+	if len(rsp) < 10 {
+		return fmt.Errorf("short response to the lockout reset: %d bytes", len(rsp))
+	}
+	if rc := binary.BigEndian.Uint32(rsp[6:10]); rc != 0 {
+		return fmt.Errorf("the TPM at %s refused the lockout reset: %w", devicePath, tpm2.TPMRC(rc))
+	}
 	return nil
-}
-
-// lockoutResetTCTI returns the tpm2-tools transport that reaches the TPM at
-// devicePath. A character device is its own transport. A Unix socket is a relay
-// that does not say which simulator is behind it, so the environment must name
-// that simulator in TPM2TOOLS_TCTI.
-func lockoutResetTCTI(devicePath string) (string, error) {
-	fileInfo, err := os.Stat(devicePath)
-	if err != nil {
-		return "", err
-	}
-	if fileInfo.Mode()&os.ModeSocket == 0 {
-		return "device:" + devicePath, nil
-	}
-	if tcti := os.Getenv(tctiEnv); tcti != "" {
-		return tcti, nil
-	}
-	return "", fmt.Errorf("%s is a Unix socket: set %s to the simulator behind it", devicePath, tctiEnv)
 }
 
 func TestMain(m *testing.M) {
@@ -510,86 +515,124 @@ func TestCheckDevicePath(t *testing.T) {
 	}
 }
 
-// TestLockoutResetTransport verifies that the reset command receives the
-// transport of the TPM under test, with two simulators present. It needs no TPM.
-func TestLockoutResetTransport(t *testing.T) {
+// fakeTPM listens on a Unix socket and answers every command with one response
+// code.
+type fakeTPM struct {
+	path   string
+	resets atomic.Int32 // lockout reset commands received
+	other  atomic.Int32 // other connections or commands received
+}
+
+func newFakeTPM(t *testing.T, path string, rc uint32) *fakeTPM {
+	t.Helper()
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeTPM{path: path}
+	rsp := []byte{0x80, 0x01, 0, 0, 0, 10}
+	rsp = binary.BigEndian.AppendUint32(rsp, rc)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			cmd := make([]byte, len(lockoutResetCommand))
+			_, err = io.ReadFull(conn, cmd)
+			if err == nil && bytes.Equal(cmd, lockoutResetCommand) {
+				f.resets.Add(1)
+			} else {
+				f.other.Add(1)
+			}
+			_, _ = conn.Write(rsp)
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-done
+	})
+	return f
+}
+
+// TestLockoutResetReachesTPMUnderTest verifies that the reset reaches the TPM
+// at the device path and no other, whatever TPM2TOOLS_TCTI names, and that it
+// never runs an external command. It needs no TPM.
+func TestLockoutResetReachesTPMUnderTest(t *testing.T) {
 	// Short, because a unix socket path is limited to about 100 bytes.
 	dir, err := os.MkdirTemp("", "lr")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	simA, simB := filepath.Join(dir, "a-sock"), filepath.Join(dir, "b-sock")
-	relay := filepath.Join(dir, "relay.sock")
-	for _, p := range []string{simA, simB, relay} {
-		l, err := net.Listen("unix", p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = l.Close() })
-	}
-	device := filepath.Join(dir, "device")
-	if err := os.WriteFile(device, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The fake command records the transport it was given. The fake reset
-	// script, as the Docker image sets one, records that it ran: the tests never
-	// run it, because it resets a simulator at a fixed socket.
-	received, scriptRan := filepath.Join(dir, "received"), filepath.Join(dir, "script-ran")
-	fake := "#!/bin/sh\nprintf '%s %s' \"$TPM2TOOLS_TCTI\" \"$*\" >\"$FAKE_RECEIVED\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "tpm2_dictionarylockout"), []byte(fake), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(dir, "reset-script")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\n: >\"$FAKE_SCRIPT_RAN\"\n"), 0o700); err != nil {
+	a := newFakeTPM(t, filepath.Join(dir, "a.sock"), 0)
+	b := newFakeTPM(t, filepath.Join(dir, "b.sock"), 0)
+	refusing := newFakeTPM(t, filepath.Join(dir, "c.sock"), uint32(tpm2.TPMRCLockout))
+	all := []*fakeTPM{a, b, refusing}
+
+	// The reset command of tpm2-tools and the reset script of the Docker image
+	// can both reach another TPM, so neither may run.
+	ran := filepath.Join(dir, "ran")
+	command := filepath.Join(dir, "tpm2_dictionarylockout")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\n: >\"$FAKE_RAN\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("FAKE_RECEIVED", received)
-	t.Setenv("FAKE_SCRIPT_RAN", scriptRan)
-	t.Setenv("TPM_LOCKOUT_RESET_SCRIPT", script)
-	reset := func(t *testing.T) error {
-		t.Helper()
-		_ = os.Remove(received)
-		_ = os.Remove(scriptRan)
-		path, _ := devicePathFromEnv()
-		err := resetLockoutAt(t.Logf, path)
-		if _, statErr := os.Stat(scriptRan); statErr == nil {
-			t.Error("the reset ran TPM_LOCKOUT_RESET_SCRIPT")
-		}
-		return err
-	}
+	t.Setenv("FAKE_RAN", ran)
+	t.Setenv("TPM_LOCKOUT_RESET_SCRIPT", command)
 
 	for _, tc := range []struct {
-		name, path, tcti, want string
+		name, tcti string
+		target     *fakeTPM
+		wantErr    bool
 	}{
-		{name: "relay of the first simulator", path: relay, tcti: "swtpm:path=" + simA, want: "swtpm:path=" + simA},
-		{name: "relay of the second simulator", path: relay, tcti: "swtpm:path=" + simB, want: "swtpm:path=" + simB},
-		{name: "a path that is not a socket uses its device transport", path: device, tcti: "swtpm:path=" + simA, want: "device:" + device},
+		{name: "transport names the host TPM", target: a, tcti: "device:/dev/tpmrm0"},
+		{name: "transport names another simulator", target: a, tcti: "swtpm:path=" + b.path},
+		{name: "no transport", target: b},
+		{name: "refused by the TPM", target: refusing, tcti: "swtpm:path=" + a.path, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(devicePathEnv, tc.path)
-			t.Setenv(tctiEnv, tc.tcti)
-			if err := reset(t); err != nil {
-				t.Fatalf("reset: %v", err)
+			t.Setenv(devicePathEnv, tc.target.path)
+			t.Setenv("TPM2TOOLS_TCTI", tc.tcti)
+			for _, f := range all {
+				f.resets.Store(0)
+				f.other.Store(0)
 			}
-			got, err := os.ReadFile(received)
-			if err != nil {
-				t.Fatalf("the reset command did not run: %v", err)
+			ctx, cancel := testContext(t)
+			defer cancel()
+			path, _ := devicePathFromEnv()
+			err := resetLockoutAt(ctx, path)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("got error %v, want error %t", err, tc.wantErr)
 			}
-			if want := tc.want + " -c"; string(got) != want {
-				t.Errorf("reset command got %q, want %q", got, want)
+			if tc.wantErr && !errors.Is(err, tpm2.TPMRCLockout) {
+				t.Errorf("got error %v, want the code of the TPM", err)
+			}
+			for _, f := range all {
+				var want int32
+				if f == tc.target {
+					want = 1
+				}
+				if got := f.resets.Load(); got != want {
+					t.Errorf("%s got %d resets, want %d", filepath.Base(f.path), got, want)
+				}
+				if got := f.other.Load(); got != 0 {
+					t.Errorf("%s got %d other commands, want none", filepath.Base(f.path), got)
+				}
+			}
+			if _, err := os.Stat(ran); err == nil {
+				t.Error("the reset ran an external command")
 			}
 		})
 	}
-	t.Run("relay without a transport is refused", func(t *testing.T) {
-		t.Setenv(devicePathEnv, relay)
-		t.Setenv(tctiEnv, "")
-		if err := reset(t); err == nil {
-			t.Error("got no error, want one")
-		}
-		if _, err := os.Stat(received); err == nil {
-			t.Error("a reset ran without a transport")
+	t.Run("missing path", func(t *testing.T) {
+		ctx, cancel := testContext(t)
+		defer cancel()
+		if err := resetLockoutAt(ctx, filepath.Join(dir, "missing")); !errors.Is(err, tpm2auth.ErrTPMUnavailable) {
+			t.Errorf("got error %v, want ErrTPMUnavailable", err)
 		}
 	})
 }
