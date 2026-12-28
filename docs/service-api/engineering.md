@@ -46,7 +46,7 @@ must not be empty; the constants cover the shipped backends.
 | `RADIUS` | `BackendRADIUS` (`"radius"`) | passed | `Password`, else `OTP` |
 | `TACACS` | `BackendTACACS` (`"tacacs"`) | passed | `Password`, else `OTP` |
 | `LDAP` | `BackendLDAP` (`"ldap"`) | passed | `Password` |
-| `OAuth` | `BackendOAuth` (`"oauth"`) | dropped | `Password`, else `OTP` |
+| `OAuth` | `BackendOAuth` (`"oauth"`) | passed; `oauth.Authenticator` ignores it | `Password`, else `OTP` |
 | `PKCS11` | `BackendPKCS11` (`"pkcs11"`) | dropped | `Password`, else `OTP` |
 | `TPM2` | `BackendTPM2` (`"tpm2"`) | dropped | `Password`, else `OTP` |
 | `OTP` | `BackendOTP` (`"otp"`) | dropped | `OTP`, else `Password` |
@@ -133,9 +133,10 @@ could not be wiped. Record that as a fault, not as a refused login.
 ## Tests
 
 `pkg/api/api_test.go` covers selection, order, error aggregation and
-cancellation with stub handlers, each adapter with a fake authenticator (what
-the TACACS+ and OAuth adapters forward is not asserted), and credential
-ownership on success and failure. `pkg/api/newservice_test.go` covers each
+cancellation with stub handlers, each adapter with a fake authenticator,
+and credential ownership on success and failure. `pkg/api/adapters_test.go`
+covers what the TACACS+ and OAuth adapters forward: the username, and the
+password or, without a live one, the OTP. `pkg/api/newservice_test.go` covers each
 `ErrInvalidBackend` refusal of `NewService`, and every adapter over a nil
 authenticator. The `ErrNoBackends` of `NewService` and a failed destroy are not
 tested. The tests need no server:

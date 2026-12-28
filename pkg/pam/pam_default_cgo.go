@@ -17,8 +17,9 @@ import (
 var _ SessionOpener = defaultSessionOpener{}
 
 var (
-	// errResponseNotSet means the PAM stack prompted for a password outside
-	// an Authenticate call, when there is nothing to answer with.
+	// errResponseNotSet means the PAM stack prompted for a password when there
+	// is nothing to answer with: outside an Authenticate call, or when the
+	// password is empty.
 	errResponseNotSet = errors.New("pam: conversation password not set")
 	// errUnexpectedEchoOnPrompt means the stack asked for visible input,
 	// which a password login never answers.
@@ -118,7 +119,7 @@ func (s *pamSession) Authenticate(ctx context.Context, password enclave.ByteAcce
 }
 
 // refusals are the PAM answers that do not accept the user or the credential.
-// Every other code means that PAM could not decide the login.
+// Every other code is reported without ErrRejected.
 var refusals = []pam.Error{
 	pam.ErrAuth,
 	pam.ErrUserUnknown,
