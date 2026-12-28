@@ -42,7 +42,7 @@ Nil options are skipped. The URL scheme selects the transport: `ldaps://` (in an
 
 ## Errors
 
-Only nil means the user bind succeeded: deny the login on every error. `ErrInvalidCredentials` alone says that the directory refused the user's credentials; every other error is a failure that left the login undecided.
+Only nil means the user bind succeeded: deny the login on every error. `ErrInvalidCredentials` alone says that the directory refused the user's credentials; every other error is a failure that left the login undecided. Undecided does not mean the password went unseen: an error behind `ldap: user bind failed: ` may come after the server counted it, so do not try it on another server ([user.md](user.md#use-several-servers)).
 
 | Error | Message | Returned by | When |
 |---|---|---|---|
@@ -69,7 +69,7 @@ Other network and directory failures have no sentinel. Every error from the dire
 
 A refused user bind reads `ldap: user bind failed: ldap: invalid credentials: ` and then the go-ldap error.
 
-Match `ErrInvalidCredentials` with `errors.Is` to find a refused user. For any other result code, match the wrapped error with `ldap.IsErrorWithCode` from go-ldap, which looks through wrapping. Do not use it with `LDAPResultInvalidCredentials`: a wrong service-account password gives the same code, and does not match `ErrInvalidCredentials`.
+Match `ErrInvalidCredentials` with `errors.Is` to find a refused user. For any other result code, match the wrapped error with `ldap.IsErrorWithCode` from go-ldap, which looks through wrapping. To ask whether the user was refused, do not use it with `LDAPResultInvalidCredentials`: a wrong service-account password gives the same code, and so does a refusal that arrived after the context ended or once `Close` began, and neither matches `ErrInvalidCredentials`. To ask whether another server may be tried, do use it: stop on any code 49, as on `ErrInvalidCredentials` and on any error behind `ldap: user bind failed: `, so that one password is not counted on several servers.
 
 ## Observability
 
