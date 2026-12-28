@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -73,6 +74,10 @@ var (
 	// ErrInvalidCode, and a destroyed code also matches
 	// enclave.ErrEnclaveDestroyed.
 	ErrMissingCode = errors.New("otp: code must not be empty")
+	// ErrClosed indicates the authenticator has been closed and its seed
+	// destroyed. It says nothing about the code, so it never comes with
+	// ErrInvalidCode.
+	ErrClosed = errors.New("otp: authenticator is closed")
 )
 
 // Config holds OTP authenticator configuration.
@@ -179,13 +184,19 @@ func (c Config) validate() error {
 
 // Authenticator validates OTP codes.
 // It is safe for concurrent use, including Close against in-flight calls:
-// Close waits for every borrow of the seed to end before wiping it.
+// Close waits for every call that has started before it wipes the seed.
 type Authenticator struct {
 	cfg Config
 	// seed is the shared key, owned by the authenticator. Every derivation
 	// borrows it through WithBytes for exactly as long as one HMAC takes; no
 	// plaintext copy is held anywhere in the type.
 	seed enclave.ByteAccess
+	// lifecycle orders Close against in-flight calls: every exported method
+	// holds the read lock for its whole length and Close takes the write lock,
+	// so a call either finishes with the live seed or returns ErrClosed. The
+	// unexported methods run under the caller's lock and never take it again.
+	lifecycle sync.RWMutex
+	closed    bool // guarded by lifecycle
 }
 
 // NewAuthenticator creates a new OTP authenticator.
@@ -221,8 +232,8 @@ func NewAuthenticator(cfg Config) (auth *Authenticator, err error) {
 
 // Close destroys the seed the authenticator owns: the locked pages are wiped
 // and released, and every later Generate, Authenticate, ValidateCounter and
-// ProvisioningURI fails with an error matching enclave.ErrEnclaveDestroyed.
-// It waits for in-flight calls to finish with the seed, and is idempotent.
+// ProvisioningURI returns ErrClosed. It waits for in-flight calls to return,
+// and is idempotent: a second Close does nothing and returns nil.
 //
 // The error is go-enclave's teardown report: nil for an ordinary release, or
 // enclave.ErrReleasedWithoutWipe when a sandbox denied the mprotect the wipe
@@ -231,6 +242,12 @@ func (a *Authenticator) Close() error {
 	if a == nil {
 		return ErrNilAuthenticator
 	}
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	if a.closed {
+		return nil
+	}
+	a.closed = true
 	return credential.Destroy(a.seed)
 }
 
@@ -244,6 +261,12 @@ func (a *Authenticator) Close() error {
 func (a *Authenticator) Authenticate(ctx context.Context, code enclave.ByteAccess) error {
 	if a == nil {
 		return ErrNilAuthenticator
+	}
+
+	a.lifecycle.RLock()
+	defer a.lifecycle.RUnlock()
+	if a.closed {
+		return ErrClosed
 	}
 
 	if ctx == nil {
@@ -271,6 +294,12 @@ func (a *Authenticator) Authenticate(ctx context.Context, code enclave.ByteAcces
 func (a *Authenticator) ValidateCounter(ctx context.Context, code enclave.ByteAccess, counter uint64) (uint64, error) {
 	if a == nil {
 		return 0, ErrNilAuthenticator
+	}
+
+	a.lifecycle.RLock()
+	defer a.lifecycle.RUnlock()
+	if a.closed {
+		return 0, ErrClosed
 	}
 
 	if ctx == nil {
@@ -301,6 +330,12 @@ func (a *Authenticator) ValidateCounter(ctx context.Context, code enclave.ByteAc
 func (a *Authenticator) Generate(counter ...uint64) (string, error) {
 	if a == nil {
 		return "", ErrNilAuthenticator
+	}
+
+	a.lifecycle.RLock()
+	defer a.lifecycle.RUnlock()
+	if a.closed {
+		return "", ErrClosed
 	}
 
 	if a.cfg.Type == TypeTOTP {
@@ -380,27 +415,25 @@ func (a *Authenticator) authenticateHOTP(code enclave.ByteAccess, counter uint64
 // read, because a URI without a usable seed still looks like an enrollment.
 //
 // A colon in Issuer or AccountName is refused with ErrInvalidConfig: the format
-// separates the two with one, so the label would be ambiguous. After Close that
-// error also matches enclave.ErrEnclaveDestroyed.
+// separates the two with one, so the label would be ambiguous.
 func (a *Authenticator) ProvisioningURI() (string, error) {
 	if a == nil {
 		return "", ErrNilAuthenticator
 	}
 
+	a.lifecycle.RLock()
+	defer a.lifecycle.RUnlock()
+	if a.closed {
+		return "", ErrClosed
+	}
+
 	// Checked here and not in NewAuthenticator: the names matter only to the
 	// label, and accounts already enrolled must still be able to log in.
-	var labelErr error
 	if strings.Contains(a.cfg.Issuer, ":") {
-		labelErr = fmt.Errorf("%w: issuer must not contain a colon", ErrInvalidConfig)
-	} else if strings.Contains(a.cfg.AccountName, ":") {
-		labelErr = fmt.Errorf("%w: account name must not contain a colon", ErrInvalidConfig)
+		return "", fmt.Errorf("%w: issuer must not contain a colon", ErrInvalidConfig)
 	}
-	if labelErr != nil {
-		// The liveness check reads no seed bytes; it keeps the Close contract.
-		if !credential.Alive(a.seed) {
-			return "", fmt.Errorf("%w: %w", labelErr, enclave.ErrEnclaveDestroyed)
-		}
-		return "", labelErr
+	if strings.Contains(a.cfg.AccountName, ":") {
+		return "", fmt.Errorf("%w: account name must not contain a colon", ErrInvalidConfig)
 	}
 
 	v := url.Values{}

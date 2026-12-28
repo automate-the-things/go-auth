@@ -367,8 +367,8 @@ func TestIntegration_CloseWipesSeed(t *testing.T) {
 	if seed.IsAlive() {
 		t.Fatal("seed still alive after Close")
 	}
-	if _, err := auth.Generate(); !errors.Is(err, enclave.ErrEnclaveDestroyed) {
-		t.Fatalf("Generate after Close = %v, want ErrEnclaveDestroyed", err)
+	if _, err := auth.Generate(); !errors.Is(err, otp.ErrClosed) {
+		t.Fatalf("Generate after Close = %v, want ErrClosed", err)
 	}
 }
 
