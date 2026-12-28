@@ -1,0 +1,20 @@
+### Added
+
+- `pkg/oauth`: `MicrosoftTenant(tenantID)` returns a provider with the
+  endpoints and the issuer of one Microsoft tenant. The argument is the
+  tenant's ID, a GUID ([#133]).
+
+### Changed
+
+- `pkg/oauth`: `Microsoft().Issuer()` returns `""` instead of
+  `https://login.microsoftonline.com/common/v2.0`, which no token carries. With
+  OIDC discovery on and no `Validation.Issuer`, `Config.Validate` and
+  `NewAuthenticator` now return `ErrInvalidConfiguration`. Use
+  `MicrosoftTenant` or set `Validation.Issuer` to upgrade ([#133]).
+- `pkg/oauth`: `Google().IntrospectionURL()` and
+  `Auth0(domain).IntrospectionURL()` return `""` instead of
+  `https://oauth2.googleapis.com/tokeninfo` and
+  `https://<domain>/oauth/introspect`: neither provider publishes an RFC 7662
+  introspection endpoint ([#133]).
+
+[#133]: https://github.com/jeremyhahn/go-auth/issues/133

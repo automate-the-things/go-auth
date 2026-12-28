@@ -1,0 +1,7 @@
+{
+  "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0",
+  "authorization_endpoint": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+  "token_endpoint": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+  "userinfo_endpoint": "https://graph.microsoft.com/oidc/userinfo",
+  "jwks_uri": "https://login.microsoftonline.com/common/discovery/v2.0/keys"
+}

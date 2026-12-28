@@ -176,9 +176,10 @@ fmt.Println(claims.Custom["key"]) // Custom claim
 
 ```go
 oauth.Google()                                    // Google
-oauth.Microsoft()                                 // Microsoft Azure AD
+oauth.Microsoft()                                 // Microsoft Azure AD, all tenants
+oauth.MicrosoftTenant("tenant-id")                // Microsoft Azure AD, one tenant (GUID)
 oauth.GitHub()                                    // GitHub
-oauth.Okta("dev-12345.okta.com")                 // Okta
+oauth.Okta("dev-12345.okta.com")                 // Okta org authorization server
 oauth.Auth0("myapp.us.auth0.com")                // Auth0
 oauth.Keycloak("https://kc.example.com", "realm") // Keycloak
 ```
@@ -424,6 +425,24 @@ CI.
 
 ## Provider Configuration
 
+The presets give the endpoints and the issuer that the providers publish in
+their discovery documents. GitHub publishes none for its OAuth apps; its values
+are fixed.
+
+| Preset | `IntrospectionURL()` | `Issuer()` |
+|---|---|---|
+| `Google` | none | `https://accounts.google.com` |
+| `Microsoft` | none | none: each tenant has its own |
+| `MicrosoftTenant` | none | `https://login.microsoftonline.com/<tenant ID>/v2.0` |
+| `GitHub` | none | `https://github.com` |
+| `Okta` | `https://<domain>/oauth2/v1/introspect` | `https://<domain>` |
+| `Auth0` | none | `https://<domain>/` |
+| `Keycloak` | `<base URL>/realms/<realm>/protocol/openid-connect/token/introspect` | `<base URL>/realms/<realm>` |
+
+"None" is an empty string. The authenticator introspects only at
+`Validation.IntrospectionURL`; for Okta and Keycloak, set it to
+`provider.IntrospectionURL()`.
+
 ### Google
 
 ```go
@@ -432,9 +451,24 @@ provider := oauth.Google()
 
 ### Microsoft Azure AD
 
+For the users of one tenant, pass the tenant's ID:
+
+```go
+provider := oauth.MicrosoftTenant("9188040d-6c67-4c5b-b112-36a304b66dad")
+```
+
+The argument is the ID (a GUID), not a domain name: the issuer in a token
+carries the ID. It is used as it is given.
+
+`Microsoft` has the endpoints shared by all tenants:
+
 ```go
 provider := oauth.Microsoft()
 ```
+
+It has no issuer, because a token carries the issuer of the tenant that issued
+it. With OIDC discovery on, `NewAuthenticator` returns
+`ErrInvalidConfiguration` unless `Validation.Issuer` is set.
 
 ### GitHub
 
@@ -447,6 +481,10 @@ provider := oauth.GitHub()
 ```go
 provider := oauth.Okta("dev-12345.okta.com")
 ```
+
+This is the org authorization server, whose issuer is `https://<domain>`. For a
+custom authorization server (`https://<domain>/oauth2/<server ID>`, `default`
+included), use [`CustomProvider`](#custom-providers).
 
 ### Auth0
 

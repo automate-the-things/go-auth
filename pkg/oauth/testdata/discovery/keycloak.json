@@ -1,0 +1,8 @@
+{
+  "issuer": "https://sso.redhat.com/auth/realms/redhat-external",
+  "authorization_endpoint": "https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/auth",
+  "token_endpoint": "https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/token",
+  "userinfo_endpoint": "https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/userinfo",
+  "jwks_uri": "https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/certs",
+  "introspection_endpoint": "https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/token/introspect"
+}

@@ -39,6 +39,7 @@ pkg/ldap/authenticator.go:NewAuthenticator param1=url string
 pkg/oauth/provider.go:Auth0 param1=domain string
 pkg/oauth/provider.go:Keycloak param1=baseURL string
 pkg/oauth/provider.go:Keycloak param2=realm string
+pkg/oauth/provider.go:MicrosoftTenant param1=tenantID string
 pkg/oauth/provider.go:Okta param1=domain string
 pkg/oauth/provider.go:Provider.AuthURL result1 string
 pkg/oauth/provider.go:Provider.IntrospectionURL result1 string

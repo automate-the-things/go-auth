@@ -191,11 +191,17 @@
 //
 // The package includes pre-configured providers for:
 //   - Google() - Google OAuth
-//   - Microsoft() - Microsoft Azure AD
+//   - Microsoft() - Microsoft Azure AD, endpoints shared by all tenants
+//   - MicrosoftTenant(tenantID) - Microsoft Azure AD, one tenant
 //   - GitHub() - GitHub OAuth
-//   - Okta(domain) - Okta
+//   - Okta(domain) - Okta org authorization server
 //   - Auth0(domain) - Auth0
 //   - Keycloak(baseURL, realm) - Keycloak
+//
+// Only Okta and Keycloak have an introspection endpoint; IntrospectionURL
+// returns "" for the others. Microsoft has no issuer, because each tenant has
+// its own: OIDC discovery then needs Validation.Issuer, or MicrosoftTenant with
+// the tenant's ID.
 //
 // # Custom Providers
 //
