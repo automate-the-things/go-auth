@@ -9,17 +9,17 @@ import (
 	enclave "github.com/jeremyhahn/go-enclave"
 )
 
-// waitForPendingClose returns once a Close is blocked on the lifecycle lock,
-// or once Close has returned (the defect this guards against). A pending
-// writer makes TryRLock fail, so this is a synchronization point, not a
-// timing guess.
-func waitForPendingClose(a *Authenticator, closeReturned <-chan struct{}) {
-	for a.lifecycle.TryRLock() {
-		a.lifecycle.RUnlock()
-		select {
-		case <-closeReturned:
+// waitForPendingClose returns once a Close has begun: from then on it either
+// waits for the calls in flight or has returned (the defect this guards
+// against). Close marks the authenticator closed before it waits, so this is a
+// synchronization point, not a timing guess.
+func waitForPendingClose(a *Authenticator) {
+	for {
+		a.mu.Lock()
+		closed := a.closed
+		a.mu.Unlock()
+		if closed {
 			return
-		default:
 		}
 		runtime.Gosched()
 	}
@@ -42,7 +42,14 @@ func closeDuringCall(t *testing.T, auth *Authenticator, credential enclave.ByteA
 		closeDone <- auth.Close()
 		close(closeReturned)
 	}()
-	waitForPendingClose(auth, closeReturned)
+	waitForPendingClose(auth)
+
+	// A login that arrives now must not wait for the one in flight. It returns
+	// after Close has begun, so it also gives a Close that does not wait the
+	// time to show itself below.
+	if err := call(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("call during Close = %v, want ErrClosed", err)
+	}
 
 	select {
 	case <-closeReturned:
