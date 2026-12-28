@@ -621,6 +621,68 @@ func TestExchangeToken_ContextEndsDuringBackoff(t *testing.T) {
 	}
 }
 
+// TestGetUserInfo_ContextEndsDuringBackoff checks that a userinfo request whose
+// context ends keeps the context error beside ErrOIDCUserInfoFailed.
+func TestGetUserInfo_ContextEndsDuringBackoff(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			server, replied, _ := unavailableServer(t)
+			client := newUserInfoClient(newDefaultHTTPClient(30*time.Second, nil, false), &Config{
+				Provider: &mockUserInfoProvider{userInfoURL: server.URL},
+				OIDC:     &OIDCConfig{Enabled: true, UserInfo: UserInfoConfig{Enabled: true}},
+			}, nil)
+
+			_, err := client.GetUserInfo(contextEndingInBackoff(t, want, replied), sealedForTest(t, "test-token"), "https://example.com")
+			if !errors.Is(err, ErrOIDCUserInfoFailed) || !errors.Is(err, want) {
+				t.Errorf("error = %v, want ErrOIDCUserInfoFailed and %v", err, want)
+			}
+		})
+	}
+}
+
+// TestReplyLimits_DocumentedSizes pins the documented limits in bytes: 1 MiB
+// for a reply and 64 KiB for one with an error status.
+func TestReplyLimits_DocumentedSizes(t *testing.T) {
+	const mib, kib64 = 1048576, 65536
+	if body, err := readReply(ErrTokenExchangeFailed, http.StatusOK, strings.NewReader(strings.Repeat("a", mib))); err != nil || len(body) != mib {
+		t.Errorf("a reply of 1 MiB: %d bytes, error %v, want all of it", len(body), err)
+	}
+	if _, err := readReply(ErrTokenExchangeFailed, http.StatusOK, strings.NewReader(strings.Repeat("a", mib+1))); !errors.Is(err, errReplyTooLarge) {
+		t.Errorf("a reply of 1 MiB and a byte: error = %v, want errReplyTooLarge", err)
+	}
+	for size, wantCut := range map[int]bool{kib64: false, kib64 + 1: true} {
+		body, cut, err := readErrorReply(ErrTokenExchangeFailed, http.StatusBadRequest, strings.NewReader(strings.Repeat("a", size)))
+		if err != nil || len(body) != kib64 || cut != wantCut {
+			t.Errorf("an error reply of %d bytes: %d bytes, cut %v, error %v, want %d bytes, cut %v", size, len(body), cut, err, kib64, wantCut)
+		}
+	}
+}
+
+// TestStatusError_KnownCodes checks that the error names every registered code
+// and every code of a preset provider.
+func TestStatusError_KnownCodes(t *testing.T) {
+	for source, codes := range map[string]string{
+		"RFC 6749":       "invalid_request unauthorized_client access_denied unsupported_response_type invalid_scope server_error temporarily_unavailable invalid_client invalid_grant unsupported_grant_type",
+		"RFC 6750":       "invalid_token insufficient_scope",
+		"RFC 7009":       "unsupported_token_type",
+		"RFC 8628":       "authorization_pending slow_down expired_token",
+		"RFC 8707":       "invalid_target",
+		"RFC 9449":       "invalid_dpop_proof use_dpop_nonce",
+		"OpenID Connect": "interaction_required login_required account_selection_required consent_required invalid_request_uri invalid_request_object request_not_supported request_uri_not_supported registration_not_supported",
+		"GitHub":         "bad_verification_code incorrect_client_credentials redirect_uri_mismatch unverified_user_email incorrect_device_code device_flow_disabled",
+		"Microsoft":      "invalid_resource",
+		"Google":         "admin_policy_enforced org_internal deleted_client",
+		"Auth0":          "mfa_required too_many_attempts",
+	} {
+		for _, code := range strings.Fields(codes) {
+			err := statusError(ErrTokenExchangeFailed, http.StatusBadRequest, []byte(`{"error":"`+code+`"}`), false)
+			if want := ErrTokenExchangeFailed.Error() + ": status 400: " + code; err.Error() != want {
+				t.Errorf("%s: error = %q, want %q", source, err, want)
+			}
+		}
+	}
+}
+
 // TestExchangeToken_ErrorInA200Reply covers a provider that reports a failure
 // with status 200, as GitHub does.
 func TestExchangeToken_ErrorInA200Reply(t *testing.T) {
