@@ -8,12 +8,15 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -143,8 +146,9 @@ func loginPKCE(t *testing.T, authenticator *oauth.Authenticator, user hydraUser)
 // with every requested scope granted, and returns the authorization code. It
 // plays the browser and, over the admin API, the login and consent app. It
 // calls neither that app's URLs nor the callback: it reads what it needs from
-// the redirect to each. Failures name the step and the HTTP status only,
-// because the URLs and bodies hold codes and challenges.
+// the redirect to each. Failures name the step, the HTTP status and
+// the kind of failure only, because the URLs, headers and bodies hold codes and
+// challenges.
 func authorizeAtHydra(t *testing.T, authURL, state string, user hydraUser) (code string) {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
@@ -225,32 +229,125 @@ func acceptAtHydra(t *testing.T, kind, challenge string, body map[string]any) (r
 	return accepted.RedirectTo
 }
 
-// hydraRequest sends one request with a deadline and reads the whole reply.
+// hydraRequest sends one request with a deadline and reads the whole reply. A
+// failure ends the test with the text of sendToHydra's error.
 func hydraRequest(t *testing.T, client *http.Client, step, method, target string, body []byte) (status int, header http.Header, reply []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), hydraStepTimeout)
 	defer cancel()
 
+	status, header, reply, err := sendToHydra(ctx, client, step, method, target, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status, header, reply
+}
+
+// sendToHydra sends one request and reads the whole reply. Its error names the
+// step, the HTTP status when there is one, and the kind of failure. It does not
+// wrap the cause: net/http quotes the URL, a malformed Location and a malformed
+// trailer, and each can hold a challenge or a code.
+func sendToHydra(ctx context.Context, client *http.Client, step, method, target string, body []byte) (status int, header http.Header, reply []byte, err error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
-		t.Fatalf("%s: the request URL is not valid", step)
+		return 0, nil, nil, fmt.Errorf("%s: the request URL is not valid", step)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		// url.Error quotes the URL, which holds a challenge.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		t.Fatalf("%s: no reply: %v", step, err)
+		return 0, nil, nil, fmt.Errorf("%s: no usable reply: %s", step, failureKind(err))
 	}
 	defer resp.Body.Close()
 	reply, err = io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("%s: status %d: reading the reply: %v", step, resp.StatusCode, err)
+		return 0, nil, nil, fmt.Errorf("%s: status %d: reading the reply: %s", step, resp.StatusCode, failureKind(err))
 	}
-	return resp.StatusCode, resp.Header, reply
+	return resp.StatusCode, resp.Header, reply, nil
+}
+
+// failureKind returns a fixed text for the kind of failure err is, with nothing
+// from the text of err.
+func failureKind(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
+		return "deadline exceeded"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	default:
+		return "neither a deadline nor a refused connection"
+	}
+}
+
+// TestHydraRequest_FailureText checks that a failed request is reported with
+// its step and kind only. It needs no Hydra.
+func TestHydraRequest_FailureText(t *testing.T) {
+	const marker = "marker-challenge"
+
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc // nil: nothing listens at the URL
+		timeout time.Duration
+		want    string
+	}{
+		{
+			name: "redirect with a malformed Location",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", "/%zz?login_challenge="+marker)
+				w.WriteHeader(http.StatusFound)
+			},
+			timeout: hydraStepTimeout,
+			want:    "open: no usable reply: neither a deadline nor a refused connection",
+		},
+		{
+			name: "reply with a malformed trailer",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Errorf("Hijack: %v", err)
+					return
+				}
+				defer conn.Close()
+				if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n"+marker+"\r\n\r\n"); err != nil {
+					t.Errorf("write the reply: %v", err)
+				}
+			},
+			timeout: hydraStepTimeout,
+			want:    "open: status 200: reading the reply: neither a deadline nor a refused connection",
+		},
+		{
+			name:    "no reply before the deadline",
+			handler: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+			timeout: 100 * time.Millisecond,
+			want:    "open: no usable reply: deadline exceeded",
+		},
+		{
+			name:    "connection refused",
+			timeout: hydraStepTimeout,
+			want:    "open: no usable reply: connection refused",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(tc.handler)
+			defer server.Close()
+			if tc.handler == nil {
+				server.Close()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+
+			_, _, _, err := sendToHydra(ctx, server.Client(), "open", http.MethodGet, server.URL+"/?login_challenge="+marker, nil)
+			if err == nil {
+				t.Fatal("the request did not fail")
+			}
+			if strings.Contains(err.Error(), marker) {
+				t.Errorf("the failure text quotes the URL or the peer: %q", err)
+			}
+			if err.Error() != tc.want {
+				t.Errorf("failure text = %q, want %q", err, tc.want)
+			}
+		})
+	}
 }
