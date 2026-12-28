@@ -1,6 +1,6 @@
 # LDAP: engineering
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 The contract of `github.com/jeremyhahn/go-auth/pkg/ldap`. The package name is `ldapauth`. Design is in [architecture.md](architecture.md), usage in [user.md](user.md).
@@ -44,7 +44,7 @@ Nil options are skipped. The URL scheme selects the transport: `ldaps://` (in an
 
 ## Errors
 
-Every error is a refusal; only nil means the user bind succeeded.
+Only nil means the user bind succeeded: deny the login on every error. `ErrInvalidCredentials` alone says that the directory refused the user's credentials; every other error is a failure that left the login undecided.
 
 | Error | Message | Returned by | When |
 |---|---|---|---|
@@ -52,29 +52,31 @@ Every error is a refusal; only nil means the user bind succeeded.
 | `ErrServicePasswordRequired` | `ldap: service account password must be provided` | `NewAuthenticator` | A service DN was given without a live password |
 | `ErrMissingTemplate` | `ldap: user DN template must be configured` | `Authenticate` | No DN template was configured |
 | `ErrMissingCredentials` | `ldap: username and password must not be empty` | `Authenticate` | The username is blank, or the password is nil or destroyed |
+| `ErrInvalidCredentials` | `ldap: invalid credentials` | `Authenticate` | The directory answered the user bind with `LDAPResultInvalidCredentials` (49) |
 | `ErrClosed` | `ldap: authenticator is closed` | `Authenticate` | `Close` was called |
 | `ctx.Err()` | the context's own | `Authenticate` | The context was already done on entry |
 
 A destroyed password also matches `enclave.ErrEnclaveDestroyed`. If destroying the service-account password fails, `Close` returns that error, and `NewAuthenticator` joins it to its own.
 
-Network and directory failures have no sentinel. They carry one of these prefixes and wrap the go-ldap error, or `enclave.ErrEnclaveDestroyed` when a password was destroyed during the call:
+Other network and directory failures have no sentinel. Every error from the directory or the connection, a refused user bind included, carries one of these prefixes and wraps the go-ldap error, or `enclave.ErrEnclaveDestroyed` when a password was destroyed during the call:
 
 - `ldap: dial failed: `
 - `ldap: starttls failed: `
 - `ldap: service bind failed: `
 - `ldap: user bind failed: `
 
-Match the wrapped error with `ldap.IsErrorWithCode` from go-ldap, which looks through wrapping. `LDAPResultInvalidCredentials` alone does not say which bind failed: a wrong service-account password gives the same code.
+A refused user bind reads `ldap: user bind failed: ldap: invalid credentials: ` and then the go-ldap error.
+
+Match `ErrInvalidCredentials` with `errors.Is` to find a refused user. For any other result code, match the wrapped error with `ldap.IsErrorWithCode` from go-ldap, which looks through wrapping. Do not use it with `LDAPResultInvalidCredentials`: a wrong service-account password gives the same code, and does not match `ErrInvalidCredentials`.
 
 ## Observability
 
 The package emits no logs or metrics. The returned error is the only signal.
 
 Record the username, the server, the duration and the outcome of each login.
-Keep the prefix of the error: `dial failed`, `starttls failed` and
-`service bind failed` are faults to alert on, while `user bind failed` is
-usually a wrong password. The LDAP result code alone does not tell the last two
-apart.
+An error that matches `ErrInvalidCredentials` is a refused user. Any other
+error from the directory or the connection is a fault to alert on; keep its
+prefix, which names the step that failed.
 
 ## Tests
 
@@ -86,7 +88,7 @@ apart.
 
 The integration tests start an LDAP stub server in the test process, so they need no directory and no environment variables.
 
-- **Unit:** step order, input validation, dial and bind errors, that the timeout option is stored, password ownership (`TestNewAuthenticatorDestroysServicePasswordOnRefusal`, `TestWithServiceAccountTwiceDestroysTheReplacedPassword`), wiping of bind strings (`TestBindStringsAreWipedAfterAuthenticate`) and closing during a call (`TestCloseWaitsForInFlightAuthenticate`).
+- **Unit:** step order, input validation, dial and bind errors, that only a refused user bind matches `ErrInvalidCredentials` (`TestAuthenticate_UserBindInvalidCredentials`, `TestAuthenticate_ServiceBindInvalidCredentialsIsNotARefusal`, `TestAuthenticate_OtherFailuresAreNotRefusals`), that the timeout option is stored, password ownership (`TestNewAuthenticatorDestroysServicePasswordOnRefusal`, `TestWithServiceAccountTwiceDestroysTheReplacedPassword`), wiping of bind strings (`TestBindStringsAreWipedAfterAuthenticate`) and closing during a call (`TestCloseWaitsForInFlightAuthenticate`).
 - **Integration:** success, a wrong password, a failed service bind, LDAPS, StartTLS, and a refused StartTLS that must not bind in clear (`TestLDAPAuthenticateStartTLSRefused`). `TestLDAPSearch` exercises go-ldap and the stub, not this package. `TestLDAPStubShutdownWithLiveClient` checks that the stub shuts down cleanly; it makes one login on the way.
 
 The TLS integration tests set `InsecureSkipVerify`, so certificate verification is not covered.

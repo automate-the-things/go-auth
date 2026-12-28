@@ -119,6 +119,11 @@ var (
 	// username or without a live password enclave. A destroyed password also
 	// matches enclave.ErrEnclaveDestroyed.
 	ErrMissingCredentials = errors.New("ldap: username and password must not be empty")
+	// ErrInvalidCredentials indicates the directory answered the user bind
+	// with LDAPResultInvalidCredentials: it does not accept this username and
+	// password. Every other failure, a refused service-account bind included,
+	// does not match it. The error also wraps the go-ldap error.
+	ErrInvalidCredentials = errors.New("ldap: invalid credentials")
 	// ErrServicePasswordRequired indicates WithServiceAccount was given a DN
 	// without a live password enclave.
 	ErrServicePasswordRequired = errors.New("ldap: service account password must be provided")
@@ -187,6 +192,9 @@ func (a *Authenticator) Close() error {
 
 // Authenticate binds to LDAP using the derived user DN.
 //
+// The error matches ErrInvalidCredentials only when the directory refused the
+// user's own credentials; any other error is a login that was not decided.
+//
 // The password is BORROWED: it is opened for the user bind and never
 // destroyed here; the caller still owns it.
 func (a *Authenticator) Authenticate(ctx context.Context, username string, password enclave.ByteAccess) error {
@@ -239,6 +247,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, username string, passw
 	err = credential.WithTransientString(password, func(userPassword string) error {
 		return conn.Bind(userDN, userPassword)
 	})
+	if ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
+		return fmt.Errorf("ldap: user bind failed: %w: %w", ErrInvalidCredentials, err)
+	}
 	if err != nil {
 		return fmt.Errorf("ldap: user bind failed: %w", err)
 	}
