@@ -75,7 +75,7 @@ func isHydraInstallStep(args string) bool {
 // hydraInstallProblems checks that the OAuth image runs no downloaded script
 // and takes the Hydra release from scripts/tool-pins.sh alone.
 func hydraInstallProblems(dockerfile string) []string {
-	var problems []string
+	problems := unfollowedDockerfileForms(dockerfile)
 	if strings.Contains(dockerfile, "install.sh") {
 		problems = append(problems, "names an install.sh")
 	}
@@ -92,6 +92,38 @@ func hydraInstallProblems(dockerfile string) []string {
 		problems = append(problems, fmt.Sprintf("the hydra step states %q; it belongs in scripts/tool-pins.sh", lit))
 	}
 	return append(problems, pinFileCopyProblems(dockerfile)...)
+}
+
+var (
+	// escapeDirective matches the parser directive that changes the escape
+	// character, which parseDockerfile does not follow.
+	escapeDirective = regexp.MustCompile(`(?im)^[ \t]*#[ \t]*escape[ \t]*=`)
+	// remoteSource matches a URL or a git remote, which ADD fetches.
+	remoteSource = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://|\bgit@`)
+)
+
+// unfollowedDockerfileForms reports the forms parseDockerfile does not
+// follow, so that what they run or fetch cannot pass the checks above unseen:
+// an escape directive, a here-document, ONBUILD, SHELL and ADD of a URL.
+func unfollowedDockerfileForms(dockerfile string) []string {
+	var problems []string
+	notUnderstood := func(what string) {
+		problems = append(problems, "not understood, so not allowed: "+what)
+	}
+	if escapeDirective.MatchString(dockerfile) {
+		notUnderstood("an escape directive")
+	}
+	for _, in := range parseDockerfile(dockerfile) {
+		switch {
+		case in.op == "ONBUILD" || in.op == "SHELL":
+			notUnderstood(in.op + " " + in.args)
+		case (in.op == "RUN" || in.op == "COPY" || in.op == "ADD") && strings.Contains(in.args, "<<"):
+			notUnderstood("a here-document in " + in.op + " " + in.args)
+		case in.op == "ADD" && remoteSource.MatchString(in.args):
+			notUnderstood("ADD of a URL: " + in.args)
+		}
+	}
+	return problems
 }
 
 // sourcePinFile matches a shell command that sources the pin file and
@@ -226,6 +258,29 @@ func TestIsVettedHydraStep(t *testing.T) {
 	}
 }
 
+func TestParseDockerfile(t *testing.T) {
+	type instr = dockerInstr
+	for _, tc := range []struct {
+		name, dockerfile string
+		want             []instr
+	}{
+		{"space", "RUN a | sh\n", []instr{{"RUN", "a | sh"}}},
+		{"tab", "RUN\ta | sh\n", []instr{{"RUN", "a | sh"}}},
+		{"tab after a lower-case opcode", "run\t\ta\n", []instr{{"RUN", "a"}}},
+		{"opcode alone", "RUN\n", []instr{{"RUN", ""}}},
+		{"blank line in a continuation", "RUN a | \\\n\n   \nsh\nCMD b\n", []instr{{"RUN", "a |  sh"}, {"CMD", "b"}}},
+		{"comment line in a continuation", "RUN a | \\\n  # note \\\nsh\n", []instr{{"RUN", "a |  sh"}}},
+		{"blank line between instructions", "RUN a\n\nRUN b\n", []instr{{"RUN", "a"}, {"RUN", "b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseDockerfile(tc.dockerfile)
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("parseDockerfile(%q) = %+v, want %+v", tc.dockerfile, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDownloadToShell(t *testing.T) {
 	for _, tc := range []struct {
 		cmd  string
@@ -260,6 +315,8 @@ func TestHydraInstallProblems_CatchUnpinnedInstalls(t *testing.T) {
 		inShell  = "runs a download in a shell"
 		noCopy   = "no earlier COPY in its build stage"
 		noSource = "does not source scripts/tool-pins.sh"
+
+		notUnderstood = "not understood, so not allowed"
 	)
 	for _, tc := range []struct {
 		name, dockerfile string
@@ -277,6 +334,15 @@ func TestHydraInstallProblems_CatchUnpinnedInstalls(t *testing.T) {
 		{"command substitution", from + pinned + `RUN . scripts/tool-pins.sh; sh -c "$(curl -sSf "$HYDRA_URL_AMD64")"` + "\n", inShell},
 		{"literal version", from + pinned + `RUN . scripts/tool-pins.sh; curl -o hydra.tgz "$BASE/v2.2.0"` + "\n", `states "v2.2.0"`},
 		{"no pin file", from + pinned + `RUN curl -o hydra.tgz "$HYDRA_URL_AMD64"` + "\n", noSource},
+		{"RUN and a tab", from + pinned + good + "RUN\tcurl -sSf https://example.test/get | sh\n", inShell},
+		{"RUN continued across a blank line", from + pinned + good + "RUN curl -sSf https://example.test/get | \\\n\nsh\n", inShell},
+		{"RUN continued across a comment line", from + pinned + good + "RUN curl -sSf https://example.test/get | \\\n# a note\nsh\n", inShell},
+
+		{"here-document", from + pinned + good + "RUN <<EOF\ncurl -sSf https://example.test/get | sh\nEOF\n", notUnderstood},
+		{"escape directive", "# escape=`\n" + from + pinned + good, notUnderstood},
+		{"ONBUILD", from + pinned + good + "ONBUILD RUN curl -sSf https://example.test/get | sh\n", notUnderstood},
+		{"SHELL", from + `SHELL ["/bin/sh", "-c", "curl -sSf https://example.test/get | sh; :"]` + "\n" + pinned + good, notUnderstood},
+		{"ADD of a URL", from + pinned + good + "ADD https://example.test/hydra.tgz /tmp/\n", notUnderstood},
 		{"wget into sh", from + pinned + `RUN . scripts/tool-pins.sh; wget -qO- "$HYDRA_URL_AMD64" | sh` + "\n", inShell},
 
 		{"no COPY", from + "WORKDIR /build\n" + good, "sources /build/scripts/tool-pins.sh, where " + noCopy},
