@@ -8,7 +8,10 @@ var (
 
 	// ErrInvalidToken indicates the token was refused: it is malformed or not yet
 	// valid, its signature is not accepted, its issuer or audience is wrong, or
-	// the introspection reply does not say that it is active.
+	// an introspection reply with status 200 has active false, also beside an
+	// error member, or has neither active nor an error member. Any other reply
+	// with an error member, and one that cannot be decoded, is a failed
+	// introspection: ErrIntrospectionFailed.
 	ErrInvalidToken = errors.New("oauth: invalid token")
 
 	// ErrExpiredToken indicates the token has expired, by the exp of the JWT or
@@ -95,8 +98,9 @@ var (
 
 	// ErrOIDCUnsupportedAtHashAlgorithm indicates the ID token's signing
 	// algorithm has no at_hash hash function, so at_hash cannot be checked. It
-	// is always returned joined with ErrOIDCInvalidAtHash: a check that cannot
-	// run rejects the token.
+	// always comes joined with ErrOIDCInvalidAtHash: a check that cannot run
+	// rejects the token. Every algorithm the package accepts has a hash, so no
+	// exported method returns this error today.
 	ErrOIDCUnsupportedAtHashAlgorithm = errors.New("oauth: id token algorithm has no at_hash hash")
 
 	// ErrOIDCAuthTimeTooOld indicates the auth_time is older than max_age.
