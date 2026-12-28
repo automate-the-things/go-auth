@@ -74,13 +74,16 @@ const stringSignatures = "testdata/string-signatures.allow"
 
 // stringCredentials are the credentials that cross the exported API as a
 // string.
-var stringCredentials = []struct {
+// stringCredential is one reviewed string credential of the exported API.
+type stringCredential struct {
 	function string // path:function
 	value    string // param<n> or result<n>, with "=name" when it has one
 	typ      string // its type, as the scan writes it
 	residue  string // its row in the residue register
 	reason   string
-}{
+}
+
+var stringCredentials = []stringCredential{
 	{
 		"pkg/otp/seed.go:DecodeSeed", "param1=encoded", "string", "R7",
 		"a stored base32 seed reaches the consumer as text",
@@ -117,24 +120,35 @@ func TestStringCredentialList(t *testing.T) {
 		t.Fatalf("scan pkg/: %v", err)
 	}
 
-	want := readStringSignatures(t, filepath.Join(repoRoot, "test", "ci", stringSignatures))
-	for _, c := range stringCredentials {
-		if c.reason == "" || c.typ == "" || !strings.HasPrefix(c.residue, "R") {
-			t.Errorf("%s %s: a string credential needs a reason and a residue ID", c.function, c.value)
+	allowed := readStringSignatures(t, filepath.Join(repoRoot, "test", "ci", stringSignatures))
+	for _, problem := range credentialListProblems(stringCredentials, allowed, got) {
+		t.Error(problem)
+	}
+}
+
+// credentialListProblems compares the strings the scan found with the reviewed
+// credentials and the reviewed strings that are not credentials. A credential's
+// reason is free text: only its presence is checked.
+func credentialListProblems(credentials []stringCredential, allowed, got map[string]int) []string {
+	var problems []string
+	want := maps.Clone(allowed)
+	for _, c := range credentials {
+		if c.reason == "" || c.typ == "" || !registerIDPattern.MatchString(c.residue) {
+			problems = append(problems, fmt.Sprintf("stringCredentials: %s %s: a string credential needs a type, a reason and a residue ID", c.function, c.value))
 		}
 		key := c.function + " " + c.value + " " + c.typ
 		if want[key] != 0 {
-			t.Errorf("%s is listed twice, or as a credential and in %s", key, stringSignatures)
+			problems = append(problems, fmt.Sprintf("stringCredentials: %s is listed twice, or as a credential and in %s", key, stringSignatures))
 		}
 		want[key]++
 	}
-
 	if diff := diffSiteCounts(want, got); diff != "" {
-		t.Errorf("the strings in the exported API of pkg/ differ from the reviewed lists.\n"+
+		problems = append(problems, fmt.Sprintf("the strings in the exported API of pkg/ differ from the reviewed lists.\n"+
 			"A new credential belongs in an enclave.ByteAccess. If it has to be a string, add it to\n"+
 			"stringCredentials with a row in %s;\n"+
-			"a string that is not a credential goes in %s.\n%s", residueRegister, stringSignatures, diff)
+			"a string that is not a credential goes in %s.\n%s", residueRegister, stringSignatures, diff))
 	}
+	return problems
 }
 
 // TestStringCredentialScanner runs the scanner over a fixture with each kind of

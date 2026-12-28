@@ -39,7 +39,6 @@ package ci_test
 // must be named, as `path:function`, by exactly one register row with that ID.
 
 import (
-	"bufio"
 	"cmp"
 	"errors"
 	"fmt"
@@ -96,7 +95,7 @@ func TestCredentialResidueAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the residue register: %v", err)
 	}
-	for _, problem := range checkRegisterReviewed(string(register), registeredSites(residues), realRegisterReview()) {
+	for _, problem := range checkRegisterReviewed(string(register), registeredSites(residues, realRegisterReview()), realRegisterReview()) {
 		t.Error(problem)
 	}
 }
@@ -105,7 +104,7 @@ func TestCredentialResidueAllowlist(t *testing.T) {
 // turn and requires the check to notice.
 func TestCredentialResidueRegisterRowDeletion(t *testing.T) {
 	_, residues := readResidueAllowlist(t, filepath.Join(repoRoot, "test", "ci", residueAllowlist))
-	want := registeredSites(residues)
+	want := registeredSites(residues, realRegisterReview())
 	data, err := os.ReadFile(filepath.Join(repoRoot, residueRegister))
 	if err != nil {
 		t.Fatalf("read the residue register: %v", err)
@@ -249,15 +248,31 @@ func TestCredentialResidueRegisterGroups(t *testing.T) {
 	)
 	want := map[string]bool{"R1 pkg/a/a.go:A": true, "R5 pkg/e/e.go:E": true, "R5 pkg/f/f.go:F": true}
 	groups := [][]string{{"R5", "pkg/e/e.go:E", "pkg/f/f.go:F"}}
-	for _, tc := range []struct{ name, register, problem string }{
-		{"group in one row", rowA + rowGroup, ""},
-		{"group in the other order", rowA + "| R5 | `pkg/f/f.go:F`, `pkg/e/e.go:E` | cause | bound | fix |\n", ""},
-		{"group split in two rows", rowA + "| R5 | `pkg/e/e.go:E` | cause | bound | fix |\n| R5 | `pkg/f/f.go:F` | cause | bound | fix |\n", "not one row"},
-		{"group with a site more", "| R5 | `pkg/e/e.go:E`, `pkg/f/f.go:F` and `pkg/a/a.go:A` | cause | bound | fix |\n", "more than one site"},
-		{"group under another ID", rowA + strings.Replace(rowGroup, "R5", "R6", 1), "more than one site"},
-		{"single row merged into the group", "| R5 | `pkg/e/e.go:E`, `pkg/f/f.go:F` | cause | bound | fix |\n| R1 | `pkg/a/a.go:A` and `pkg/e/e.go:E` | cause | bound | fix |\n", "more than one site"},
+	for _, tc := range []struct {
+		name, register, problem string
+		want                    map[string]bool // the listed sites, when not the default
+		groups                  [][]string      // the reviewed groups, when not the default
+	}{
+		{name: "group with one member gone from the sites and the row", register: rowA + "| R5 | `pkg/e/e.go:E` | cause | bound | fix |\n", want: map[string]bool{"R1 pkg/a/a.go:A": true, "R5 pkg/e/e.go:E": true}, problem: "pkg/f/f.go:F of the reviewed R5 group pkg/e/e.go:E, pkg/f/f.go:F is not a listed site"},
+		{name: "group with all members gone", register: rowA, want: map[string]bool{"R1 pkg/a/a.go:A": true}, problem: "pkg/e/e.go:E of the reviewed R5 group pkg/e/e.go:E, pkg/f/f.go:F is not a listed site"},
+		{name: "group named by two rows", register: rowA + rowGroup + rowGroup, problem: "the reviewed R5 group pkg/e/e.go:E, pkg/f/f.go:F is named by 2 rows"},
+		{name: "group of one site", register: rowA + rowGroup, groups: [][]string{{"R5", "pkg/e/e.go:E"}}, problem: "the R5 group pkg/e/e.go:E has fewer than two sites"},
+		{name: "group listed twice", register: rowA + rowGroup, groups: [][]string{groups[0], {"R5", "pkg/f/f.go:F", "pkg/e/e.go:E"}}, problem: "is listed twice"},
+		{"group in one row", rowA + rowGroup, "", nil, nil},
+		{"group in the other order", rowA + "| R5 | `pkg/f/f.go:F`, `pkg/e/e.go:E` | cause | bound | fix |\n", "", nil, nil},
+		{"group split in two rows", rowA + "| R5 | `pkg/e/e.go:E` | cause | bound | fix |\n| R5 | `pkg/f/f.go:F` | cause | bound | fix |\n", "not one row", nil, nil},
+		{"group with a site more", "| R5 | `pkg/e/e.go:E`, `pkg/f/f.go:F` and `pkg/a/a.go:A` | cause | bound | fix |\n", "more than one site", nil, nil},
+		{"group under another ID", rowA + strings.Replace(rowGroup, "R5", "R6", 1), "more than one site", nil, nil},
+		{"single row merged into the group", "| R5 | `pkg/e/e.go:E`, `pkg/f/f.go:F` | cause | bound | fix |\n| R1 | `pkg/a/a.go:A` and `pkg/e/e.go:E` | cause | bound | fix |\n", "more than one site", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			want, groups := want, groups
+			if tc.want != nil {
+				want = tc.want
+			}
+			if tc.groups != nil {
+				groups = tc.groups
+			}
 			got := strings.Join(checkRegister(registerHeader+tc.register, want, groups), "\n")
 			if tc.problem == "" && got != "" {
 				t.Errorf("unexpected problems:\n%s", got)
@@ -275,7 +290,7 @@ func TestCredentialResidueRegisterGroups(t *testing.T) {
 // the reviewed lists goes missing.
 func TestCredentialResidueRegisterNames(t *testing.T) {
 	const registerHeader = "| ID | file:function | Dependency / cause | Bound | Fix |\n|---|---|---|---|---|\n"
-	const source = "package a\n\ntype A struct{}\n\nfunc helper() {}\n\nfunc (*A) mac() {}\n\nfunc (a A) Do() { helper(); a.mac() }\n\nfunc (A) Undo() {}\n"
+	const source = "package a\n\ntype A struct{}\n\nfunc helper() {}\n\nfunc (*A) mac() {}\n\nfunc (a A) Do(code string) { helper(); a.mac() }\n\nfunc (A) Undo(code string) {}\n"
 	row := func(column string) string { return "| R1 | " + column + " | cause | bound | fix |\n" }
 	body := func(do string) string { return strings.Replace(source, "{ helper(); a.mac() }", "{ "+do+"}", 1) }
 	const site, sibling = "`pkg/a/a.go:A.Do`", "`pkg/a/a.go:A.Undo`"
@@ -283,14 +298,33 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 	const helpers = " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`, argument `code`)"
 	want := map[string]bool{"R1 pkg/a/a.go:A.Do": true}
 	support := [][]string{{owner, "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}
-	names := [][]string{{owner, "code"}}
+	credential := stringCredential{"pkg/a/a.go:A.Do", "param1=code", "string", "R1", "reason"}
+	undo := stringCredential{"pkg/a/a.go:A.Undo", "param1=code", "string", "R1", "reason"}
+	authCode := strings.Replace(source, "Do(code string)", "Do(authCode string)", 1)
+	const group = "`pkg/a/a.go:A.Do` and `pkg/a/a.go:A.Undo` (argument `code`)"
 	for _, tc := range []struct {
 		name, register, source string
 		support, names         [][]string
-		packages               [][]string
-		siblings               bool // the register has a second R1 row
+		packages, groups       [][]string
+		credentials            []stringCredential // when not the default
+		siblings               bool               // the register has a second R1 row
 		problem, absent        string
 	}{
+		{name: "argument of a site without that reviewed parameter", register: row(site + helpers), credentials: []stringCredential{}, problem: "names the argument \"code\", which is not a reviewed parameter of R1 pkg/a/a.go:A.Do in stringCredentials"},
+		{name: "argument renamed in the row only", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`, argument `authCode`)"), problem: "names the argument \"authCode\", which is not a reviewed parameter of R1 pkg/a/a.go:A.Do"},
+		{name: "argument renamed in the code and its entry only", register: row(site + helpers), source: authCode, credentials: []stringCredential{{"pkg/a/a.go:A.Do", "param1=authCode", "string", "R1", "reason"}}, problem: "names the argument \"code\", which is not a reviewed parameter of R1 pkg/a/a.go:A.Do"},
+		{name: "argument renamed in the code, its entry and the row", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`, argument `authCode`)"), source: authCode, credentials: []stringCredential{{"pkg/a/a.go:A.Do", "param1=authCode", "string", "R1", "reason"}}},
+		{name: "argument whose entry is under another ID", register: row(site + helpers), credentials: []stringCredential{{"pkg/a/a.go:A.Do", "param1=code", "string", "R2", "reason"}}, problem: "names the argument \"code\", which is not a reviewed parameter of R1 pkg/a/a.go:A.Do"},
+		{name: "argument that is a result", register: row(site + helpers), credentials: []stringCredential{{"pkg/a/a.go:A.Do", "result1=code", "string", "R1", "reason"}}, problem: "names the argument \"code\", which is not a reviewed parameter"},
+		{name: "argument moved to a sibling row", register: row(site+" (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)") + row(sibling+" (argument `code`)"), siblings: true, problem: "names the argument \"code\", which is not a reviewed parameter of R1 pkg/a/a.go:A.Undo"},
+		{name: "argument of a group whose sites agree", register: row(group), siblings: true, support: [][]string{}, groups: [][]string{{"R1", "pkg/a/a.go:A.Do", "pkg/a/a.go:A.Undo"}}, credentials: []stringCredential{credential, undo}},
+		{name: "argument of a group whose sites disagree", register: row(group), siblings: true, support: [][]string{}, groups: [][]string{{"R1", "pkg/a/a.go:A.Do", "pkg/a/a.go:A.Undo"}}, problem: "names the argument \"code\", which is not a reviewed parameter of R1 pkg/a/a.go:A.Undo", absent: "parameter of R1 pkg/a/a.go:A.Do"},
+		{name: "a parameter as a reviewed name", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`, parameter `code`)"), names: [][]string{{owner, "code"}}, problem: "\"code\" of \"R1 pkg/a/a.go:A.Do\" is a Go identifier"},
+		{name: "owner of a reviewed name that is no listed site", register: row(site + helpers + ", no `pkg/` site"), names: [][]string{{"R1 pkg/a/a.go:Gone", "pkg/"}}, problem: "registerNames: the owner \"R1 pkg/a/a.go:Gone\" of [pkg/] names pkg/a/a.go:Gone, which is not a listed R1 site"},
+		{name: "owner of a supporting function under another ID", register: row(site + helpers), support: [][]string{{"R2 pkg/a/a.go:A.Do", "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}, problem: "supportingRegisterFunctions: the owner \"R2 pkg/a/a.go:A.Do\" of [pkg/a/a.go:helper pkg/a/a.go:A.mac] names pkg/a/a.go:A.Do, which is not a listed R2 site"},
+		{name: "owner of several sites that is no reviewed group", register: row(site+helpers+", no `pkg/` site") + row(sibling), siblings: true, names: [][]string{{"R1 pkg/a/a.go:A.Do pkg/a/a.go:A.Undo", "pkg/"}}, problem: "registerNames: the owner \"R1 pkg/a/a.go:A.Do pkg/a/a.go:A.Undo\" of [pkg/] is not a reviewed group of multiSiteRegisterRows"},
+		{name: "owner with no site", register: row(site + helpers), packages: [][]string{{"R1", "pkg/a"}}, problem: "registerPackages: the owner \"R1\" of [pkg/a] is not an ID and its sites"},
+		{name: "entry that names nothing", register: row(site + helpers), packages: [][]string{{owner}}, problem: "registerPackages: the entry of \"R1 pkg/a/a.go:A.Do\" names nothing"},
 		{name: "site with its supporting functions", register: row(site + helpers)},
 		{name: "renamed helper", register: row(site + helpers), source: strings.Replace(source, "helper()", "helper2()", 1), problem: "pkg/a/a.go:helper is not declared"},
 		{name: "renamed method", register: row(site + helpers), source: strings.Replace(source, "mac()", "sum()", 1), problem: "pkg/a/a.go:A.mac is not declared"},
@@ -299,7 +333,7 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 		{name: "unqualified file", register: row(site + helpers + " in `a.go`"), problem: "names \"a.go\", which is not"},
 		{name: "supporting function on no reviewed list", register: row(site + helpers), support: [][]string{}, problem: "the R1 row for pkg/a/a.go:helper is not a listed site"},
 		{name: "reviewed supporting functions on no row", register: row(site + " (argument `code`)"), problem: "no row R1 pkg/a/a.go:A.Do names the supporting functions"},
-		{name: "reviewed name on no row", register: row(site + " (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)"), problem: "no row R1 pkg/a/a.go:A.Do names `code`"},
+		{name: "reviewed name on no row", register: row(site + helpers), names: [][]string{{owner, "pkg/"}}, problem: "no row R1 pkg/a/a.go:A.Do names `pkg/`"},
 		{name: "site moved to the supporting list", register: row(site + helpers), support: [][]string{{owner, "pkg/a/a.go:A.Do", "pkg/a/a.go:helper", "pkg/a/a.go:A.mac"}}, problem: "is a listed site, not a supporting function"},
 		{name: "supporting functions split in two rows", register: row(site+" (with `pkg/a/a.go:helper`, argument `code`)") + row("`pkg/a/a.go:A.mac`"), problem: "not a reviewed group of supportingRegisterFunctions"},
 		{name: "unknown package beside a valid site", register: row(site + helpers + " and `pkg/removed`"), problem: "names the package \"pkg/removed\", which is not on registerPackages"},
@@ -307,11 +341,11 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 		{name: "reviewed package", register: row(site + helpers + " in `pkg/a`"), packages: [][]string{{owner, "pkg/a"}}},
 		{name: "reviewed package on no row", register: row(site + helpers), packages: [][]string{{owner, "pkg/a"}}, problem: "no row R1 pkg/a/a.go:A.Do names the package `pkg/a`"},
 		{name: "reviewed package that is gone", register: row(site + helpers + " and `pkg/removed`"), packages: [][]string{{owner, "pkg/removed"}}, problem: "pkg/removed is not a directory"},
-		{name: "the pkg/ tree as a reviewed name", register: row(site + helpers + ", no `pkg/` site"), names: [][]string{{owner, "code", "pkg/"}}},
+		{name: "the pkg/ tree as a reviewed name", register: row(site + helpers + ", no `pkg/` site"), names: [][]string{{owner, "pkg/"}}},
 		{name: "the pkg/ tree unreviewed", register: row(site + helpers + ", no `pkg/` site"), problem: "names \"pkg/\", which is not"},
 		{name: "sibling rows, each with its own", register: row(site+helpers) + row(sibling), siblings: true},
 		{name: "supporting functions moved to a sibling row", register: row(site+" (argument `code`)") + row(sibling+" (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)"), siblings: true, problem: "not a reviewed group of supportingRegisterFunctions"},
-		{name: "reviewed name moved to a sibling row", register: row(site+" (with `pkg/a/a.go:helper` / `pkg/a/a.go:A.mac`)") + row(sibling+" (argument `code`)"), siblings: true, problem: "names \"code\", which is not"},
+		{name: "reviewed name moved to a sibling row", register: row(site+helpers) + row(sibling+", no `pkg/` site"), names: [][]string{{owner, "pkg/"}}, siblings: true, problem: "names \"pkg/\", which is not"},
 		{name: "reviewed package moved to a sibling row", register: row(site+helpers) + row(sibling+" in `pkg/a`"), packages: [][]string{{owner, "pkg/a"}}, siblings: true, problem: "names the package \"pkg/a\", which is not on registerPackages"},
 		{name: "supporting functions reached through a helper of the package", register: row(site + helpers), source: body("via(a) }\n\nfunc via(a A) { helper(); a.mac() ")},
 		{name: "supporting function used as a value", register: row(site + helpers), source: body("f := helper; f(); g := a.mac; g() ")},
@@ -335,14 +369,13 @@ func TestCredentialResidueRegisterNames(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "pkg", "a", "a.go"), []byte(src), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			review := registerReview{support: support, names: names, root: root}
+			review := registerReview{support: support, names: tc.names, packages: tc.packages, groups: tc.groups, credentials: []stringCredential{credential}, root: root}
 			if tc.support != nil {
 				review.support = tc.support
 			}
-			if tc.names != nil {
-				review.names = tc.names
+			if tc.credentials != nil {
+				review.credentials = tc.credentials
 			}
-			review.packages = tc.packages
 			want := want
 			if tc.siblings {
 				want = map[string]bool{"R1 pkg/a/a.go:A.Do": true, "R1 pkg/a/a.go:A.Undo": true}
@@ -379,9 +412,302 @@ func TestCredentialResidueRegisterMovedSupport(t *testing.T) {
 	}
 	register = strings.Replace(register, from+helpers, from, 1)
 	register = strings.Replace(register, "| "+to, "| "+to+helpers, 1)
-	got := strings.Join(checkRegisterReviewed(register, registeredSites(residues), realRegisterReview()), "\n")
+	got := strings.Join(checkRegisterReviewed(register, registeredSites(residues, realRegisterReview()), realRegisterReview()), "\n")
 	if !strings.Contains(got, "not a reviewed group of supportingRegisterFunctions") {
 		t.Errorf("moving the R2 supporting functions to the sibling row goes unnoticed:\n%s", got)
+	}
+}
+
+// TestCredentialResidueRegisterArgumentRename renames the argument `code` of
+// the R7 exchange methods in memory, as a rename in the code and in its
+// stringCredentials entry would, in one method and in both, and requires the
+// register check to fail until the R7 row names the new argument.
+func TestCredentialResidueRegisterArgumentRename(t *testing.T) {
+	_, residues := readResidueAllowlist(t, filepath.Join(repoRoot, "test", "ci", residueAllowlist))
+	data, err := os.ReadFile(filepath.Join(repoRoot, residueRegister))
+	if err != nil {
+		t.Fatalf("read the residue register: %v", err)
+	}
+	const argument = "(argument `code`)"
+	if !strings.Contains(string(data), argument) {
+		t.Fatalf("%s no longer names %s", residueRegister, argument)
+	}
+	exchange := []string{"pkg/oauth/authenticator.go:Authenticator.ExchangeAuthorizationCode", "pkg/oauth/pkce.go:Authenticator.ExchangeAuthorizationCodePKCE"}
+	for _, tc := range []struct {
+		name      string
+		functions []string // whose code and entry rename the argument
+		row       string   // the argument the R7 row names
+		problem   string
+	}{
+		{"unchanged", nil, "code", ""},
+		{"renamed in the plain method", exchange[:1], "code", "argument \"code\", which is not a reviewed parameter of R7 " + exchange[0]},
+		{"renamed in the PKCE method", exchange[1:], "code", "argument \"code\", which is not a reviewed parameter of R7 " + exchange[1]},
+		{"renamed in both methods", exchange, "code", "argument \"code\", which is not a reviewed parameter of R7 " + exchange[0]},
+		{"renamed in both methods and the row", exchange, "authCode", ""},
+		{"renamed in the row only", nil, "authCode", "argument \"authCode\", which is not a reviewed parameter of R7 " + exchange[0]},
+		{"renamed in one method and the row", exchange[:1], "authCode", "argument \"authCode\", which is not a reviewed parameter of R7 " + exchange[1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			review := realRegisterReview()
+			review.credentials = slices.Clone(review.credentials)
+			found := 0
+			for i, c := range review.credentials {
+				if slices.Contains(tc.functions, c.function) && c.value == "param2=code" {
+					review.credentials[i].value = "param2=authCode"
+					found++
+				}
+			}
+			if found != len(tc.functions) {
+				t.Fatalf("stringCredentials no longer has param2=code for %v", tc.functions)
+			}
+			register := strings.Replace(string(data), argument, "(argument `"+tc.row+"`)", 1)
+			got := strings.Join(checkRegisterReviewed(register, registeredSites(residues, review), review), "\n")
+			if tc.problem == "" && got != "" {
+				t.Errorf("unexpected problems:\n%s", got)
+			}
+			if !strings.Contains(got, tc.problem) {
+				t.Errorf("want a problem containing %q, got:\n%s", tc.problem, got)
+			}
+		})
+	}
+}
+
+// reviewedLists are the inputs of every reviewed list, so that a test can
+// change one part of one entry in memory and run every check on it.
+type reviewedLists struct {
+	allowlist  string         // the call-site allowlist's text
+	signatures map[string]int // the reviewed exported strings that are not credentials
+	review     registerReview // the register's lists and stringCredentials
+}
+
+// reviewedListProblems runs every check of the reviewed lists: the call-site
+// allowlist against the call sites the scan found, stringCredentials against
+// the exported strings, and the register against both.
+func reviewedListProblems(l reviewedLists, register string, sites, strs map[string]int) []string {
+	want, residues, problems := parseResidueAllowlist(l.allowlist)
+	if diff := diffSiteCounts(want, sites); diff != "" {
+		problems = append(problems, fmt.Sprintf("%s: the plaintext call sites in pkg/ differ:\n%s", residueAllowlist, diff))
+	}
+	problems = append(problems, credentialListProblems(l.review.credentials, l.signatures, strs)...)
+	return append(problems, checkRegisterReviewed(register, registeredSites(residues, l.review), l.review)...)
+}
+
+// listCase is one part of one entry of a reviewed list, dropped or renamed.
+type listCase struct {
+	name    string
+	mutate  func(*reviewedLists)
+	needles []string // a problem must contain one: the part or its entry
+}
+
+// reviewedListCases drops and renames each part of each entry of the lists
+// alone: an allowlist line's site and ID (to R99, to internal and to every
+// other ID of the same site), each field of a credential, the ID and name of a
+// closed row, and the ID, each site and each name of the other register lists.
+// Left out by rule: a credential's reason renamed, as it is free text (its
+// reason dropped is a case); and an allowlist line's ID changed where the
+// "ID site" pairs the register must name stay the same, as when one of the two
+// R1 calls of a site becomes internal, or the R8 call of a site whose string
+// credential is also R8 does: the scan counts a site's calls but cannot tell
+// which call is the residue, and the register names the site, not its calls,
+// so which of a site's calls carries an ID is the reviewer's judgment.
+func reviewedListCases(real reviewedLists) []listCase {
+	var cases []listCase
+	add := func(name string, mutate func(*reviewedLists), needles ...string) {
+		cases = append(cases, listCase{name, mutate, needles})
+	}
+
+	lines := strings.Split(real.allowlist, "\n")
+	fieldsOf := func(line string) []string {
+		body, _, _ := strings.Cut(line, "#")
+		return strings.Fields(body)
+	}
+	ids := map[string][]string{}
+	for _, line := range lines {
+		if f := fieldsOf(line); len(f) == 2 {
+			ids[f[0]] = append(ids[f[0]], f[1])
+		}
+	}
+	// pairs are the residue IDs the register must name for a site with these
+	// allowlist IDs, its string credentials' IDs included.
+	pairs := func(site string, lineIDs []string) []string {
+		var out []string
+		for _, id := range lineIDs {
+			if id != "internal" {
+				out = append(out, id)
+			}
+		}
+		for _, c := range real.review.credentials {
+			if c.function == site {
+				out = append(out, c.residue)
+			}
+		}
+		return slices.Compact(slices.Sorted(slices.Values(out)))
+	}
+	for i, line := range lines {
+		f := fieldsOf(line)
+		if len(f) != 2 {
+			continue
+		}
+		site, id := f[0], f[1]
+		set := func(text string) func(*reviewedLists) {
+			return func(l *reviewedLists) {
+				c := slices.Clone(lines)
+				c[i] = text
+				l.allowlist = strings.Join(c, "\n")
+			}
+		}
+		name := fmt.Sprintf("%s:%d %s %s", residueAllowlist, i+1, site, id)
+		add(name+": line dropped", set(""), site)
+		add(name+": site renamed", set(site+"Renamed "+id), site)
+		for _, other := range slices.Compact(slices.Sorted(slices.Values(slices.Concat([]string{"R99", "internal"}, ids[site])))) {
+			after := slices.Clone(ids[site])
+			after[slices.Index(after, id)] = other
+			if !slices.Equal(pairs(site, after), pairs(site, ids[site])) {
+				add(name+": ID changed to "+other, set(site+" "+other), site)
+			}
+		}
+	}
+
+	for i, c := range real.review.credentials {
+		set := func(change func(*stringCredential)) func(*reviewedLists) {
+			return func(l *reviewedLists) {
+				cs := slices.Clone(l.review.credentials)
+				if change == nil {
+					cs = slices.Delete(cs, i, i+1)
+				} else {
+					change(&cs[i])
+				}
+				l.review.credentials = cs
+			}
+		}
+		name := "stringCredentials " + c.function + " " + c.value
+		add(name+": dropped", set(nil), c.function)
+		add(name+": function renamed", set(func(e *stringCredential) { e.function += "Renamed" }), c.function)
+		add(name+": value renamed", set(func(e *stringCredential) { e.value += "Renamed" }), c.function)
+		add(name+": type changed", set(func(e *stringCredential) { e.typ += "Renamed" }), c.function)
+		add(name+": residue changed", set(func(e *stringCredential) { e.residue = "R99" }), c.function)
+		add(name+": reason dropped", set(func(e *stringCredential) { e.reason = "" }), c.function)
+	}
+
+	for i, closed := range real.review.closed {
+		id, pkg, _ := strings.Cut(closed, " ")
+		set := func(entry string) func(*reviewedLists) {
+			return func(l *reviewedLists) {
+				cs := slices.Clone(l.review.closed)
+				if entry == "" {
+					cs = slices.Delete(cs, i, i+1)
+				} else {
+					cs[i] = entry
+				}
+				l.review.closed = cs
+			}
+		}
+		name := "closedResidueRows " + closed
+		add(name+": dropped", set(""), pkg)
+		add(name+": ID changed", set("R99 "+pkg), pkg)
+		add(name+": package renamed", set(id+" "+pkg+"Renamed"), pkg)
+	}
+
+	for _, list := range []struct {
+		name  string
+		get   func(*registerReview) *[][]string
+		group bool // an entry is an ID and sites, not an owner and names
+	}{
+		{"multiSiteRegisterRows", func(r *registerReview) *[][]string { return &r.groups }, true},
+		{"supportingRegisterFunctions", func(r *registerReview) *[][]string { return &r.support }, false},
+		{"registerNames", func(r *registerReview) *[][]string { return &r.names }, false},
+		{"registerPackages", func(r *registerReview) *[][]string { return &r.packages }, false},
+	} {
+		for i, entry := range *list.get(&real.review) {
+			set := func(e []string) func(*reviewedLists) {
+				return func(l *reviewedLists) {
+					es := slices.Clone(*list.get(&l.review))
+					if e == nil {
+						es = slices.Delete(es, i, i+1)
+					} else {
+						es[i] = e
+					}
+					*list.get(&l.review) = es
+				}
+			}
+			id, sites, names := entry[0], entry[1:], []string(nil)
+			if !list.group {
+				owner, rest, _ := strings.Cut(entry[0], " ")
+				id, sites, names = owner, strings.Fields(rest), entry[1:]
+			}
+			build := func(id string, sites, names []string) []string {
+				if list.group {
+					return slices.Concat([]string{id}, sites)
+				}
+				return slices.Concat([]string{strings.Join(slices.Concat([]string{id}, sites), " ")}, names)
+			}
+			name := fmt.Sprintf("%s %v", list.name, entry)
+			all := slices.Concat(sites, names)
+			add(name+": dropped", set(nil), all...)
+			add(name+": ID changed", set(build("R99", sites, names)), all...)
+			for j, site := range sites {
+				renamed := slices.Clone(sites)
+				renamed[j] += "Renamed"
+				add(name+": site "+site+" dropped", set(build(id, slices.Delete(slices.Clone(sites), j, j+1), names)), all...)
+				add(name+": site "+site+" renamed", set(build(id, renamed, names)), site)
+			}
+			for j, n := range names {
+				renamed := slices.Clone(names)
+				renamed[j] += "Renamed"
+				add(name+": name "+n+" dropped", set(build(id, sites, slices.Delete(slices.Clone(names), j, j+1))), all...)
+				add(name+": name "+n+" renamed", set(build(id, sites, renamed)), n)
+			}
+		}
+	}
+	return cases
+}
+
+// TestReviewedListsEveryPart drops or renames each part of each entry of the
+// real reviewed lists alone, in memory, runs every check of the lists, and
+// requires a problem that names the entry. The cases are built from the lists,
+// so a new entry is covered without a new case.
+func TestReviewedListsEveryPart(t *testing.T) {
+	sites, err := collectPlaintextSites(filepath.Join(repoRoot, "pkg"))
+	if err != nil {
+		t.Fatalf("scan pkg/: %v", err)
+	}
+	strs, err := collectStringSignatures(filepath.Join(repoRoot, "pkg"))
+	if err != nil {
+		t.Fatalf("scan pkg/: %v", err)
+	}
+	allow, err := os.ReadFile(filepath.Join(repoRoot, "test", "ci", residueAllowlist))
+	if err != nil {
+		t.Fatalf("read allowlist: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, residueRegister))
+	if err != nil {
+		t.Fatalf("read the residue register: %v", err)
+	}
+	register := string(data)
+	real := reviewedLists{
+		allowlist:  string(allow),
+		signatures: readStringSignatures(t, filepath.Join(repoRoot, "test", "ci", stringSignatures)),
+		review:     realRegisterReview(),
+	}
+	real.review.calls = map[string]*packageCalls{}
+	if problems := reviewedListProblems(real, register, sites, strs); len(problems) > 0 {
+		t.Fatalf("the real lists have problems:\n%s", strings.Join(problems, "\n"))
+	}
+	cases := reviewedListCases(real)
+	if len(cases) == 0 {
+		t.Fatal("no reviewed list entries")
+	}
+	for _, c := range cases {
+		l := real
+		c.mutate(&l)
+		got := strings.Join(reviewedListProblems(l, register, sites, strs), "\n")
+		if got == "" {
+			t.Errorf("%s: goes unnoticed", c.name)
+			continue
+		}
+		if !slices.ContainsFunc(c.needles, func(n string) bool { return strings.Contains(got, n) }) {
+			t.Errorf("%s: no problem names %q:\n%s", c.name, c.needles, got)
+		}
 	}
 }
 
@@ -1161,7 +1487,10 @@ type registerRow struct {
 	name   string   // the first name in its file:function column
 	// packages are the other pkg/ names in that column that are not sites.
 	packages []string
-	// others are the quoted names in that column that are neither.
+	// arguments are the quoted names in that column written after the word
+	// "argument": each is a reviewed parameter of every site of the row.
+	arguments []string
+	// others are the quoted names in that column that are none of these.
 	others []string
 }
 
@@ -1175,6 +1504,8 @@ var (
 	registerPackagePattern = regexp.MustCompile(`^pkg/[\pL\pN_.-]+(/[\pL\pN_.-]+)*$`)
 	// Anything that refers to a Go file under pkg/, well formed or not.
 	registerRefPattern = regexp.MustCompile(`pkg/\S*\.go`)
+	// The text before a quoted name that makes it an argument.
+	registerArgumentPattern = regexp.MustCompile(`\bargument\s*$`)
 )
 
 // parseRegister returns the rows of the register's table, and a problem for
@@ -1244,6 +1575,8 @@ func parseRegister(register string) ([]registerRow, []string) {
 				problems = append(problems, fmt.Sprintf("%s: %q is a malformed site, want `pkg/...go:function`:\n%s", residueRegister, part, line))
 			case registerPackagePattern.MatchString(part):
 				row.packages = append(row.packages, part)
+			case registerArgumentPattern.MatchString(parts[j-1]):
+				row.arguments = append(row.arguments, part)
 			default:
 				row.others = append(row.others, part)
 			}
@@ -1380,15 +1713,15 @@ var multiSiteRegisterRows = [][]string{
 	{"R8", "pkg/otp/authenticator.go:Authenticator.derive", "pkg/otp/authenticator.go:Authenticator.Generate"},
 }
 
-func registeredSites(residues map[string]bool) map[string]bool {
+func registeredSites(residues map[string]bool, review registerReview) map[string]bool {
 	want := map[string]bool{}
 	for residue := range residues {
 		want[residue] = true
 	}
-	for _, c := range stringCredentials {
+	for _, c := range review.credentials {
 		want[c.residue+" "+c.function] = true
 	}
-	for _, closed := range closedResidueRows {
+	for _, closed := range review.closed {
 		want[closed] = true
 	}
 	return want
@@ -1412,10 +1745,10 @@ var supportingRegisterFunctions = [][]string{
 }
 
 // registerNames are the reviewed quoted names of the file:function column that
-// are neither a site, a package nor a supporting function.
+// name nothing in the code: not a site, a package, a supporting function or an
+// argument. A Go identifier is refused here: a parameter is written "argument
+// `name`" and taken from the owning sites' entries in stringCredentials.
 var registerNames = [][]string{
-	// The argument of the two exchange functions that carries the code.
-	{"R7 pkg/oauth/authenticator.go:Authenticator.ExchangeAuthorizationCode pkg/oauth/pkce.go:Authenticator.ExchangeAuthorizationCodePKCE", "code"},
 	// The tree, in "no `pkg/` call site": it names no package.
 	{"R7 pkg/otp/seed.go:DecodeSeed", "pkg/"},
 }
@@ -1430,12 +1763,18 @@ type registerReview struct {
 	support  [][]string // reviewed supporting functions, by owning row
 	names    [][]string // reviewed other names, by owning row
 	packages [][]string // reviewed packages of active rows, by owning row
-	root     string     // where the files of the supporting functions are read
+	// credentials are the reviewed string credentials: their sites must have a
+	// row, and their named parameters are the arguments a row may name.
+	credentials []stringCredential
+	closed      []string // reviewed closed rows, "ID name"
+	root        string   // where the files of the supporting functions are read
+	// calls caches the packages read for the supporting functions, when set.
+	calls map[string]*packageCalls
 }
 
 // realRegisterReview is the review of this repository's register.
 func realRegisterReview() registerReview {
-	return registerReview{groups: multiSiteRegisterRows, support: supportingRegisterFunctions, names: registerNames, packages: registerPackages, root: repoRoot}
+	return registerReview{groups: multiSiteRegisterRows, support: supportingRegisterFunctions, names: registerNames, packages: registerPackages, credentials: stringCredentials, closed: closedResidueRows, root: repoRoot}
 }
 
 // checkRegister checks the register against its sites and reviewed groups
@@ -1447,14 +1786,68 @@ func checkRegister(register string, want map[string]bool, groups [][]string) []s
 // checkRegisterReviewed compares the register's rows with the "ID
 // path:function" pairs it must name. Each pair needs exactly one row, so no row
 // can be deleted unnoticed, and a row may name nothing else than its sites, its
-// package, and the supporting functions and names of the review.
+// package, the arguments of its sites, and the supporting functions and names
+// of the review. Every part of every reviewed entry must refer to something
+// that exists: its owner to listed sites, its names to a row and to the code.
+// The free text of a row (cause, bound, fix) and a credential's reason are not
+// judged: no test can tell whether prose is right.
 func checkRegisterReviewed(register string, want map[string]bool, review registerReview) []string {
 	rows, problems := parseRegister(register)
 	named := map[string]int{}
-	// A reviewed group must be one row when its sites are to be named.
+	// A reviewed group must be one row, always.
 	reviewed, grouped := map[string]bool{}, map[string]int{}
 	for _, group := range review.groups {
-		reviewed[groupKey(group[0], group[1:])] = true
+		key := groupKey(group[0], group[1:])
+		if reviewed[key] {
+			problems = append(problems, fmt.Sprintf("multiSiteRegisterRows: the %s group %s is listed twice", group[0], strings.Join(group[1:], ", ")))
+		}
+		reviewed[key] = true
+	}
+	// The arguments a row may name: the named parameters of its sites' entries
+	// in stringCredentials, under the entry's residue ID.
+	params := map[string]map[string]bool{}
+	for _, c := range review.credentials {
+		n, name, ok := strings.Cut(c.value, "=")
+		if !ok || !strings.HasPrefix(n, "param") {
+			continue
+		}
+		key := c.residue + " " + c.function
+		if params[key] == nil {
+			params[key] = map[string]bool{}
+		}
+		params[key][name] = true
+	}
+	// The owner of an entry of a reviewed list is an ID and one listed site,
+	// or the sites of a reviewed group, and the entry names something.
+	for _, list := range []struct {
+		name    string
+		entries [][]string
+	}{{"supportingRegisterFunctions", review.support}, {"registerNames", review.names}, {"registerPackages", review.packages}} {
+		for _, entry := range list.entries {
+			id, rest, _ := strings.Cut(entry[0], " ")
+			sites := strings.Fields(rest)
+			if !registerIDPattern.MatchString(id) || len(sites) == 0 {
+				problems = append(problems, fmt.Sprintf("%s: the owner %q of %v is not an ID and its sites", list.name, entry[0], entry[1:]))
+			}
+			for _, site := range sites {
+				if !want[id+" "+site] {
+					problems = append(problems, fmt.Sprintf("%s: the owner %q of %v names %s, which is not a listed %s site", list.name, entry[0], entry[1:], site, id))
+				}
+			}
+			if len(sites) > 1 && !reviewed[groupKey(id, sites)] {
+				problems = append(problems, fmt.Sprintf("%s: the owner %q of %v is not a reviewed group of multiSiteRegisterRows", list.name, entry[0], entry[1:]))
+			}
+			if len(entry) < 2 {
+				problems = append(problems, fmt.Sprintf("%s: the entry of %q names nothing", list.name, entry[0]))
+			}
+		}
+	}
+	for _, entry := range review.names {
+		for _, name := range entry[1:] {
+			if token.IsIdentifier(name) {
+				problems = append(problems, fmt.Sprintf("registerNames: %q of %q is a Go identifier: write a parameter as \"argument `%s`\", from stringCredentials", name, entry[0], name))
+			}
+		}
 	}
 	// An entry's key is its owner, as groupKey renders it, and its name.
 	owned := func(list [][]string) map[string]int {
@@ -1495,6 +1888,16 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 			}
 			others[key]++
 		}
+		if len(row.arguments) > 0 && len(sites) == 0 && !row.closed {
+			problems = append(problems, fmt.Sprintf("%s: this row names an argument but no site:\n%s", residueRegister, row.text))
+		}
+		for _, name := range row.arguments {
+			for _, site := range sites {
+				if !params[row.id+" "+site][name] {
+					problems = append(problems, fmt.Sprintf("%s: this row names the argument %q, which is not a reviewed parameter of %s %s in stringCredentials:\n%s", residueRegister, name, row.id, site, row.text))
+				}
+			}
+		}
 		if !row.closed {
 			for _, pkg := range row.packages {
 				key := owner + " | " + pkg
@@ -1516,7 +1919,7 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 		if row.closed {
 			// A closed row names a site that is gone; it must be a reviewed one.
 			key := row.id + " " + row.name
-			if len(row.sites) > 0 || len(helpers) > 0 || len(row.packages) > 1 {
+			if len(row.sites) > 0 || len(helpers) > 0 || len(row.packages) > 1 || len(row.arguments) > 0 {
 				problems = append(problems, fmt.Sprintf("%s: a closed row names only its reviewed package, this closed row names more:\n%s", residueRegister, row.text))
 				continue
 			}
@@ -1551,12 +1954,20 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 		}
 	}
 	for _, group := range review.groups {
-		all := true
-		for _, site := range group[1:] {
-			all = all && want[group[0]+" "+site]
+		members := strings.Join(group[1:], ", ")
+		if len(group) < 3 {
+			problems = append(problems, fmt.Sprintf("multiSiteRegisterRows: the %s group %s has fewer than two sites", group[0], members))
 		}
-		if all && grouped[groupKey(group[0], group[1:])] == 0 {
-			problems = append(problems, fmt.Sprintf("%s: the reviewed %s group %s is not one row", residueRegister, group[0], strings.Join(group[1:], ", ")))
+		for _, site := range group[1:] {
+			if !want[group[0]+" "+site] {
+				problems = append(problems, fmt.Sprintf("multiSiteRegisterRows: %s of the reviewed %s group %s is not a listed site", site, group[0], members))
+			}
+		}
+		switch n := grouped[groupKey(group[0], group[1:])]; {
+		case n == 0:
+			problems = append(problems, fmt.Sprintf("%s: the reviewed %s group %s is not one row", residueRegister, group[0], members))
+		case n > 1:
+			problems = append(problems, fmt.Sprintf("%s: the reviewed %s group %s is named by %d rows", residueRegister, group[0], members, n))
 		}
 	}
 	for residue := range want {
@@ -1566,7 +1977,10 @@ func checkRegisterReviewed(register string, want map[string]bool, review registe
 		}
 	}
 	declared := map[string]map[string]bool{}
-	calls := map[string]*packageCalls{}
+	calls := review.calls
+	if calls == nil {
+		calls = map[string]*packageCalls{}
+	}
 	for _, group := range review.support {
 		id, sites, _ := strings.Cut(group[0], " ")
 		switch n := supported[groupKey(id, strings.Fields(sites))+" | "+strings.Join(slices.Sorted(slices.Values(group[1:])), " ")]; {
@@ -1781,26 +2195,30 @@ func funcName(fn *ast.FuncDecl) string {
 // site may appear on several lines, once per call.
 func readResidueAllowlist(t *testing.T, path string) (map[string]int, map[string]bool) {
 	t.Helper()
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("open allowlist: %v", err)
+		t.Fatalf("read allowlist: %v", err)
 	}
-	defer f.Close()
+	sites, residues, problems := parseResidueAllowlist(string(data))
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+	return sites, residues
+}
 
+// parseResidueAllowlist is readResidueAllowlist over the list's text.
+func parseResidueAllowlist(text string) (map[string]int, map[string]bool, []string) {
 	sites := map[string]int{}
 	residues := map[string]bool{}
-	scanner := bufio.NewScanner(f)
-	for line := 1; scanner.Scan(); line++ {
-		text := scanner.Text()
-		if i := strings.Index(text, "#"); i >= 0 {
-			text = text[:i]
-		}
-		fields := strings.Fields(text)
+	var problems []string
+	for i, line := range strings.Split(text, "\n") {
+		body, _, _ := strings.Cut(line, "#")
+		fields := strings.Fields(body)
 		if len(fields) == 0 {
 			continue
 		}
 		if len(fields) != 2 || !strings.Contains(fields[0], ":") || !residueIDPattern.MatchString(fields[1]) {
-			t.Errorf("%s:%d: want \"path:function ID\" with ID R<n> or internal, got %q", residueAllowlist, line, scanner.Text())
+			problems = append(problems, fmt.Sprintf("%s:%d: want \"path:function ID\" with ID R<n> or internal, got %q", residueAllowlist, i+1, line))
 			continue
 		}
 		sites[fields[0]]++
@@ -1808,10 +2226,7 @@ func readResidueAllowlist(t *testing.T, path string) (map[string]int, map[string
 			residues[fields[1]+" "+fields[0]] = true
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("read allowlist: %v", err)
-	}
-	return sites, residues
+	return sites, residues, problems
 }
 
 // diffSiteCounts describes how got differs from want, or returns "".
