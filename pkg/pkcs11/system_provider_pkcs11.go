@@ -23,7 +23,7 @@ type nativeProvider struct{}
 // initialization is per process, and so is a token's login state: every session
 // on a token shares it, so overlapping logins could not tell whose PIN the
 // token accepted. The lock covers all modules because two paths can lead to
-// the same library. It is a channel so that waiting can honour the context.
+// the same library. It is a channel so that waiting can honor the context.
 var loginSlot = make(chan struct{}, 1)
 
 // Open waits for the login in progress, if any. A session it returns holds
