@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -474,7 +475,8 @@ func TestRoundTrip_NetworkFailuresAfterAReply(t *testing.T) {
 // TestRoundTrip_RecordsNewestStatus checks that the retry transport stores
 // every reply in the request's replyRecorder, so that the newest one is known
 // behind the *url.Error of http.Client, also across a redirect, and that the
-// client's error names it once, before that *url.Error.
+// client's error names it once, before the text of that *url.Error or, after a
+// redirect, before the kind of the failure.
 func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
 	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 	for name, tt := range map[string]struct {
@@ -522,12 +524,170 @@ func TestRoundTrip_RecordsNewestStatus(t *testing.T) {
 				if urlErr.Err != netErr {
 					t.Errorf("transport error = %v, want the network error itself", urlErr.Err)
 				}
-				if want := tt.wantText + urlErr.Error(); err.Error() != want {
+				want := tt.wantText + urlErr.Error()
+				if slices.Contains(tt.statuses, http.StatusFound) {
+					want = tt.wantText + "network failure"
+				}
+				if err.Error() != want {
 					t.Errorf("Do() error = %q, want %q", err, want)
 				}
 			})
 		})
 	}
+}
+
+// redirectSecret stands for text of a provider's redirect that no error's text
+// may hold.
+const redirectSecret = "redirect-secret-41c7"
+
+// closedURL returns the URL of a server that refuses connections.
+func closedURL(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	return server.URL
+}
+
+// locationReply answers 302 with location as it is, or without a Location
+// when it is empty.
+func locationReply(location string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if location != "" {
+			w.Header()["Location"] = []string{location}
+		}
+		w.WriteHeader(http.StatusFound)
+	}
+}
+
+// rawReply writes reply to the connection as it is and closes it.
+func rawReply(t *testing.T, reply string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("Hijack() failed: %v", err)
+			return
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte(reply)); err != nil {
+			t.Errorf("Write() failed: %v", err)
+		}
+	}
+}
+
+// brokenRedirects are replies that lead to a failed call, with redirectSecret
+// in the text the provider controls.
+func brokenRedirects(t *testing.T) map[string]struct {
+	reply    http.HandlerFunc
+	want     string // the end of the error's text
+	unusable bool   // a fault of the reply, not a network failure
+	noCause  bool   // net/http returns the reply, not an error
+} {
+	return map[string]struct {
+		reply    http.HandlerFunc
+		want     string
+		unusable bool
+		noCause  bool
+	}{
+		"target that refuses connections": {reply: locationReply(closedURL(t) + "/x?token=" + redirectSecret),
+			want: "last reply: status 302; then: connection refused"},
+		"malformed Location": {reply: locationReply("http://bad host/%zz?token=" + redirectSecret),
+			want: "last reply: status 302; then: unusable redirect", unusable: true},
+		"unsupported scheme": {reply: locationReply("ftp-" + redirectSecret + "://host/x?token=" + redirectSecret),
+			want: "last reply: status 302; then: unusable redirect", unusable: true},
+		"no host": {reply: locationReply("http:///x?token=" + redirectSecret),
+			want: "last reply: status 302; then: unusable redirect", unusable: true},
+		"port out of range": {reply: locationReply("http://127.0.0.1:99999/x?token=" + redirectSecret),
+			want: "last reply: status 302; then: unusable redirect", unusable: true},
+		"too many redirects": {reply: locationReply("?token=" + redirectSecret),
+			want: "last reply: status 302; then: unusable redirect", unusable: true},
+		"no Location": {reply: locationReply(""), want: ": status 302", unusable: true, noCause: true},
+	}
+}
+
+// checkLeavesOutTheRedirect checks that err ends with want, holds no text of
+// the redirect, and keeps the error of http.Client reachable.
+func checkLeavesOutTheRedirect(t *testing.T, err error, want string, noCause bool) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("the call succeeded, want an error")
+	}
+	if strings.Contains(err.Error(), redirectSecret) || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("error = %q, want it to end with %q and without the redirect's text", err, want)
+	}
+	var urlErr *url.Error
+	if !noCause && !errors.As(err, &urlErr) {
+		t.Errorf("error = %v, want the *url.Error reachable", err)
+	}
+}
+
+// TestExchangeToken_BrokenRedirect checks that a token exchange that fails
+// after a redirect leaves the redirect's URL and header out of its error.
+func TestExchangeToken_BrokenRedirect(t *testing.T) {
+	for name, tt := range brokenRedirects(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(tt.reply)
+			defer server.Close()
+			handler := newFlowHandler(&Config{
+				Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+			}, newDefaultHTTPClient(10*time.Second, nil, false))
+
+			_, err := handler.authenticateClientCredentials(context.Background())
+			if !errors.Is(err, ErrTokenExchangeFailed) {
+				t.Errorf("error = %v, want ErrTokenExchangeFailed", err)
+			}
+			checkLeavesOutTheRedirect(t, err, tt.want, tt.noCause)
+			var opErr *net.OpError
+			if !tt.unusable && !errors.As(err, &opErr) {
+				t.Errorf("error = %v, want the *net.OpError reachable", err)
+			}
+		})
+	}
+}
+
+// TestDefaultClient_MalformedReply covers replies that are not valid HTTP:
+// net/http quotes them in its errors, which the text leaves out.
+func TestDefaultClient_MalformedReply(t *testing.T) {
+	const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X\r\n\r\n0\r\n"
+	for name, tt := range map[string]struct{ reply, want string }{
+		"status line": {redirectSecret + "\r\n\r\n", "unrecognized failure"},
+		"header":      {"HTTP/1.1 200 OK\r\n" + redirectSecret + "\r\n\r\n", "unrecognized failure"},
+		"trailer":     {chunked + redirectSecret + "\r\n\r\n", "status 200: reading the reply: unrecognized failure"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(rawReply(t, tt.reply))
+			defer server.Close()
+			handler := newFlowHandler(&Config{
+				Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+			}, newDefaultHTTPClient(10*time.Second, nil, false))
+
+			_, err := handler.authenticateClientCredentials(context.Background())
+			if err == nil || strings.Contains(err.Error(), redirectSecret) || !strings.HasSuffix(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want it to end with %q and without the reply's text", err, tt.want)
+			}
+			quoted := false
+			for cause := err; cause != nil; cause = nextCause(cause) {
+				quoted = quoted || strings.Contains(cause.Error(), redirectSecret)
+			}
+			if !quoted {
+				t.Errorf("error = %v, want the error of net/http reachable by unwrapping", err)
+			}
+		})
+	}
+}
+
+// nextCause unwraps err once; of several causes it takes the last.
+func nextCause(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		return causes[len(causes)-1]
+	}
+	return errors.Unwrap(err)
 }
 
 // roundTripFunc adapts a function to http.RoundTripper.

@@ -120,8 +120,9 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 		// The call failed after the provider had replied: a refusal (4xx) as
 		// the newest reply is not transient, also when a network failure or
 		// the HTTP client's own timeout ended a later attempt or the reading
-		// of that reply.
-		if status := replies.newest(); status >= 400 && status < 500 {
+		// of that reply. A redirect that cannot be followed is a fault of the
+		// reply too.
+		if status := replies.newest(); status >= 400 && status < 500 || replies.unusableRedirect() {
 			return nil, err
 		}
 		return nil, transientUnlessEnded(ctx, err)
@@ -192,6 +193,7 @@ func malformedCompression(resp *http.Response, err error) bool {
 // timeout that no reply came before or whose newest earlier reply was a 5xx,
 // or a 200 reply within the size limit whose plain body breaks off or times
 // out. A 4xx, also one followed by network failures or the client's timeout,
+// a redirect that cannot be followed,
 // an oversized reply (also one whose read failed with its last byte, or one
 // that declares a length above the limit and breaks off before it) and a 200
 // reply with malformed compressed data are not transient. The newest status

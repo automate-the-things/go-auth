@@ -968,6 +968,67 @@ func TestIntrospection_RequiredClaims(t *testing.T) {
 	}
 }
 
+// TestIntrospection_RequiredClaimOmitted checks that an introspection reply
+// without aud or iss, which is otherwise accepted, is refused when that member
+// is required, alone and as the fallback of hybrid validation, and that
+// nothing is cached.
+func TestIntrospection_RequiredClaimOmitted(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	jwksServer := createMockJWKSServer(t, &privateKey.PublicKey)
+	defer jwksServer.Close()
+
+	for _, method := range []ValidationMethod{ValidationIntrospection, ValidationHybrid} {
+		for claim, reply := range map[string]string{
+			"aud": `{"active":true,"sub":"u","iss":"https://issuer.test"}`,
+			"iss": `{"active":true,"sub":"u","aud":"api"}`,
+		} {
+			t.Run(string(method)+"/"+claim, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					statusReply(http.StatusOK, reply)(w, r)
+				}))
+				defer server.Close()
+
+				auth, err := NewAuthenticator(&Config{
+					Provider:     Google(),
+					ClientID:     "test-client",
+					ClientSecret: sealedForTest(t, "test-secret"),
+					Flow:         FlowTokenValidation,
+					Validation: TokenValidationConfig{
+						Method:           method,
+						JWKSURL:          jwksServer.URL,
+						IntrospectionURL: server.URL,
+						Issuer:           "https://issuer.test",
+						Audience:         "api",
+						RequiredClaims:   []string{claim},
+					},
+					Cache: CacheConfig{Enabled: true, MaxSize: 10, TTL: time.Minute},
+				})
+				if err != nil {
+					t.Fatalf("NewAuthenticator() failed: %v", err)
+				}
+				defer auth.Close()
+
+				token := sealedForTest(t, "opaque-token")
+				for range 2 {
+					_, err := auth.ValidateToken(context.Background(), token)
+					if !errors.Is(err, ErrInvalidClaims) || err.Error() != "oauth: invalid claims: status 200: missing required claim "+claim {
+						t.Errorf("ValidateToken() error = %v, want ErrInvalidClaims for %s", err, claim)
+					}
+				}
+				// A cached token would be answered without a second request.
+				if n := requests.Load(); n != 2 {
+					t.Errorf("the introspection endpoint got %d requests, want 2", n)
+				}
+			})
+		}
+	}
+}
+
 func TestIntrospectToken_NetworkError(t *testing.T) {
 	config := &Config{
 		Provider:     Google(),

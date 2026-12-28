@@ -690,19 +690,20 @@ func statusError(sentinel error, status int, body []byte, cut bool) error {
 // so a read that brings the extra byte together with an error still counts
 // as too large; the error then matches errReplyTooLarge and the read's cause.
 // A failed read keeps the status and its cause, so errors.Is finds a context
-// error. What was read is wiped on every error. The caller wipes the result.
+// error; the text names only the kind of the cause, which can quote the reply.
+// What was read is wiped on every error. The caller wipes the result.
 func readReply(sentinel error, status int, r io.Reader) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, maxReply+1))
 	if len(body) > maxReply {
 		enclave.Wipe(body)
 		if err != nil {
-			return nil, fmt.Errorf("%w: status %d: %w; reading the reply: %w", sentinel, status, errReplyTooLarge, err)
+			return nil, fmt.Errorf("%w: status %d: %w; reading the reply: %w", sentinel, status, errReplyTooLarge, redact(err))
 		}
 		return nil, fmt.Errorf("%w: status %d: %w", sentinel, status, errReplyTooLarge)
 	}
 	if err != nil {
 		enclave.Wipe(body)
-		return nil, fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, status, err)
+		return nil, fmt.Errorf("%w: status %d: reading the reply: %w", sentinel, status, redact(err))
 	}
 	return body, nil
 }
