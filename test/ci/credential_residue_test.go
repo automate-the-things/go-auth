@@ -41,12 +41,14 @@ package ci_test
 import (
 	"bufio"
 	"cmp"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -587,6 +589,121 @@ func (t T) WithBytes(fn func([]byte) error) error { return nil }`,
 	}
 }
 
+// TestCredentialResidueScannerHiddenNames holds that a name is counted by what
+// it refers to, not by its spelling: a local declaration that hides a
+// dot-imported helper or the import name of the helper package is no use, and
+// neither is a use of that local name. Selecting the plaintext method by name
+// stays a use on any value.
+func TestCredentialResidueScannerHiddenNames(t *testing.T) {
+	const dot = "import . `github.com/jeremyhahn/go-auth/pkg/internal/credential`\n"
+	const plain = "import `github.com/jeremyhahn/go-auth/pkg/internal/credential`\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  map[string]int
+	}{
+		{name: "dot-imported helper hidden by a local and called through it", files: map[string]string{"a.go": dot + `func F(fallback func(enclaveLike, func(string) error) error) {
+	WithTransientString := fallback
+	_ = WithTransientString
+	_ = WithTransientString(nil, nil)
+}`}, want: map[string]int{}},
+		{name: "dot-imported helper, not hidden", files: map[string]string{"a.go": dot + `func F() {
+	_ = WithTransientString
+	_ = WithTransientString(nil, nil)
+}`}, want: map[string]int{"F": 2}},
+		{name: "helper used before a local declaration of its name", files: map[string]string{"a.go": dot + `func F() {
+	_ = WithBytes(nil, nil)
+	WithBytes := 1
+	_ = WithBytes
+}`}, want: map[string]int{"F": 1}},
+		{name: "hidden in an inner block, used after it", files: map[string]string{"a.go": dot + `func F() {
+	{
+		WithBytes := 1
+		_ = WithBytes
+	}
+	_ = WithBytes(nil, nil)
+}`}, want: map[string]int{"F": 1}},
+		{name: "parameter, named result, range variable and local function of the helper's name", files: map[string]string{"a.go": dot + `func P(WithBytes int) int { return WithBytes }
+func N() (WithTransientString int) { WithTransientString = 1; return WithTransientString }
+func R(xs []int) {
+	for _, WithBytes := range xs {
+		_ = WithBytes
+	}
+}
+func L() {
+	var WithBytes = func() {}
+	WithBytes()
+	type WithTransientString int
+	var _ WithTransientString
+}`}, want: map[string]int{}},
+		{name: "the same without hiding", files: map[string]string{"a.go": dot + `func P(x int) int { _ = WithBytes; return x }
+func N() (y int) { _ = WithTransientString; return y }
+func R(xs []int) {
+	for range xs {
+		_ = WithBytes
+	}
+}
+func L() { WithBytes(nil, nil) }`}, want: map[string]int{"P": 1, "N": 1, "R": 1, "L": 1}},
+		{name: "composite literal with a field key of the helper's name", files: map[string]string{"a.go": dot + `type T struct{ WithBytes int }
+func F() T { return T{WithBytes: 1} }`}, want: map[string]int{}},
+		{name: "map literal with the helper as a key", files: map[string]string{"a.go": dot + `func F() map[any]int { return map[any]int{WithBytes: 1} }`}, want: map[string]int{"F": 1}},
+		{name: "package-level function of the helper's name in another file, no dot import", files: map[string]string{
+			"a.go": `func F() { WithBytes() }`,
+			"b.go": `func WithBytes() {}`,
+		}, want: map[string]int{}},
+		{name: "import name hidden by a local", files: map[string]string{"a.go": plain + `func F(other struct{ WithTransientString func() }) {
+	credential := other
+	credential.WithTransientString()
+	_ = credential.WithTransientString
+}
+var _ = credential.Require`}, want: map[string]int{}},
+		{name: "import name, not hidden", files: map[string]string{"a.go": plain + `func F() {
+	_ = credential.WithTransientString(nil, nil)
+	_ = credential.WithTransientString
+}`}, want: map[string]int{"F": 2}},
+		{name: "hidden import name with a WithBytes method counts once, as the method", files: map[string]string{"a.go": plain + `func F(e enclaveLike) {
+	credential := e
+	_ = credential.WithBytes(nil)
+}
+var _ = credential.Require`}, want: map[string]int{"F": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, src := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("package fixture\n\n"+src+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := collectPlaintextSites(dir)
+			if err != nil {
+				t.Fatalf("scan fixture: %v", err)
+			}
+			want := map[string]int{}
+			for name, n := range tc.want {
+				want[filepath.Base(dir)+"/a.go:"+name] = n
+			}
+			if diff := diffSiteCounts(want, got); diff != "" {
+				t.Errorf("scanner found the wrong sites:\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestCredentialResidueScannerUnjudged holds that a name the scanner cannot
+// judge fails the scan instead of being skipped: here the key of a literal
+// whose type comes from an unresolved package, in a file that dot-imports the
+// helper package.
+func TestCredentialResidueScannerUnjudged(t *testing.T) {
+	dir := t.TempDir()
+	src := "package fixture\n\nimport . `github.com/jeremyhahn/go-auth/pkg/internal/credential`\nimport `example.com/dep`\n\nvar V = dep.Options{WithBytes: 1}\n"
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collectPlaintextSites(dir); err == nil || !strings.Contains(err.Error(), "cannot be resolved") {
+		t.Fatalf("an unjudged name was skipped: %v", err)
+	}
+}
+
 // TestCredentialResidueImportPathUndecodable holds that an import path the
 // scanner cannot decode fails the scan instead of being skipped.
 func TestCredentialResidueImportPathUndecodable(t *testing.T) {
@@ -599,63 +716,65 @@ func TestCredentialResidueImportPathUndecodable(t *testing.T) {
 // collectPlaintextSites returns path:function -> number of plaintext-exposing
 // uses, for every non-test .go file under root. Paths are relative to root's
 // parent, so a scan of <repo>/pkg yields "pkg/...".
+//
+// A name counts by what it refers to, not by its spelling: the files of each
+// package (one directory and package name), of every build, are type-checked
+// together with go/types and an empty importer, so a local or package-level
+// declaration that hides a helper or the helper package's import name is told
+// from the helper. Selecting the plaintext method WithBytes stays by name, on
+// any value: a local variable that hides the import name and has a method
+// WithBytes counts once, as the method.
 func collectPlaintextSites(root string) (map[string]int, error) {
-	sites := map[string]int{}
+	type unit struct {
+		rel     string
+		file    *ast.File
+		helpers helperNames
+	}
+	groups := map[string][]unit{}
 	var importErr error
-	err := walkGoFiles(root, func(rel string, file *ast.File) {
+	fset := token.NewFileSet()
+	err := walkGoFiles(root, fset, func(rel string, file *ast.File) {
 		helpers, err := helperNamesIn(rel, file)
 		if err != nil {
 			importErr = cmp.Or(importErr, err)
 			return
 		}
-		// Every part of a declaration counts: receiver, type parameters,
-		// signature and body of a function; the type and values of a variable
-		// or constant; a type's parameters and definition. A site outside a
-		// body is named by what is declared. Declared names are not uses.
-		for _, decl := range file.Decls {
-			switch decl := decl.(type) {
-			case *ast.FuncDecl:
-				site := rel + ":" + funcName(decl)
-				if decl.Recv != nil {
-					helpers.count(sites, site, decl.Recv)
-				}
-				helpers.count(sites, site, decl.Type)
-				if decl.Body != nil {
-					helpers.count(sites, site, decl.Body)
-				}
-			case *ast.GenDecl:
-				for _, spec := range decl.Specs {
-					switch spec := spec.(type) {
-					case *ast.TypeSpec:
-						if spec.TypeParams != nil {
-							helpers.count(sites, rel+":"+spec.Name.Name, spec.TypeParams)
-						}
-						helpers.count(sites, rel+":"+spec.Name.Name, spec.Type)
-					case *ast.ValueSpec:
-						if spec.Type != nil {
-							helpers.count(sites, rel+":"+spec.Names[0].Name, spec.Type)
-						}
-						for i, value := range spec.Values {
-							// One call can initialize several variables; name the first.
-							name := spec.Names[0]
-							if len(spec.Names) == len(spec.Values) {
-								name = spec.Names[i]
-							}
-							helpers.count(sites, rel+":"+name.Name, value)
-						}
-					}
-				}
-			}
-		}
+		key := path.Dir(rel) + " " + file.Name.Name
+		groups[key] = append(groups[key], unit{rel, file, helpers})
 	})
-	return sites, cmp.Or(err, importErr)
+	if err = cmp.Or(err, importErr); err != nil {
+		return nil, err
+	}
+	sites := map[string]int{}
+	var problems []string
+	for _, key := range slices.Sorted(maps.Keys(groups)) {
+		units := groups[key]
+		var files []*ast.File
+		for _, u := range units {
+			files = append(files, u.file)
+		}
+		info := &types.Info{
+			Defs:  map[*ast.Ident]types.Object{},
+			Uses:  map[*ast.Ident]types.Object{},
+			Types: map[ast.Expr]types.TypeAndValue{},
+		}
+		conf := types.Config{Importer: emptyImporter{}, FakeImportC: true, Error: func(error) {}}
+		pkg, _ := conf.Check(strings.Fields(key)[0], fset, files, info)
+		for _, u := range units {
+			c := &siteCounter{helperNames: u.helpers, info: info, pkg: pkg, rel: u.rel, sites: sites, problems: &problems, literals: map[*ast.KeyValueExpr]types.Type{}}
+			c.declarations(u.file)
+		}
+	}
+	if len(problems) > 0 {
+		return sites, errors.New(strings.Join(problems, "\n"))
+	}
+	return sites, nil
 }
 
 // walkGoFiles parses every non-test .go file under root, whatever its build
 // constraints, and passes it to visit with its path relative to root's parent.
-func walkGoFiles(root string, visit func(rel string, file *ast.File)) error {
+func walkGoFiles(root string, fset *token.FileSet, visit func(rel string, file *ast.File)) error {
 	base := filepath.Dir(root)
-	fset := token.NewFileSet()
 
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -688,6 +807,7 @@ func walkGoFiles(root string, visit func(rel string, file *ast.File)) error {
 type helperNames struct {
 	qualifiers map[string]bool // names the package is imported under
 	bare       bool            // helpers are in scope unqualified
+	dot        bool            // because the file dot-imports the package
 }
 
 // helperNamesIn reads file's imports. The helper package itself uses its
@@ -707,7 +827,7 @@ func helperNamesIn(rel string, file *ast.File) (helperNames, error) {
 		case imp.Name == nil:
 			names.qualifiers[path.Base(helperPackage)] = true
 		case imp.Name.Name == ".":
-			names.bare = true
+			names.bare, names.dot = true, true
 		default:
 			names.qualifiers[imp.Name.Name] = true
 		}
@@ -715,30 +835,163 @@ func helperNamesIn(rel string, file *ast.File) (helperNames, error) {
 	return names, nil
 }
 
-// count adds to sites[site] each use of a plaintext method or helper in node.
-func (h helperNames) count(sites map[string]int, site string, node ast.Node) {
+// siteCounter counts the uses in one file, with its package's resolution.
+type siteCounter struct {
+	helperNames
+	info     *types.Info
+	pkg      *types.Package
+	rel      string
+	sites    map[string]int
+	problems *[]string
+	literals map[*ast.KeyValueExpr]types.Type // the literal each key belongs to
+}
+
+// declarations counts every part of each declaration of the file: receiver,
+// type parameters, signature and body of a function; the type and values of a
+// variable or constant; a type's parameters and definition. A site outside a
+// body is named by what is declared. Declared names are not uses.
+func (c *siteCounter) declarations(file *ast.File) {
+	for _, decl := range file.Decls {
+		switch decl := decl.(type) {
+		case *ast.FuncDecl:
+			site := c.rel + ":" + funcName(decl)
+			if decl.Recv != nil {
+				c.count(site, decl.Recv)
+			}
+			c.count(site, decl.Type)
+			if decl.Body != nil {
+				c.count(site, decl.Body)
+			}
+		case *ast.GenDecl:
+			for _, spec := range decl.Specs {
+				switch spec := spec.(type) {
+				case *ast.TypeSpec:
+					if spec.TypeParams != nil {
+						c.count(c.rel+":"+spec.Name.Name, spec.TypeParams)
+					}
+					c.count(c.rel+":"+spec.Name.Name, spec.Type)
+				case *ast.ValueSpec:
+					if spec.Type != nil {
+						c.count(c.rel+":"+spec.Names[0].Name, spec.Type)
+					}
+					for i, value := range spec.Values {
+						// One call can initialize several variables; name the first.
+						name := spec.Names[0]
+						if len(spec.Names) == len(spec.Values) {
+							name = spec.Names[i]
+						}
+						c.count(c.rel+":"+name.Name, value)
+					}
+				}
+			}
+		}
+	}
+}
+
+// count adds to the site each use of a plaintext method or helper in node.
+func (c *siteCounter) count(site string, node ast.Node) {
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
-			pkg, _ := n.X.(*ast.Ident)
-			if n.Sel.Name == plaintextMethod ||
-				(pkg != nil && h.qualifiers[pkg.Name] && plaintextHelpers[n.Sel.Name]) {
-				sites[site]++
+			if n.Sel.Name == plaintextMethod || (plaintextHelpers[n.Sel.Name] && c.helperPackage(n.X)) {
+				c.sites[site]++
 			}
 			// Only the operand: the selected name is not a bare identifier.
-			h.count(sites, site, n.X)
+			c.count(site, n.X)
 			return false
 		case *ast.Field:
 			// A field's or parameter's names are declared, not used.
-			h.count(sites, site, n.Type)
+			c.count(site, n.Type)
 			return false
+		case *ast.CompositeLit:
+			for _, elt := range n.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					c.literals[kv] = c.info.TypeOf(n)
+				}
+			}
+		case *ast.KeyValueExpr:
+			// The key of a struct literal is a field name, not a use; the key
+			// of a map literal is an expression. The literal's type tells.
+			id, ok := n.Key.(*ast.Ident)
+			if !ok {
+				break
+			}
+			switch kind := c.literalKind(n).(type) {
+			case *types.Map:
+			case *types.Struct:
+				c.count(site, n.Value)
+				return false
+			default:
+				if kind == nil && c.bare && plaintextHelpers[id.Name] {
+					c.problem(id, "a key of a literal whose type cannot be resolved")
+				}
+				c.count(site, n.Value)
+				return false
+			}
 		case *ast.Ident:
-			if h.bare && plaintextHelpers[n.Name] {
-				sites[site]++
+			if c.bare && plaintextHelpers[n.Name] && c.helper(n) {
+				c.sites[site]++
 			}
 		}
 		return true
 	})
+}
+
+// helper reports whether a bare name refers to a helper. A declared name does
+// not. In a file that dot-imports the helper package, the empty importer gives
+// that package no names, so a reference to a helper resolves to nothing, and a
+// name that resolves to an object is a declaration of this package hiding it.
+// In the helper package, the name must resolve to its package-level function.
+func (c *siteCounter) helper(id *ast.Ident) bool {
+	if _, declared := c.info.Defs[id]; declared {
+		return false
+	}
+	obj, ok := c.info.Uses[id]
+	switch {
+	case !ok && c.dot:
+		return true
+	case !ok:
+		c.problem(id, "a name that does not resolve")
+		return false
+	}
+	_, isFunc := obj.(*types.Func)
+	return isFunc && !c.dot && obj.Parent() == c.pkg.Scope()
+}
+
+// helperPackage reports whether x is the import name of the helper package,
+// and not a local declaration that hides it.
+func (c *siteCounter) helperPackage(x ast.Expr) bool {
+	id, ok := x.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	switch obj := c.info.Uses[id].(type) {
+	case *types.PkgName:
+		return strings.HasSuffix(obj.Imported().Path(), "/"+helperPackage)
+	case nil:
+		if c.qualifiers[id.Name] {
+			c.problem(id, "an import name that does not resolve")
+		}
+	}
+	return false
+}
+
+// literalKind is the underlying type of the composite literal kv belongs to,
+// through a pointer, or nil when it cannot be resolved.
+func (c *siteCounter) literalKind(kv *ast.KeyValueExpr) types.Type {
+	t := c.literals[kv]
+	if t == nil || t == types.Typ[types.Invalid] {
+		return nil
+	}
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	return t.Underlying()
+}
+
+// problem records a name the scan cannot judge: it fails the scan.
+func (c *siteCounter) problem(id *ast.Ident, what string) {
+	*c.problems = append(*c.problems, fmt.Sprintf("%s: %s: %s", c.rel, id.Name, what))
 }
 
 // registerRow is one row of the residue register's table.
