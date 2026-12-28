@@ -951,6 +951,176 @@ func TestStringCredentialScannerSilentArgs(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerShownCallbackArgs holds that the type arguments
+// of a callback type are walked also when its signature shows a string: the
+// signature's keys name the instantiated type, and the definition of a type of
+// root among the arguments is the entry that changes with it.
+func TestStringCredentialScannerShownCallbackArgs(t *testing.T) {
+	scan := func(src string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": src}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	for _, decl := range []string{
+		"type hook[T any] = func(user string)\n\nfunc Register(h hook[secret]) {}",
+		"type hook[T any] = func(user string)\n\nvar Public hook[secret]",
+		"type hook[T any] = func(user string)\n\ntype Public = hook[secret]",
+		"type hook[T any] = func(user string)\n\ntype Public hook[secret]",
+		"type hook[T any] = func(user string)\n\nfunc Make() hook[secret] { return nil }",
+		"type hook0[T any] = func(user string)\n\ntype hook[T any] = hook0[T]\n\nfunc Register(h hook[secret]) {}",
+		"type hook0[T any] = func(user string)\n\ntype hook = hook0[secret]\n\nfunc Register(h hook) {}",
+		"type hook0[T any] = func(user string)\n\ntype hook = hook0[secret]\n\nvar Public hook",
+		"type hook0[T any] = func()\n\ntype hook = hook0[secret]\n\nfunc Register(h hook) {}",
+		"type Hook[T any] func(user string)\n\nfunc Register(h Hook[secret]) {}",
+		"type Hook[T any] func(user string)\n\nvar Public Hook[secret]",
+		"type Hook[T any] func(user string)\n\ntype Public = Hook[secret]",
+	} {
+		t.Run(decl, func(t *testing.T) {
+			before := scan("package g\n\ntype secret int\n\n" + decl + "\n")
+			after := scan("package g\n\ntype secret string\n\n" + decl + "\n")
+			if diffSiteCounts(before, after) == "" {
+				t.Errorf("secret became a string, the entries did not change: %v", after)
+			}
+		})
+	}
+}
+
+// TestStringCredentialScannerWrappers composes wrappers around a leaf type, to
+// depth two, in each kind of exported declaration, and holds that changing the
+// leaf from int to string changes the entries of every one. Each declaration
+// has its own leaf and helper types, named with its number, so an entry is
+// its declaration's when it names that number. The rules that leave a
+// combination out are those of Go: a map key must be comparable. No
+// combination is out of scope by the scan's rules: none puts the leaf in a
+// plain field of a named struct or inside a dependency's type.
+func TestStringCredentialScannerWrappers(t *testing.T) {
+	type wrapper struct {
+		name string
+		// wrap returns the type around inner, and a declaration it needs,
+		// named with id.
+		wrap func(inner, id string) (string, string)
+		// key: the wrapper is a map key, valid only around a comparable type.
+		key bool
+		// comparable reports whether the wrapped type is comparable when
+		// inner is.
+		comparable func(inner bool) bool
+	}
+	same := func(c bool) bool { return c }
+	never := func(bool) bool { return false }
+	always := func(bool) bool { return true }
+	plain := func(format string) func(string, string) (string, string) {
+		return func(inner, _ string) (string, string) { return fmt.Sprintf(format, inner), "" }
+	}
+	wrappers := []wrapper{
+		{"slice", plain("[]%s"), false, never},
+		{"map key", plain("map[%s]int"), true, never},
+		{"map value", plain("map[int]%s"), false, never},
+		{"pointer", plain("*%s"), false, always},
+		{"channel", plain("chan %s"), false, always},
+		{"generic struct argument", plain("Box[%s]"), false, same},
+		{"generic callback argument", plain("Hook[%s]"), false, never},
+		{"generic callback argument, a string in its signature", plain("HookS[%s]"), false, never},
+		{"generic alias of a callback", plain("AHook[%s]"), false, never},
+		{"generic alias of a callback, a string in its signature", plain("AHookS[%s]"), false, never},
+		{"alias", func(inner, id string) (string, string) { return "a" + id, "type a" + id + " = " + inner }, false, same},
+		{"defined container", func(inner, id string) (string, string) { return "d" + id, "type d" + id + " []" + inner }, false, never},
+		{"embedded generic type", plain("struct{ R[%s] }"), false, always},
+		{"function parameter", plain("func(%s)"), false, never},
+		{"function result", plain("func() %s"), false, never},
+	}
+	kinds := []struct {
+		name string
+		decl func(typ, n string) string
+	}{
+		{"function", func(typ, n string) string { return "func F_" + n + "(p " + typ + ") {}" }},
+		{"method", func(typ, n string) string { return "func (Recv) M_" + n + "(p " + typ + ") {}" }},
+		{"variable", func(typ, n string) string { return "var V_" + n + " " + typ }},
+		{"type", func(typ, n string) string { return "type T_" + n + " " + typ }},
+		{"alias", func(typ, n string) string { return "type A_" + n + " = " + typ }},
+		{"constraint", func(typ, n string) string { return "func C_" + n + "[P interface{ " + typ + " }]() {}" }},
+	}
+	var chains [][]wrapper // innermost first
+	for _, w := range wrappers {
+		chains = append(chains, []wrapper{w})
+		for _, outer := range wrappers {
+			chains = append(chains, []wrapper{w, outer})
+		}
+	}
+	var body strings.Builder
+	var names []string
+	for _, chain := range chains {
+		for _, kind := range kinds {
+			n := fmt.Sprint(len(names))
+			typ, comparable, valid := "s_"+n, true, true
+			var helpers []string
+			for level, w := range chain {
+				if w.key && !comparable {
+					valid = false // not Go: a map key must be comparable
+					break
+				}
+				var helper string
+				typ, helper = w.wrap(typ, fmt.Sprintf("%d_%s", level+1, n))
+				comparable = w.comparable(comparable)
+				if helper != "" {
+					helpers = append(helpers, helper)
+				}
+			}
+			if !valid {
+				continue
+			}
+			var label []string
+			for _, w := range chain {
+				label = append(label, w.name)
+			}
+			names = append(names, kind.name+" of "+strings.Join(label, " in "))
+			fmt.Fprintf(&body, "type s_%s %%[1]s\n\n", n)
+			for _, h := range helpers {
+				body.WriteString(h + "\n\n")
+			}
+			body.WriteString(kind.decl(typ, n) + "\n\n")
+		}
+	}
+	const shared = "package g\n\ntype Box[T any] struct{ V T }\n\ntype Hook[T any] func()\n\n" +
+		"type HookS[T any] func(user string)\n\ntype AHook[T any] = func()\n\n" +
+		"type AHookS[T any] = func(user string)\n\ntype R[T any] struct{}\n\ntype Recv struct{}\n\n"
+	scan := func(leaf string) map[string]int {
+		t.Helper()
+		got, err := collectStringSignatures(writeModule(t, map[string]string{"g/g.go": shared + fmt.Sprintf(body.String(), leaf)}))
+		if err != nil {
+			t.Fatalf("scan fixture: %v", err)
+		}
+		return got
+	}
+	// of returns the entries that name declaration n.
+	of := func(entries map[string]int, n string) map[string]int {
+		mine := map[string]int{}
+		for key, count := range entries {
+			for rest := key; ; {
+				i := strings.Index(rest, "_"+n)
+				if i < 0 {
+					break
+				}
+				rest = rest[i+1+len(n):]
+				if rest == "" || rest[0] < '0' || rest[0] > '9' {
+					mine[key] = count
+					break
+				}
+			}
+		}
+		return mine
+	}
+	before, after := scan("int"), scan("string")
+	for i, name := range names {
+		n := fmt.Sprint(i)
+		if diffSiteCounts(of(before, n), of(after, n)) == "" {
+			t.Errorf("%s (s_%s): the leaf became a string, its entries did not change", name, n)
+		}
+	}
+}
+
 // TestStringCredentialScannerPlainFields holds the boundary of the embedded
 // types: the type of a plain field is out of scope, so a string in its type
 // arguments gives no entry.
@@ -1727,7 +1897,7 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 			// type's basic underlying type does not show. The string its type
 			// is built from is the type's entry, which define makes here.
 			s.hasString(obj.Type(), map[types.Type]bool{})
-			if s.typeArgs(types.Unalias(obj.Type())) {
+			if s.typeArgs(obj.Type()) {
 				s.found[s.at+" value "+types.TypeString(obj.Type(), s.qualifier)]++
 			}
 		case *types.TypeName:
@@ -1743,6 +1913,9 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				s.hasString(obj.Type(), map[types.Type]bool{})
 			} else if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
 				s.reach(obj.Type())
+				// An alias's type arguments, along its chain: what its
+				// signature cannot show. A defined type's are walked below.
+				s.typeArgs(obj.Type())
 				at := s.at
 				if a, ok := obj.Type().(*types.Alias); ok {
 					// An alias names what it stands for, as a callback does.
@@ -1764,7 +1937,10 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 				// = func(), has its own entry when only its type arguments
 				// hold the string.
 				if sig, _ := t.Underlying().(*types.Signature); sig == nil || !s.asks(sig) {
-					// The alias's own entry, which defineAlias makes.
+					// The alias's own entry, which defineAlias makes. The
+					// answer gates only the entry: the type arguments along
+					// the alias's chain are walked above whatever it is, and
+					// the signature by its record.
 					s.hasString(obj.Type(), map[types.Type]bool{})
 				}
 				if anonymousStruct(t) {
@@ -1780,7 +1956,7 @@ func (s *signatureScan) addPackage(pkg *types.Package) {
 					// are walked, as a parameter's are, and when one is built
 					// from string, what it is declared as is an entry, since
 					// neither the methods nor the signature name it.
-					if s.typeArgs(types.Unalias(s.rhs[obj])) {
+					if s.typeArgs(s.rhs[obj]) {
 						s.hasString(s.rhs[obj], map[types.Type]bool{}) // an alias's entry
 						s.found[s.at+" type "+types.TypeString(s.rhs[obj], s.qualifier)] = 1
 					}
@@ -1846,15 +2022,15 @@ func (s *signatureScan) embeds(key string, t types.Type, path string, seen map[s
 		}
 	}
 	for _, e := range embedded {
-		x := types.Unalias(e)
-		if p, ok := x.(*types.Pointer); ok {
-			x = types.Unalias(p.Elem())
+		x := e
+		if p, ok := types.Unalias(x).(*types.Pointer); ok {
+			x = p.Elem()
 		}
 		step := path + types.TypeString(e, s.qualifier)
 		if s.typeArgs(x) {
 			s.found[key+" embeds "+step] = 1
 		}
-		n, ok := x.(*types.Named)
+		n, ok := types.Unalias(x).(*types.Named)
 		if !ok || !s.inRoot(n.Obj()) || seen[types.TypeString(n, nil)] {
 			continue
 		}
@@ -1863,37 +2039,50 @@ func (s *signatureScan) embeds(key string, t types.Type, path string, seen map[s
 	}
 }
 
-// typeArgs walks the type arguments of t, a named type or an alias, as
-// hasString walks a parameter's, and reports whether one is built from string.
+// typeArgs walks the type arguments of t, as hasString walks a parameter's:
+// those of each alias in a chain of aliases and of the named type it ends at.
+// It reports whether one is built from string. It is the one place that walks
+// a type's arguments for the callers that do not walk the whole type, and it
+// walks them whatever the answer of the caller is.
 func (s *signatureScan) typeArgs(t types.Type) bool {
-	var args *types.TypeList
-	switch t := t.(type) {
-	case *types.Named:
-		args = t.TypeArgs()
-	case *types.Alias:
-		args = t.TypeArgs()
-	}
 	found := false
-	for i := range args.Len() {
-		if s.hasString(args.At(i), map[types.Type]bool{}) {
-			found = true
+	walk := func(args *types.TypeList) {
+		for i := range args.Len() {
+			if s.hasString(args.At(i), map[types.Type]bool{}) {
+				found = true
+			}
 		}
 	}
-	return found
+	for {
+		switch x := t.(type) {
+		case *types.Alias:
+			walk(x.TypeArgs())
+			t = x.Rhs()
+			continue
+		case *types.Named:
+			walk(x.TypeArgs())
+		}
+		return found
+	}
 }
 
 // silentString reports whether a callback type t is built from string only
 // where its signature does not show it: in its type arguments, as Hook[string]
 // for type Hook[T any] func(). Its instantiated type is then the entry. When
 // the signature shows a string, its keys name the instantiated type already,
-// so a changed type argument is a new entry without a second listing.
+// so a changed type argument is a new entry without a second listing: the
+// definition of a type of root among the arguments, which the walk makes.
 func (s *signatureScan) silentString(t types.Type, sig *types.Signature) bool {
-	// The signature is only asked, quietly: walking it would define the named
-	// callbacks in it, which the signature's own keys name already.
-	return !s.asks(sig) && s.hasString(t, map[types.Type]bool{})
+	// The type arguments are walked first and always; the signature is only
+	// asked, quietly: walking it would define the named callbacks in it,
+	// which the signature's own keys name already.
+	held := s.typeArgs(t)
+	return held && !s.asks(sig)
 }
 
-// asks is hasString without its entries: it defines and reaches nothing.
+// asks is hasString without its entries: it defines and reaches nothing. Its
+// answer decides only whether an entry is made, never whether a type is
+// walked.
 func (s *signatureScan) asks(t types.Type) bool {
 	quiet := s.quiet
 	s.quiet = true
@@ -2216,6 +2405,11 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 			args = append(args, t.TypeArgs().At(i))
 		}
 		found := some(args...)
+		if rhs, ok := t.Rhs().(*types.Alias); ok {
+			// The type arguments of the next alias in the chain, which
+			// what the chain ends at does not show.
+			found = some(rhs) || found
+		}
 		return some(types.Unalias(t)) || found
 	case *types.Named:
 		if seen[t] {
