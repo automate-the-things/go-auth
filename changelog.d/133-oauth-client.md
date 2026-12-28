@@ -26,21 +26,25 @@
   `email_verified` from a provider that omits it now see the token refused
   ([#133]).
 - `pkg/oauth`: when the cached discovery document has expired, it stands in
-  for a failed fetch only after a network failure or a 5xx. A 4xx, also one
-  followed by network failures on the retries or by the HTTP client's own
-  timeout (`Config.Timeout`) while a retry or the 4xx reply itself is read
-  (the newest reply decides, across redirects too), a 200 reply that carries
-  an `error`, an invalid, undecodable or oversized document (also one whose
-  connection breaks after more than 1 MiB, or that declares a longer length
-  and breaks off before it), a 200 reply whose
-  gzip data cannot be decoded (a bad header or checksum, corrupt deflate data,
-  or a gzip stream that ends early, which cannot be told apart from a broken
+  for a failed fetch only after a known failure of the connection (refused
+  or broken, a host name that cannot be resolved, a timeout, or a TLS
+  failure) or a 5xx; any other failure reaches the callers of `GetUserInfo`
+  and `ValidateIDToken`. Among them: a 4xx or a reply that is not valid HTTP
+  (a malformed status line or header, or headers above the transport's
+  limit), also one followed by network failures on the retries or by the
+  HTTP client's own timeout (`Config.Timeout`) while a retry or the 4xx
+  reply itself is read (the newest reply decides, across redirects too), a
+  200 reply that carries an `error`, an invalid, undecodable or oversized
+  document (also one whose connection breaks after more than 1 MiB, or that
+  declares a longer length and breaks off before it), a 200 reply whose gzip
+  data cannot be decoded (a bad header or checksum, corrupt deflate data, or
+  a gzip stream that ends early, which cannot be told apart from a broken
   connection), a redirect that cannot be followed (no `Location` or a
   malformed one, a target that is not an http or https URL with a host and a
-  valid port, or too many redirects), and a context that was canceled or ran out of time now reach
-  the callers of `GetUserInfo` and `ValidateIDToken`. A plain reply whose
-  connection breaks still counts as a network failure, and so does a redirect
-  to a valid target that cannot be reached ([#133]).
+  valid port, or too many redirects), and a context that was canceled or ran
+  out of time. A plain reply whose connection breaks still counts as a
+  network failure, and so does a redirect to a valid target that cannot be
+  reached ([#133]).
 - `pkg/oauth`: a token, introspection, userinfo or discovery reply longer
   than 1 MiB is refused without being parsed. The error matches the
   endpoint's error (`ErrTokenExchangeFailed`, `ErrIntrospectionFailed`,

@@ -128,6 +128,10 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			// Recorded before the reply is drained or returned, so that a
 			// timeout while its body is read does not lose its status.
 			recordReply(ctx, resp.StatusCode, fmt.Sprintf("status %d", resp.StatusCode))
+		} else if err != nil && ctx.Err() == nil && !transportFailure(err) {
+			// Not a failure of the connection: the provider sent bytes that
+			// are not a valid HTTP reply.
+			recordMalformed(ctx)
 		}
 		if err == nil && !shouldRetry(resp) {
 			return resp, nil
@@ -211,7 +215,7 @@ func (e *redactedError) Unwrap() error { return e.err }
 
 // redact gives err a text that names only the kind of its failure.
 func redact(err error) error {
-	kind, _ := failureKind(err)
+	kind, _, _ := failureKind(err)
 	return &redactedError{text: kind, err: err}
 }
 
@@ -220,7 +224,7 @@ func redact(err error) error {
 // connection. Any other, such as one that quotes a malformed reply, is
 // replaced by the request's method and URL and the kind of failure.
 func redactUnlessLocal(err error) error {
-	kind, local := failureKind(err)
+	kind, local, _ := failureKind(err)
 	if local {
 		return err
 	}
@@ -233,8 +237,11 @@ func redactUnlessLocal(err error) error {
 
 // failureKind describes the kind of a failed request or read in fixed words.
 // local reports whether the text of err, apart from a redirect's URL, is known
-// to hold nothing of a reply.
-func failureKind(err error) (kind string, local bool) {
+// to hold nothing of a reply. transport reports whether err is a known failure
+// of the connection: refused or broken, a host name that cannot be resolved, a
+// timeout or a TLS failure. A reply that is not valid HTTP, such as a malformed
+// status line or header, gives an error that is neither.
+func failureKind(err error) (kind string, local, transport bool) {
 	var (
 		netErr  net.Error
 		dnsErr  *net.DNSError
@@ -246,24 +253,31 @@ func failureKind(err error) (kind string, local bool) {
 	isOp := errors.As(err, &opErr)
 	switch {
 	case errors.Is(err, context.Canceled):
-		return "context canceled", true
+		return "context canceled", true, false
 	case errors.As(err, &netErr) && netErr.Timeout():
 		// The timeout of http.Client copies the text of the error it replaces.
-		return "timeout", isOp
+		return "timeout", isOp, true
 	case errors.As(err, &dnsErr):
-		return "the host name cannot be resolved", true
+		return "the host name cannot be resolved", true, true
 	case errors.Is(err, syscall.ECONNREFUSED):
-		return "connection refused", true
+		return "connection refused", true, true
 	case errors.As(err, &certErr), errors.As(err, &tlsErr), errors.Is(err, http.ErrSchemeMismatch):
-		return "TLS failure", true
+		return "TLS failure", true, true
 	case isOp:
-		return "network failure", true
+		return "network failure", true, true
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "the connection ended early", true
+		return "the connection ended early", true, true
 	case errors.Is(err, gzip.ErrHeader), errors.Is(err, gzip.ErrChecksum), errors.As(err, &corrupt):
-		return "corrupt compressed data", true
+		return "corrupt compressed data", true, false
 	}
-	return "unrecognized failure", false
+	return "unrecognized failure", false, false
+}
+
+// transportFailure reports whether err is a known failure of the connection,
+// as failureKind describes it.
+func transportFailure(err error) bool {
+	_, _, transport := failureKind(err)
+	return transport
 }
 
 // unusableRedirectText is the text of a failed call whose newest reply is a
@@ -295,6 +309,7 @@ type replyRecorder struct {
 	description string
 	redirected  bool // a redirect was among the replies
 	unfollowed  bool // the newest reply is a redirect that led to no request
+	malformed   bool // the newest reply is not valid HTTP
 }
 
 // replyRecorderKey is the context key of a replyRecorder.
@@ -314,6 +329,7 @@ func recordReply(ctx context.Context, status int, description string) {
 		rec.status = status
 		rec.description = description
 		rec.unfollowed = status >= 300 && status < 400
+		rec.malformed = false
 		rec.redirected = rec.redirected || rec.unfollowed
 		rec.mu.Unlock()
 	}
@@ -325,6 +341,16 @@ func recordFollowed(ctx context.Context) {
 	if rec, ok := ctx.Value(replyRecorderKey{}).(*replyRecorder); ok {
 		rec.mu.Lock()
 		rec.unfollowed = false
+		rec.mu.Unlock()
+	}
+}
+
+// recordMalformed notes in the replyRecorder of ctx, if any, that the newest
+// reply is not valid HTTP. It is a reply, so it decides as a 4xx does.
+func recordMalformed(ctx context.Context) {
+	if rec, ok := ctx.Value(replyRecorderKey{}).(*replyRecorder); ok {
+		rec.mu.Lock()
+		rec.malformed = true
 		rec.mu.Unlock()
 	}
 }
@@ -355,6 +381,15 @@ func (r *replyRecorder) unusableRedirect() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.unfollowed
+}
+
+// malformedReply reports, for a request that failed, whether the newest reply
+// is not valid HTTP, also when network failures or the HTTP client's own
+// timeout ended the later attempts.
+func (r *replyRecorder) malformedReply() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.malformed
 }
 
 // newest returns the status of the newest recorded reply, or 0 when none was

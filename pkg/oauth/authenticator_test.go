@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,8 +298,10 @@ func expiredDiscovery(t *testing.T, auth *Authenticator, issuer, userInfo string
 
 // TestDiscoveryExpiredCache covers a discovery fetch that fails while the
 // cached document has expired. An explicit provider error, a 4xx as the
-// newest reply before network failures, an oversized reply and an ended
-// context reach the callers of GetUserInfo and ValidateIDToken; a network
+// newest reply before network failures, an oversized, undecodable or invalid
+// document and an ended context reach the callers of GetUserInfo and
+// ValidateIDToken, and the expired document's userinfo endpoint gets no
+// request; a network
 // failure and a 5xx, also as the newest reply before network failures, still
 // fall back to the stale document.
 func TestDiscoveryExpiredCache(t *testing.T) {
@@ -359,6 +362,14 @@ func TestDiscoveryExpiredCache(t *testing.T) {
 			statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`),
 			statusReply(http.StatusTooManyRequests, `{"error":"temporarily_unavailable"}`), hangUp(t)},
 			want: []error{ErrOIDCDiscoveryFailed}},
+		"200 reply with malformed JSON": {discovery: statusReply(http.StatusOK, `{"issuer":`),
+			want: []error{ErrOIDCDiscoveryFailed, errUndecodableReply}},
+		"200 reply without jwks_uri": {discovery: func(w http.ResponseWriter, r *http.Request) {
+			issuer := "http://" + r.Host
+			statusReply(http.StatusOK, `{"issuer":"`+issuer+`","authorization_endpoint":"`+issuer+`/authorize",`+
+				`"token_endpoint":"`+issuer+`/token","response_types_supported":["code"],`+
+				`"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["RS256"]}`)(w, r)
+		}, want: []error{ErrOIDCInvalidDiscovery}}, // ValidateIDToken adds ErrOIDCDiscoveryFailed
 		"oversized 200 reply": {discovery: statusReply(http.StatusOK, `{"pad":"`+strings.Repeat("a", maxReply)+`"}`),
 			want: []error{ErrOIDCDiscoveryFailed, errReplyTooLarge}},
 		"network failure": {discovery: func(w http.ResponseWriter, r *http.Request) {
@@ -377,8 +388,14 @@ func TestDiscoveryExpiredCache(t *testing.T) {
 				if tt.sequence != nil {
 					discovery = replySequence(tt.sequence...) // one count per subtest
 				}
+				var requests atomic.Int32
+				userInfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
+				}))
+				defer userInfo.Close()
 				auth, issuer := discoveryAuthenticator(t, discovery)
-				expiredDiscovery(t, auth, issuer, issuer+"/userinfo")
+				expiredDiscovery(t, auth, issuer, userInfo.URL)
 				ctx, cancel := context.Background(), context.CancelFunc(func() {})
 				if tt.context != nil {
 					ctx, cancel = tt.context()
@@ -401,6 +418,9 @@ func TestDiscoveryExpiredCache(t *testing.T) {
 				}
 				if tt.wantText != "" && (err == nil || !strings.HasSuffix(err.Error(), tt.wantText)) {
 					t.Errorf("%s() error = %v, want it to end with %q", callName, err, tt.wantText)
+				}
+				if n := requests.Load(); n != 0 {
+					t.Errorf("the expired document's userinfo endpoint got %d requests, want none", n)
 				}
 			})
 		}
