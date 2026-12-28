@@ -95,14 +95,18 @@ func (v *oidcValidator) validateIDTokenString(ctx context.Context, idToken strin
 		return nil, fmt.Errorf("%w: %w", ErrOIDCDiscoveryFailed, err)
 	}
 
-	// Validate JWT signature and standard claims
-	_, err = v.baseValidator.validateJWTString(ctx, idToken)
+	// Validate JWT signature and standard claims. One snapshot of the key set
+	// serves both checks, so a Close between them cannot take it away.
+	jwks, err := v.baseValidator.keySet()
+	if err == nil {
+		_, err = v.baseValidator.validateJWTWith(jwks, idToken)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrOIDCInvalidIDToken, err)
 	}
 
 	// Parse OIDC-specific claims
-	jwtToken, err := parseVerifiedIDToken(idToken, v.baseValidator.jwks.Keyfunc)
+	jwtToken, err := parseVerifiedIDToken(idToken, jwks.Keyfunc)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrOIDCInvalidIDToken, err)
 	}

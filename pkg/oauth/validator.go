@@ -108,6 +108,17 @@ func (v *tokenValidator) validateJWT(ctx context.Context, token enclave.ByteAcce
 // boundary: tokenString is the residue copy validateJWT and the OIDC validator
 // make for golang-jwt, and must not be taken from anywhere else.
 func (v *tokenValidator) validateJWTString(ctx context.Context, tokenString string) (*TokenClaims, error) {
+	jwks, err := v.keySet()
+	if err != nil {
+		return nil, err
+	}
+	return v.validateJWTWith(jwks, tokenString)
+}
+
+// keySet returns the key set as it is now. A Close that comes later does not
+// change the returned value, so a caller that needs the key set more than once
+// takes it once; after Close the key set is gone and keySet fails.
+func (v *tokenValidator) keySet() (keyfunc.Keyfunc, error) {
 	v.jwksMu.RLock()
 	jwks := v.jwks
 	v.jwksMu.RUnlock()
@@ -115,7 +126,11 @@ func (v *tokenValidator) validateJWTString(ctx context.Context, tokenString stri
 	if jwks == nil {
 		return nil, fmt.Errorf("%w: jwks not initialized", ErrJWKSFetchFailed)
 	}
+	return jwks, nil
+}
 
+// validateJWTWith validates a JWT with the key set jwks, taken by keySet.
+func (v *tokenValidator) validateJWTWith(jwks keyfunc.Keyfunc, tokenString string) (*TokenClaims, error) {
 	// Parse and validate the JWT
 	token, err := jwt.Parse(tokenString, jwks.Keyfunc, jwt.WithValidMethods(asymmetricJWTAlgorithms))
 
