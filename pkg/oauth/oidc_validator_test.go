@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -356,8 +357,8 @@ func TestOIDCValidator_ValidateTimeClaims(t *testing.T) {
 		}
 
 		err := validator.validateTimeClaims(claims)
-		if err == nil {
-			t.Error("validateTimeClaims() should error on expired token")
+		if !errors.Is(err, ErrOIDCInvalidIDToken) || !errors.Is(err, ErrExpiredToken) {
+			t.Errorf("validateTimeClaims() = %v, want ErrOIDCInvalidIDToken and ErrExpiredToken", err)
 		}
 	})
 

@@ -498,6 +498,19 @@ Validation: oauth.TokenValidationConfig{
 }
 ```
 
+`exp` and `nbf` are compared with the clock when the token carries them, with
+`Validation.ClockSkew` as the tolerance. A token whose `exp` is further in the
+past returns `ErrExpiredToken`; one whose `nbf` is further in the future
+returns `ErrInvalidToken`. A token without `exp` is accepted unless
+`RequiredClaims` lists it.
+
+`ValidateIDToken` applies the same tolerance to `exp`, `nbf` and `iat` of an ID
+token. Each refusal matches `ErrOIDCInvalidIDToken`, and that of an expired
+token matches `ErrExpiredToken` too. With `OIDC.MaxAge` above 0 the ID token
+must also carry `auth_time`: without it the error is `ErrOIDCInvalidIDToken`,
+and `ErrOIDCAuthTimeTooOld` when the authentication is older than `MaxAge` plus
+the tolerance.
+
 ### Introspection (Remote)
 
 Remote validation via OAuth introspection endpoint:
@@ -508,6 +521,14 @@ Validation: oauth.TokenValidationConfig{
     IntrospectionURL: "https://provider.com/introspect",
 }
 ```
+
+The provider's `"active": true` is not enough: `exp` and `nbf` of the reply are
+compared with the clock too, with `Validation.ClockSkew` as the tolerance. An
+expired reply returns `ErrExpiredToken` and one that is not yet valid
+`ErrInvalidToken`; the text names status 200, and neither matches
+`ErrIntrospectionFailed`. Both members are optional (RFC 7662), so a reply
+without them is accepted, and `null` counts as absent; an `exp` of 0 is an
+expired one. Add `exp` to `RequiredClaims` to refuse a reply without it.
 
 ### Hybrid Validation
 
@@ -520,6 +541,11 @@ Validation: oauth.TokenValidationConfig{
     IntrospectionURL: "https://provider.com/introspect",
 }
 ```
+
+A JWT that is refused locally, an expired one included, goes to introspection
+when `IntrospectionURL` is set. The reply then decides, by its own `exp` and
+`nbf` and with the errors of introspection. Without an `IntrospectionURL` the
+error of the JWT is returned.
 
 ## Token Caching
 
@@ -603,8 +629,9 @@ err := service.Login(ctx, api.LoginRequest{
 - `InsecureSkipVerify`: Disable TLS verification (not recommended)
 - `Validation.Issuer`: Expected token issuer
 - `Validation.Audience`: Expected token audience
-- `Validation.ClockSkew`: Time tolerance (default: 60s)
+- `Validation.ClockSkew`: Tolerance for every comparison of a token's times with the clock: JWT, ID token, introspection reply and cached token (default: 60s)
 - `Validation.RequiredClaims`: Claims that must be present
+- `OIDC.MaxAge`: Maximum age of the authentication in seconds, sent as `max_age`; above 0 the ID token must carry `auth_time` (default: 0, no limit)
 
 ### Configuration Defaults
 

@@ -131,7 +131,7 @@ func TestIDTokenParseRefusesSymmetricAndUnsignedAlgorithms(t *testing.T) {
 	}
 
 	for name, token := range map[string]string{"HS256": hs256, "none": unsigned} {
-		if _, err := parseVerifiedIDToken(token, permissive); err == nil {
+		if _, err := parseVerifiedJWT(token, permissive, 0); err == nil {
 			t.Errorf("an ID token signed with %s was accepted", name)
 		}
 	}

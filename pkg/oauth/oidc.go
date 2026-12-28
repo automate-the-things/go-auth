@@ -36,7 +36,9 @@ type OIDCConfig struct {
 	ValidateAtHash bool
 
 	// MaxAge is the maximum authentication age in seconds.
-	// If set and auth_time + max_age < now, authentication is considered stale.
+	// Above 0 the ID token must carry auth_time, or ValidateIDToken returns
+	// ErrOIDCInvalidIDToken, and an auth_time older than MaxAge plus
+	// Validation.ClockSkew returns ErrOIDCAuthTimeTooOld.
 	// It is sent as max_age in the authorization URL.
 	MaxAge int
 

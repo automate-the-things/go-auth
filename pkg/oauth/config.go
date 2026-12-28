@@ -69,7 +69,10 @@ type TokenValidationConfig struct {
 	// RequiredClaims to refuse such a reply.
 	Issuer string
 
-	// ClockSkew allows for clock drift between systems.
+	// ClockSkew is the tolerance for clock drift between systems wherever a
+	// token's times are compared with the clock: exp and nbf of a JWT, of an
+	// introspection reply and of a cached token, and also iat and auth_time of
+	// an ID token. Default: 60 seconds
 	ClockSkew time.Duration
 
 	// RequiredClaims specifies claim names that must be present in the token.
