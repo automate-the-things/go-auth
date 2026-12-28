@@ -343,6 +343,20 @@ release-changelog:
 	  "$$REL_AGENT_GIT" "$$REL_REPO" commit -m "docs(changelog): assemble $$REL_VERSION"; \
 	fi
 
+# ---- sbom: the CycloneDX SBOM of the module (go-auth#107) ----
+# Writes $(SBOM_DIR)/go-auth-<version>.cdx.json; see scripts/sbom.sh. The
+# generator is not installed here: scripts/install-sbom-tool.sh installs it.
+# The inputs reach the script as release-changelog's do, never through the
+# recipe text.
+SBOM_DIR ?= build/release
+unexport SBOM_DIR
+
+.PHONY: sbom
+sbom: override export SBOM_ARG_VERSION := $(value VERSION)
+sbom: override export SBOM_ARG_DIR     := $(value SBOM_DIR)
+sbom:
+	@$(SHELL) scripts/sbom.sh "$$SBOM_ARG_VERSION" "$$SBOM_ARG_DIR"
+
 .PHONY: deps-latest
 
 deps-latest:

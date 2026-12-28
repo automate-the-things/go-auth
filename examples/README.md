@@ -74,7 +74,15 @@ The JWT configurations in `oauth/token_validation_example.go` and
 ### LDAP
 
 Set the server URL and the user DN template. The second half of the example
-adds `WithStartTLS()`. See [LDAP](../docs/ldap/user.md) for the TLS options.
+adds `WithStartTLS()`: the server's certificate must be valid for the host in
+the URL, or the login fails before the password is sent. See
+[LDAP](../docs/ldap/user.md) for the TLS options.
+
+`NewAuthenticator` reports a blank URL, a missing or invalid DN template, and a
+service account without a DN or a password. A malformed URL, or a server that
+cannot be reached, is reported by `Authenticate`. `WithTimeout` limits each login
+as a whole; a deadline on the context applies too, and the first to pass ends
+the login.
 
 ### RADIUS and TACACS+
 
@@ -140,7 +148,8 @@ object. It names `/dev/tpmrm0`, handle `0x81000001` and PCR 7. See
   the slice.
 - **Deadlines.** Pass a context with a timeout to every login.
 - **Closing.** LDAP, RADIUS, TACACS+, YubiKey, OTP and OAuth authenticators have
-  a `Close` method. PAM, PKCS#11 and TPM 2.0 have none.
+  a `Close` method. PAM, PKCS#11 and TPM 2.0 have none. The LDAP `Close` does not
+  cut off a login in flight: it waits for it to end.
 - **Errors.** Compare with `errors.Is`, for example with `radius.ErrRejected`,
   `tacacs.ErrAuthenticationFailed` or `yubikey.ErrInvalidOTP`. For a PKCS#11
   PIN, see [tell a wrong PIN from other failures](../docs/pkcs11/user.md#tell-a-wrong-pin-from-other-failures).
@@ -168,7 +177,7 @@ tests.
 | Message | What to do |
 |---|---|
 | `system session opener unavailable; requires cgo build with PAM support` | Build with `CGO_ENABLED=1`, or pass your own `SessionOpener`. |
-| `ldap: user DN template must be configured` | Pass `WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com")`. `Authenticate` reports this, not the constructor. |
+| `ldap: user DN template must be configured` | Pass `WithUserDNTemplate("uid=%s,ou=users,dc=example,dc=com")`. `NewAuthenticator` reports this, before any login. |
 | RADIUS timeout | Check the address, the port, any firewall, and that both sides use the same shared secret. |
 | PKCS#11 `module path must not be empty` | Set the path of the token's library. |
 | PKCS#11 `system provider unavailable` | Build with `CGO_ENABLED=1` and `-tags pkcs11`. |
