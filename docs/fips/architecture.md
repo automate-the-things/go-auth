@@ -60,14 +60,17 @@ and turns `fips140=on` on by default. It does not activate the refusals. A
 plain build run under `fips140=only` refuses the same components.
 
 ```text
-constructor
+package initialization
     |
     v
-run the component's primitive once per process, over a fixed input
+run the component's primitive once, over a fixed input,
+and keep the answer
     |
-    +-- the runtime allows it   --> continue with normal construction
+constructor
     |
-    +-- the runtime refuses it  --> destroy any credential,
+    +-- the runtime allowed it  --> continue with normal construction
+    |
+    +-- the runtime refused it  --> destroy any credential,
                                     return ErrFIPSUnsupported
 ```
 
@@ -79,8 +82,16 @@ go-auth never falls back to the non-approved primitive silently.
 ## Detecting activation
 
 Each refusing package runs the one primitive it would refuse, over a fixed
-input that is not secret, once per process. If the runtime refuses, FIPS is
-activated. This measures the condition itself, however it was set.
+input that is not secret, once, when the package is initialized. If the runtime
+refuses, FIPS is activated. This measures the condition itself, however it was
+set.
+
+The answer is the process's setting. Package initialization runs before any
+caller can enter `crypto/fips140.WithoutEnforcement`, and the gate does not
+follow a goroutine's enforcement state afterwards. A caller inside
+`WithoutEnforcement` is therefore refused as well. A probe on first use would
+instead take its answer from whichever goroutine called first, and a first call
+inside `WithoutEnforcement` would switch the refusal off for the whole process.
 
 `crypto/fips140.Enabled()` answers a different question. Measured on Go 1.27.5:
 

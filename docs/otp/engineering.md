@@ -102,8 +102,9 @@ error.
 
 ## FIPS
 
-The package tests for enforcement by running HMAC-SHA-1 once per process
-(`hmacSHA1Unavailable` in `pkg/otp/fips.go`). That operation is refused under
+The package tests for enforcement by running HMAC-SHA-1 once, at package
+initialization (`hmacSHA1Unavailable` in `pkg/otp/fips.go`). A caller inside
+`fips140.WithoutEnforcement` is refused as well. That operation is refused under
 `GODEBUG=fips140=only`, not under `fips140=on` or a `GOFIPS140` build alone.
 While enforced:
 

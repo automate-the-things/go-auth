@@ -28,8 +28,17 @@ too, so test for `otp.ErrFIPSUnsupported` first.
 
 - **Measure, do not infer.** Each package decides by running its own primitive,
   as [detecting activation](architecture.md#detecting-activation) explains.
-- **One probe per process.** The result is cached with `sync.OnceValue`. The
-  probe input is fixed and not secret.
+- **One probe, at package initialization.** Each package runs its probe once,
+  when the package is initialized, and its gate reads that answer. The probe
+  input is fixed and not secret.
+- **The process's setting decides, not the goroutine's.** The gate does not
+  follow `crypto/fips140.WithoutEnforcement`, so a caller inside it is refused
+  as well. A probe on first use, such as one cached with `sync.OnceValue`, would
+  take its answer from the first caller's goroutine. A first call inside
+  `WithoutEnforcement` would then switch the refusal off for the process, and
+  later callers would meet the runtime's panic, or in `pkg/tpm2` an accepted
+  SHA-1 bank. A probe in a new goroutine does not help either, because
+  goroutines started inside `WithoutEnforcement` inherit it.
 - **The probe tests the digest.** The HMAC probes use a key above the 112-bit
   floor, so a refusal is never caused by a short key.
 - **Refuse at construction.** The constructor returns an error before the
@@ -201,6 +210,12 @@ ordinary `make test` also exercises the real runtime refusal:
 | `pkg/yubikey` | `TestFIPSActivationRefusesYubiCloud` |
 | `pkg/otp` | `TestFIPSActivation` |
 | `pkg/tpm2` | `TestFIPSActivation`, which also runs under `fips140=on` and `fips140=off` |
+
+Each of the five packages also has `TestFIPSGateIgnoresWithoutEnforcement`. Its
+child process makes the package's first gate call inside
+`fips140.WithoutEnforcement` and calls again after leaving it. Under
+`fips140=only` both calls must be refused with the package's
+`ErrFIPSUnsupported`. Under `fips140=on` neither may be refused.
 
 `TestYubiCloudIsTheDefaultValidator` checks that the YubiCloud validator is the
 default, and `TestFIPSActivationRefusesYubiCloud` reaches the refusal through
