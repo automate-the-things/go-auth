@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -30,12 +31,17 @@ var (
 func hydraInstallSteps(dockerfile string) []string {
 	var steps []string
 	for _, in := range parseDockerfile(dockerfile) {
-		if in.op == "RUN" && strings.Contains(strings.ToLower(in.args), "hydra") &&
-			!strings.Contains(in.args, "/setup-hydra.sh") {
+		if in.op == "RUN" && isHydraInstallStep(in.args) {
 			steps = append(steps, in.args)
 		}
 	}
 	return steps
+}
+
+// isHydraInstallStep reports whether the arguments of a RUN name hydra, other
+// than to set up the test clients.
+func isHydraInstallStep(args string) bool {
+	return strings.Contains(strings.ToLower(args), "hydra") && !strings.Contains(args, "/setup-hydra.sh")
 }
 
 // hydraInstallProblems checks that the OAuth image runs no downloaded script
@@ -54,11 +60,102 @@ func hydraInstallProblems(dockerfile string) []string {
 	if len(steps) != 1 {
 		return append(problems, fmt.Sprintf("%d RUN steps install hydra, want 1", len(steps)))
 	}
-	if !strings.Contains(steps[0], "scripts/tool-pins.sh") {
-		problems = append(problems, "the hydra step does not read scripts/tool-pins.sh")
-	}
 	if lit := literalPin.FindString(steps[0]); lit != "" {
 		problems = append(problems, fmt.Sprintf("the hydra step states %q; it belongs in scripts/tool-pins.sh", lit))
+	}
+	return append(problems, pinFileCopyProblems(dockerfile)...)
+}
+
+// sourcePinFile matches a shell command that sources the pin file and
+// captures the path it names.
+var sourcePinFile = regexp.MustCompile(`(?:^|[;&|(]|\s)(?:\.|source)\s+["']?([^\s;&|"']*tool-pins\.sh)\b`)
+
+// pinFileStage is what the build has done in one stage up to an instruction:
+// its working directory and the absolute paths the build context's pin file
+// was copied to.
+type pinFileStage struct {
+	workdir string
+	pins    map[string]bool
+}
+
+// pinFileCopyProblems follows FROM, WORKDIR and COPY up to the hydra install
+// step and reports a problem unless a COPY from the build context, in the
+// step's own stage, puts scripts/tool-pins.sh at the path the step sources.
+// Only the forms the OAuth image needs are understood: one source and a file
+// or directory (ending in /) destination, relative or absolute. Any other
+// instruction that names the pin file is reported.
+func pinFileCopyProblems(dockerfile string) []string {
+	const pinFile = "scripts/tool-pins.sh"
+	var problems []string
+	named := map[string]pinFileStage{}
+	cur := pinFileStage{workdir: "/", pins: map[string]bool{}}
+	curAlias := ""
+	resolve := func(p string) string {
+		if path.IsAbs(p) {
+			return path.Clean(p)
+		}
+		return path.Join(cur.workdir, p)
+	}
+	for _, in := range parseDockerfile(dockerfile) {
+		fields := strings.Fields(in.args)
+		switch {
+		case in.op == "FROM":
+			var image, alias string
+			for i := 0; i < len(fields); i++ {
+				switch {
+				case strings.HasPrefix(fields[i], "--"):
+				case strings.EqualFold(fields[i], "AS") && i+1 < len(fields):
+					alias = strings.ToLower(fields[i+1])
+					i++
+				case image == "":
+					image = strings.ToLower(fields[i])
+				}
+			}
+			cur = pinFileStage{workdir: "/", pins: map[string]bool{}}
+			if base, ok := named[image]; ok {
+				cur.workdir = base.workdir
+				for k := range base.pins {
+					cur.pins[k] = true
+				}
+			}
+			curAlias = alias
+		case in.op == "WORKDIR":
+			cur.workdir = resolve(in.args)
+		case (in.op == "COPY" || in.op == "ADD") && strings.Contains(in.args, "tool-pins.sh"):
+			var args []string
+			fromContext := in.op == "COPY"
+			for _, f := range fields {
+				if strings.HasPrefix(f, "--") {
+					if strings.HasPrefix(f, "--from") {
+						fromContext = false
+					}
+					continue
+				}
+				args = append(args, f)
+			}
+			if !fromContext || len(args) != 2 || strings.HasPrefix(in.args, "[") || path.Clean(args[0]) != pinFile {
+				problems = append(problems, fmt.Sprintf("%s %s: only COPY %s <file or dir/> from the build context is understood", in.op, in.args, pinFile))
+				continue
+			}
+			dest := args[1]
+			if strings.HasSuffix(dest, "/") {
+				dest += path.Base(pinFile)
+			}
+			cur.pins[resolve(dest)] = true
+		case in.op == "RUN" && isHydraInstallStep(in.args):
+			m := sourcePinFile.FindStringSubmatch(in.args)
+			if m == nil {
+				problems = append(problems, "the hydra step does not source "+pinFile)
+				continue
+			}
+			if p := resolve(m[1]); !cur.pins[p] {
+				problems = append(problems, fmt.Sprintf("the hydra step sources %s, where no earlier COPY in its build stage puts %s", p, pinFile))
+			}
+		}
+		// A later FROM of this stage starts from what it has now.
+		if curAlias != "" {
+			named[curAlias] = cur
+		}
 	}
 	return problems
 }
@@ -70,17 +167,59 @@ func TestOAuthImage_HydraIsPinned(t *testing.T) {
 }
 
 func TestHydraInstallProblems_CatchUnpinnedInstalls(t *testing.T) {
-	for name, step := range map[string]string{
-		"process substitution": `bash -c "bash <(curl https://example.test/get) hydra"`,
-		"pipe into sh":         `. scripts/tool-pins.sh; curl -sSf "$HYDRA_URL_AMD64" | sh -s`,
-		"command substitution": `. scripts/tool-pins.sh; sh -c "$(curl -sSf "$HYDRA_URL_AMD64")"`,
-		"literal version":      `. scripts/tool-pins.sh; curl -o hydra.tgz "$BASE/v2.2.0"`,
-		"no pin file":          `curl -o hydra.tgz "$HYDRA_URL_AMD64"`,
-		"wget into sh":         `. scripts/tool-pins.sh; wget -qO- "$HYDRA_URL_AMD64" | sh`,
+	const (
+		from   = "FROM golang:1.27.5-bookworm\n"
+		pinned = "WORKDIR /build\nCOPY scripts/tool-pins.sh scripts/\n"
+		good   = `RUN . scripts/tool-pins.sh; curl -sSfL -o hydra.tgz "$HYDRA_URL_AMD64"` + "\n"
+
+		inShell  = "runs a download in a shell"
+		noCopy   = "no earlier COPY in its build stage"
+		noSource = "does not source scripts/tool-pins.sh"
+	)
+	for _, tc := range []struct {
+		name, dockerfile string
+		// want is a substring of the problem the case must be caught for;
+		// empty when the Dockerfile is right.
+		want string
+	}{
+		{"control", from + pinned + good, ""},
+		{"control, absolute file destination", from + "WORKDIR /build\nCOPY scripts/tool-pins.sh /build/scripts/tool-pins.sh\n" + good, ""},
+		{"control, copy in the parent stage", from + "AS base\n" + pinned + "FROM base\n" + good, ""},
+
+		{"process substitution", from + pinned + `RUN bash -c "bash <(curl https://example.test/get) hydra"` + "\n", inShell},
+		{"pipe into sh", from + pinned + `RUN . scripts/tool-pins.sh; curl -sSf "$HYDRA_URL_AMD64" | sh -s` + "\n", inShell},
+		{"command substitution", from + pinned + `RUN . scripts/tool-pins.sh; sh -c "$(curl -sSf "$HYDRA_URL_AMD64")"` + "\n", inShell},
+		{"literal version", from + pinned + `RUN . scripts/tool-pins.sh; curl -o hydra.tgz "$BASE/v2.2.0"` + "\n", `states "v2.2.0"`},
+		{"no pin file", from + pinned + `RUN curl -o hydra.tgz "$HYDRA_URL_AMD64"` + "\n", noSource},
+		{"wget into sh", from + pinned + `RUN . scripts/tool-pins.sh; wget -qO- "$HYDRA_URL_AMD64" | sh` + "\n", inShell},
+
+		{"no COPY", from + "WORKDIR /build\n" + good, "sources /build/scripts/tool-pins.sh, where " + noCopy},
+		{"COPY after the step", from + "WORKDIR /build\n" + good + "COPY scripts/tool-pins.sh scripts/\n", "sources /build/scripts/tool-pins.sh, where " + noCopy},
+		{"COPY to another directory", from + "WORKDIR /build\nCOPY scripts/tool-pins.sh pins/\n" + good, "sources /build/scripts/tool-pins.sh, where " + noCopy},
+		{"WORKDIR changed after the COPY", from + pinned + "WORKDIR /workspace\n" + good, "sources /workspace/scripts/tool-pins.sh, where " + noCopy},
+		{"COPY only in an earlier stage", from + "AS tools\n" + pinned + from + "WORKDIR /build\n" + good, "sources /build/scripts/tool-pins.sh, where " + noCopy},
+		{"COPY from another stage", from + "WORKDIR /build\nCOPY --from=tools /build/scripts/tool-pins.sh scripts/\n" + good, "only COPY scripts/tool-pins.sh"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if len(hydraInstallProblems("FROM scratch\nRUN "+step+"\n")) == 0 {
-				t.Errorf("not caught: %s", step)
+		t.Run(tc.name, func(t *testing.T) {
+			// "AS name" belongs on the FROM line above it.
+			dockerfile := strings.ReplaceAll(tc.dockerfile, "\nAS ", " AS ")
+			got := hydraInstallProblems(dockerfile)
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Errorf("problems = %q, want none", got)
+				}
+				return
+			}
+			caught := false
+			for _, p := range got {
+				caught = caught || strings.Contains(p, tc.want)
+				// A case with the right COPY lines must not be caught for them.
+				if strings.Contains(p, noCopy) && strings.Contains(tc.dockerfile, pinned) && !strings.Contains(tc.want, noCopy) {
+					t.Errorf("caught for the wrong reason: %q", p)
+				}
+			}
+			if !caught {
+				t.Errorf("problems = %q, want one that says %q", got, tc.want)
 			}
 		})
 	}
