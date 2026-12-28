@@ -81,8 +81,11 @@ returns, on every path.
   never treats one as an empty credential.
 - No constructor or call falls back to ordinary memory when
   `enclave.ErrLockedMemoryUnavailable` is returned.
-- Every `WithBytes` and transient-string call site in `pkg/` is in the residue
-  allow list.
+- Every use of `WithBytes` and `credential.WithTransientString` in the non-test
+  code of `pkg/` is in the residue allow list.
+- Every string that an exported function takes or returns is in a reviewed list:
+  as a credential, or as a string that is not one. See
+  [the residue gate](#the-residue-gate).
 
 ## Errors
 
@@ -145,7 +148,7 @@ a borrow does not, so never format or log it.
 
 | Command | Covers |
 |---|---|
-| `go test ./test/ci/` | The residue gate: `TestCredentialResidueAllowlist`, `TestCredentialResidueScannerFindsSites` |
+| `go test ./test/ci/` | The residue gate: `TestCredentialResidueAllowlist` (uses and register), `TestStringCredentialList` (exported strings), and the tests of their scanners and lists |
 | `go test ./pkg/internal/credential/` | The shared helpers, including `TestWithTransientStringWipesTheCopy` |
 | `go test ./pkg/api/` | `TestLoginDestroysRequestCredentialsOnEveryPath`, `TestHandlersBorrow` |
 | `make test` | Lint, then the backend packages, including their ownership and `Close` tests |
@@ -155,17 +158,123 @@ with the race detector; it needs cgo and the PAM headers.
 
 ### The residue gate
 
-`test/ci/credential_residue_test.go` parses every non-test Go file under `pkg/`,
-whatever its build tags. It lists each `WithBytes`, `credential.WithBytes` and
-`credential.WithTransientString` call in a function or method body and compares
-the result with
-`test/ci/testdata/credential-residues.allow`. The test fails when:
+The gate is two tests in `test/ci`. Both run in CI.
 
-- a call site is not in the list;
-- a listed site is gone;
-- the list uses a residue ID that has no row in the
-  [register](../security/credential-residues.md).
+| Test | Compares | With |
+|---|---|---|
+| `TestCredentialResidueAllowlist` | the places that read plaintext | [`credential-residues.allow`](../../test/ci/testdata/credential-residues.allow), and that list with the [register](../security/credential-residues.md) |
+| `TestStringCredentialList` | the strings in the exported API | `stringCredentials` in [`string_credentials_test.go`](../../test/ci/string_credentials_test.go), and [`string-signatures.allow`](../../test/ci/testdata/string-signatures.allow) |
 
-To add a call site, add its line to the allow list. Mark it `internal` if the
-plaintext stays inside the borrow or in the process's own primitive. Otherwise
-give it a residue ID and describe it in the register.
+To run only these two:
+
+```sh
+go test -count=1 -run 'TestCredentialResidueAllowlist|TestStringCredentialList' ./test/ci/
+```
+
+A failure prints `+` for an entry that is in the code but not in the list, and
+`-` for an entry that is in the list but no longer in the code.
+
+#### Places that read plaintext
+
+A use is any `x.WithBytes`, and `credential.WithBytes` or
+`credential.WithTransientString` under any import name. It counts when it is
+called and when it is passed on as a value.
+
+Uses are listed wherever they are declared, not only in function bodies. A use
+in a function or method is named after it, as `path:Func` or
+`path:Type.Method`. A use in a package-level variable, constant or type is named
+after that declaration.
+
+This test reads every non-test Go file under `pkg/`, whatever its build tags.
+
+It fails when:
+
+- a use is not in the list, or the list has more lines for a site than the code
+  has uses;
+- a name could be one of the helpers and the scan cannot tell;
+- the register does not match the list, as described next.
+
+#### Register rows
+
+The register is checked row by row. These rules are for the `file:function`
+column:
+
+- Each site with a residue ID, in the allow list or in `stringCredentials`, is
+  named by exactly one row with that ID. Write it in backticks, as
+  `pkg/ldap/authenticator.go:Authenticator.Authenticate`.
+- A row names one site. Several sites may share a row only as a group in
+  `multiSiteRegisterRows`.
+- A row may also name supporting functions, if `supportingRegisterFunctions`
+  lists them for that row. The row must then name all of them. They must be in
+  the package of the site, and the site must use them, directly or through other
+  functions of the package.
+- Write a parameter with the word "argument" before it, such as: argument
+  `code`. `stringCredentials` must list it for every site of the row.
+- A row marked `(closed)` names no site and must be in `closedResidueRows`.
+- Any other name in backticks must be in `registerNames`, or in
+  `registerPackages` for a package.
+
+These lists are in
+[`credential_residue_test.go`](../../test/ci/credential_residue_test.go). An
+entry in them that no longer matches the code or the register also fails.
+
+#### Strings in the exported API
+
+The second test lists each string that these take or return:
+
+- exported functions, function types and variables of function type;
+- exported methods of exported types and interfaces, including promoted ones;
+- exported methods of an unexported type that an exported signature takes or
+  returns.
+
+A string counts at any depth of the type: in a slice, a map, a callback or a
+named string type. Exported variables that hold a string, and named types and
+aliases built from `string`, have entries of their own. An entry holds the
+position, name and type of the value, so a change of any of them is a new entry.
+
+The packages are type-checked once for each build in `scanBuilds`: with cgo, with
+cgo and the `pkcs11` tag, and without cgo. No C toolchain is needed. A non-test
+file under `pkg/` that none of these builds compiles fails the test. So does a
+type that the scan cannot resolve.
+
+#### What to change
+
+**A new use of `WithBytes` or a helper**
+
+1. Add a line `path:function ID` to `credential-residues.allow`, one line per
+   use.
+2. The ID is `internal` if the plaintext stays inside the borrow or in the
+   process's own primitive. Otherwise it is a residue ID.
+3. For a residue ID, add a register row that names the site, unless a row with
+   that ID already does.
+
+**A moved, renamed or removed function**
+
+1. Change or remove its lines in `credential-residues.allow`, its entries in
+   `stringCredentials` and its lines in `string-signatures.allow`.
+2. Change its name in the register. Remove the row if its site is gone.
+3. Change it in the lists of `credential_residue_test.go` that name it.
+
+For a renamed parameter, change the name in its `stringCredentials` or
+`string-signatures.allow` entry, and in the register row if the row names it.
+
+**A new string in an exported signature**
+
+1. If it is a credential, take or return an `enclave.ByteAccess` instead. The
+   string lists then need no entry.
+2. If the credential has to be a string, add it to `stringCredentials` with its
+   type, a residue ID and a reason. Add a register row that names the function.
+3. If it is not a credential, add the entry the failure prints to
+   `string-signatures.allow`.
+
+#### What the gate does not see
+
+Reviewers must check these:
+
+- whether an ID, `internal`, a reason or the text of a row is right;
+- what a callback does with the plaintext it is lent;
+- the plain fields of a named struct, so a `string` password field in an exported
+  configuration struct does not fail the test;
+- a credential in another type, such as `[]byte` or `any`;
+- the values of exported constants;
+- the API of packages under `internal/`, and the methods of a dependency's types.

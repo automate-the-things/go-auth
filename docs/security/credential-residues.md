@@ -3,20 +3,30 @@
 > **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-10-09
 > Conflicts with this document are defects. Fix them here first.
 
-go-auth holds every credential in a go-enclave `enclave.ByteAccess`
-([credentials.md](../credentials.md)). This register lists every place where
-plaintext must nevertheless leave locked memory because a dependency accepts
-it only as a `string`, keeps its own copy, or derives state from it. Owner
-ruling on [#3](https://github.com/jeremyhahn/go-auth/issues/3) §10.6:
+go-auth holds credentials in a go-enclave `enclave.ByteAccess`; see
+[credential memory](../credential-memory/architecture.md). This register lists
+the places where plaintext must nevertheless leave locked memory: a dependency
+accepts it only as a `string`, keeps its own copy or derives state from it, or a
+credential enters or leaves go-auth as text. Owner ruling on
+[#3](https://github.com/jeremyhahn/go-auth/issues/3) §10.6:
 **accept, document, gate** — fix what go-auth owns, register what third-party
 APIs force, and do not fork upstream libraries.
 
-The register is enforced. `test/ci/credential_residue_test.go` enumerates every
-`WithBytes` call and every
-`credential.WithTransientString` call in `pkg/`, and compares them with
-`test/ci/testdata/credential-residues.allow`, where each site carries one of
-the IDs below or `internal`. A site that is added or removed without updating
-the list fails CI, and every ID the list uses must have a row here.
+Two CI tests in `test/ci` enforce the register:
+
+- `TestCredentialResidueAllowlist` finds each use of `WithBytes` and
+  `credential.WithTransientString` in the non-test code of `pkg/`, called or
+  passed on as a value. It compares them with
+  `test/ci/testdata/credential-residues.allow`, where each use carries one of the
+  IDs below or `internal`. It also checks this table row by row: each site with
+  an ID needs exactly one row with that ID, and a row may name only reviewed
+  sites and names.
+- `TestStringCredentialList` finds the strings that exported functions take or
+  return. One that is a credential is listed in `stringCredentials`, in
+  `test/ci/string_credentials_test.go`, with an ID that has a row here.
+
+[The residue gate](../credential-memory/engineering.md#the-residue-gate) says how
+to write a row and what to change when a test fails.
 
 `internal` means the plaintext is read inside the borrow and stays there or in
 the process's own primitive: filling an enclave, a constant-time comparison, a
