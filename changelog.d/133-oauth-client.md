@@ -18,9 +18,17 @@
   for its issuer when introspection vouches for it with another `iss`. A reply
   without `iss` is still accepted; add `iss` to `RequiredClaims` to refuse it
   ([#133]).
+- `pkg/oauth`: when the cached discovery document has expired, it stands in
+  for a failed fetch only after a network failure or a 5xx. A 4xx, a 200 reply
+  that carries an `error`, an invalid or undecodable document, and a context
+  that was canceled or ran out of time now reach the callers of
+  `GetUserInfo` and `ValidateIDToken` ([#133]).
 - `pkg/oauth`: an error built from a provider's reply (token exchange,
   introspection, userinfo, discovery) names the status, 200 included, also
-  when the reply cannot be read or decoded or lacks its access token or `sub`.
+  when the reply cannot be read or decoded or lacks its access token or `sub`,
+  and when a 200 introspection reply is refused for its issuer, its audience
+  or a missing required claim (`oauth: invalid token: status 200: invalid
+  issuer`). The same refusals of a JWT keep their text without a status.
   From a JSON reply it keeps the `error` code only when it is a registered
   OAuth or OpenID Connect code or one of a preset provider, JSON escapes
   decoded. Any other code, at any status, gives "the reply carries an
@@ -60,7 +68,8 @@
   status and the code instead of being read as a success ([#133]).
 - `pkg/oauth`: an introspection reply that says the token is not active returns
   `ErrInvalidToken` with the status, and with the reply's `error` code when it
-  carries one ([#133]).
+  carries one, also when another member of the reply has the wrong type
+  ([#133]).
 - `pkg/oauth`: a discovery document that lacks a required member returns
   `ErrOIDCInvalidDiscovery` with the status, also through `GetUserInfo` and
   `ValidateIDToken` ([#133]).

@@ -441,8 +441,9 @@ func TestValidateJWT_WrongIssuer(t *testing.T) {
 	})
 
 	_, err = validator.validateJWT(context.Background(), sealedForTest(t, token))
-	if err == nil {
-		t.Error("Expected error for wrong issuer")
+	// A JWT is judged without an HTTP reply, so its error names no status.
+	if !errors.Is(err, ErrInvalidToken) || err.Error() != "oauth: invalid token: invalid issuer" {
+		t.Errorf("validateJWT() error = %v, want ErrInvalidToken, invalid issuer", err)
 	}
 }
 
@@ -673,17 +674,24 @@ func TestIntrospectToken_Replies(t *testing.T) {
 		wantErr  error
 		wantText string
 	}{
-		"string audience":   {reply: `{"active":true,"aud":"api"}`, audience: []string{"api"}},
-		"array audience":    {reply: `{"active":true,"aud":["api","web"]}`, audience: []string{"api", "web"}},
-		"null audience":     {reply: `{"active":true,"aud":null}`},
-		"no audience":       {reply: `{"active":true}`},
-		"number audience":   {reply: `{"active":true,"aud":42}`, wantErr: ErrIntrospectionFailed},
+		"string audience": {reply: `{"active":true,"aud":"api"}`, audience: []string{"api"}},
+		"array audience":  {reply: `{"active":true,"aud":["api","web"]}`, audience: []string{"api", "web"}},
+		"null audience":   {reply: `{"active":true,"aud":null}`},
+		"no audience":     {reply: `{"active":true}`},
+		"number audience": {reply: `{"active":true,"aud":42}`, wantErr: ErrIntrospectionFailed,
+			wantText: "oauth: introspection failed: status 200: the reply could not be decoded"},
 		"error, no verdict": {reply: `{"error":"invalid_client","error_description":"unknown client"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: status 200: invalid_client"},
 		"error and active":  {reply: `{"active":true,"error":"server_error"}`, wantErr: ErrIntrospectionFailed, wantText: "oauth: introspection failed: status 200: server_error"},
 		"error, inactive":   {reply: `{"active":false,"error":"invalid_token"}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: invalid_token"},
 		"unknown error, inactive": {reply: `{"active":false,"error":"token-c94e01"}`, wantErr: ErrInvalidToken,
 			wantText: "oauth: invalid token: status 200: the reply carries an unrecognized error code"},
-		"inactive":   {reply: `{"active":false}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: the token is not active"},
+		"inactive": {reply: `{"active":false}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: the token is not active"},
+		"error, inactive, wrong-typed aud": {reply: `{"active":false,"error":"invalid_token","aud":42}`, wantErr: ErrInvalidToken,
+			wantText: "oauth: invalid token: status 200: invalid_token"},
+		"inactive, wrong-typed claims": {reply: `{"active":false,"aud":42,"exp":"soon","iss":7}`, wantErr: ErrInvalidToken,
+			wantText: "oauth: invalid token: status 200: the token is not active"},
+		"wrong-typed verdict": {reply: `{"active":"no"}`, wantErr: ErrIntrospectionFailed,
+			wantText: "oauth: introspection failed: status 200: the reply could not be decoded"},
 		"no verdict": {reply: `{"sub":"u"}`, wantErr: ErrInvalidToken, wantText: "oauth: invalid token: status 200: the token is not active"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -814,7 +822,7 @@ func TestIntrospection_Audience(t *testing.T) {
 				for range 2 {
 					claims, err := auth.ValidateToken(context.Background(), token)
 					if tt.refused {
-						if !errors.Is(err, ErrInvalidToken) || !strings.Contains(err.Error(), "invalid audience") {
+						if !errors.Is(err, ErrInvalidToken) || err.Error() != "oauth: invalid token: status 200: invalid audience" {
 							t.Fatalf("ValidateToken() = %v, %v; want ErrInvalidToken, invalid audience", claims, err)
 						}
 					} else if err != nil {
@@ -903,7 +911,7 @@ func TestIntrospection_Issuer(t *testing.T) {
 				for range 2 {
 					claims, err := auth.ValidateToken(context.Background(), token)
 					if tt.refused {
-						if !errors.Is(err, ErrInvalidToken) || err.Error() != "oauth: invalid token: invalid issuer" {
+						if !errors.Is(err, ErrInvalidToken) || err.Error() != "oauth: invalid token: status 200: invalid issuer" {
 							t.Fatalf("ValidateToken() = %v, %v; want ErrInvalidToken, invalid issuer", claims, err)
 						}
 					} else if err != nil {
@@ -922,6 +930,41 @@ func TestIntrospection_Issuer(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestIntrospection_RequiredClaims checks that a 200 introspection reply
+// without a required claim is refused with the status, while the same claim
+// missing from a JWT, which has no reply, keeps its text.
+func TestIntrospection_RequiredClaims(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"active":true,"sub":"u"}`))
+	}))
+	defer server.Close()
+
+	validator, err := newTokenValidator(&Config{
+		ClientID:     "test-client",
+		ClientSecret: sealedForTest(t, "test-secret"),
+		Validation: TokenValidationConfig{
+			Method:           ValidationIntrospection,
+			IntrospectionURL: server.URL,
+			RequiredClaims:   []string{"sub", "email"},
+		},
+	}, newDefaultHTTPClient(30*time.Second, nil, false))
+	if err != nil {
+		t.Fatalf("newTokenValidator() failed: %v", err)
+	}
+	defer validator.Close()
+
+	_, err = validator.introspectToken(context.Background(), sealedForTest(t, "test-token"))
+	if !errors.Is(err, ErrInvalidClaims) || err.Error() != "oauth: invalid claims: status 200: missing required claim email" {
+		t.Errorf("introspectToken() error = %v, want ErrInvalidClaims with status 200", err)
+	}
+
+	err = validator.validateRequiredClaims(&TokenClaims{Subject: "u"})
+	if !errors.Is(err, ErrInvalidClaims) || err.Error() != "oauth: invalid claims: missing required claim email" {
+		t.Errorf("validateRequiredClaims() error = %v, want ErrInvalidClaims without a status", err)
 	}
 }
 

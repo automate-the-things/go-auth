@@ -54,10 +54,11 @@ func (dc *discoveryClient) getDiscovery(ctx context.Context, issuer string) (*OI
 	// Fetch new discovery document
 	doc, err := dc.fetchDiscovery(ctx, issuer)
 	if err != nil {
-		// Return cached document if available, even if expired. An invalid
-		// document is an error all the same, as it was before it was
-		// validated during the fetch.
-		if cached != nil && !errors.Is(err, ErrOIDCInvalidDiscovery) {
+		// An expired document stands in only when the provider could not be
+		// reached or failed on its side. An explicit provider error, an
+		// invalid document and an ended context reach the caller.
+		var transient *transientDiscoveryError
+		if cached != nil && errors.As(err, &transient) {
 			return cached, nil
 		}
 		return nil, err
@@ -108,18 +109,22 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	// Execute request
 	resp, err := dc.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to fetch discovery document: %w", ErrOIDCDiscoveryFailed, err)
+		return nil, transientUnlessEnded(ctx, fmt.Errorf("%w: failed to fetch discovery document: %w", ErrOIDCDiscoveryFailed, err))
 	}
 	defer resp.Body.Close()
 
 	// Check status code
 	if resp.StatusCode != http.StatusOK {
-		return nil, readStatusError(ErrOIDCDiscoveryFailed, resp)
+		err := readStatusError(ErrOIDCDiscoveryFailed, resp)
+		if resp.StatusCode >= http.StatusInternalServerError {
+			return nil, transientUnlessEnded(ctx, err)
+		}
+		return nil, err
 	}
 
 	body, err := readReply(ErrOIDCDiscoveryFailed, resp.StatusCode, resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, transientUnlessEnded(ctx, err)
 	}
 
 	// An error member fails the fetch before the document is looked at. It is
@@ -143,6 +148,27 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	doc.FetchedAt = time.Now()
 
 	return &doc, nil
+}
+
+// transientDiscoveryError marks a failed fetch that an expired cached document
+// may stand in for: a network failure or a 5xx reply. Its text and errors.Is
+// are those of the error it carries.
+type transientDiscoveryError struct {
+	err error
+}
+
+func (e *transientDiscoveryError) Error() string { return e.err.Error() }
+
+func (e *transientDiscoveryError) Unwrap() error { return e.err }
+
+// transientUnlessEnded marks err as transient unless ctx has ended: a caller
+// that canceled or ran out of time gets the error. The HTTP client's own
+// timeout leaves ctx alive and counts as a network failure.
+func transientUnlessEnded(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return &transientDiscoveryError{err: err}
 }
 
 // buildDiscoveryURL constructs the standard OIDC discovery URL from an issuer.
