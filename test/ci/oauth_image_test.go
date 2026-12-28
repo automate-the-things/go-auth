@@ -20,12 +20,40 @@ var (
 	oauthDockerfile = filepath.Join(repoRoot, "pkg", "oauth", "Dockerfile")
 
 	// downloadToShell matches a download whose output a shell runs: piped into
-	// one, or read through a process or command substitution.
-	downloadToShell = regexp.MustCompile(`\b(?:curl|wget)\b[^;&]*\|\s*(?:\S*/)?(?:ba|da)?sh\b|(?:<|\$)\(\s*(?:curl|wget)\b`)
+	// a command that names a shell anywhere in its words, so that a launcher
+	// such as env does not hide it, or read through a process or command
+	// substitution.
+	downloadToShell = regexp.MustCompile(`\b(?:curl|wget)\b(?:[^;&]|&[^&])*\|(?:(?:[^;&]|&[^&])*[\s/"'\\])?(?:ba|da|a|k|z)?sh\b|(?:<|\$)\(\s*(?:curl|wget)\b`)
 	// literalPin matches what only scripts/tool-pins.sh may state: a URL, a
 	// release version or a SHA-256.
 	literalPin = regexp.MustCompile(`https?://|\bv?\d+\.\d+\.\d+\b|\b[0-9a-f]{64}\b`)
 )
+
+// vettedHydraStep is the install step of the OAuth image as it was reviewed.
+// The tests below run this text and never the Dockerfile's, so an edit of the
+// Dockerfile cannot make them run anything new on the host. An edit of the step
+// is made here too.
+const vettedHydraStep = `RUN set -eu; \
+    . scripts/tool-pins.sh; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) url=$HYDRA_URL_AMD64 sum=$HYDRA_SHA256_AMD64 ;; \
+        arm64) url=$HYDRA_URL_ARM64 sum=$HYDRA_SHA256_ARM64 ;; \
+        *) echo "unsupported architecture: add its pins to scripts/tool-pins.sh" >&2; exit 1 ;; \
+    esac; \
+    curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 30 \
+        --retry 5 --retry-all-errors -o hydra.tgz "$url"; \
+    printf '%s  %s\n' "$sum" hydra.tgz | sha256sum -c -; \
+    tar -xzf hydra.tgz --no-same-owner -C /usr/local/bin hydra; \
+    chmod 0755 /usr/local/bin/hydra; \
+    rm -f hydra.tgz
+`
+
+// isVettedHydraStep reports whether the Dockerfile has one hydra install step
+// and it is vettedHydraStep, apart from line breaks and indentation.
+func isVettedHydraStep(dockerfile string) bool {
+	steps := hydraInstallSteps(dockerfile)
+	return len(steps) == 1 && steps[0] == parseDockerfile(vettedHydraStep)[0].args
+}
 
 // hydraInstallSteps returns the RUN steps of a Dockerfile that name hydra.
 func hydraInstallSteps(dockerfile string) []string {
@@ -161,8 +189,65 @@ func pinFileCopyProblems(dockerfile string) []string {
 }
 
 func TestOAuthImage_HydraIsPinned(t *testing.T) {
-	for _, p := range hydraInstallProblems(readText(t, oauthDockerfile)) {
+	dockerfile := readText(t, oauthDockerfile)
+	for _, p := range hydraInstallProblems(dockerfile) {
 		t.Errorf("%s: %s", oauthDockerfile, p)
+	}
+	if !isVettedHydraStep(dockerfile) {
+		t.Errorf("%s: the hydra install step is not vettedHydraStep, the text these tests run; change both together", oauthDockerfile)
+	}
+}
+
+func TestIsVettedHydraStep(t *testing.T) {
+	edit := func(old, repl string) string {
+		t.Helper()
+		if !strings.Contains(vettedHydraStep, old) {
+			t.Fatalf("vettedHydraStep lacks %q", old)
+		}
+		return strings.Replace(vettedHydraStep, old, repl, 1)
+	}
+	for _, tc := range []struct {
+		name, dockerfile string
+		want             bool
+	}{
+		{"the step itself", vettedHydraStep, true},
+		{"other indentation", edit("\n    tar", "\n\ttar"), true},
+		{"a download piped into env sh", edit(`-o hydra.tgz "$url"`, `"$url" | /usr/bin/env sh`), false},
+		{"a download run from a file", edit("printf", "/bin/sh hydra.tgz; printf"), false},
+		{"no checksum", edit("| sha256sum -c -", ""), false},
+		{"a second step", vettedHydraStep + "RUN /usr/bin/env sh hydra.sh\n", false},
+		{"no step", "FROM scratch\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isVettedHydraStep(tc.dockerfile); got != tc.want {
+				t.Errorf("isVettedHydraStep = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDownloadToShell(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`curl -sSf "$url" | sh`, true},
+		{`curl -sSf "$url" |bash -s`, true},
+		{`curl -sSf "$url" | /bin/sh`, true},
+		{`curl -sSf "$url" | /usr/bin/env sh`, true},
+		{`curl -sSf "$url" | env -i A=b bash -s`, true},
+		{`curl -sSf "$url" | env -S 'sh -s'`, true},
+		{`curl -sSf "$url" | "sh"`, true},
+		{`curl -sSf "$url" 2>&1 | tee log | exec dash`, true},
+		{`wget -qO- "$url" | busybox ash`, true},
+		{`curl -sSf "$url" | jq -r .tag > install.txt`, false},
+		{`curl -sSf "$url" | sha256sum -c -`, false},
+		{`curl -o a.tgz "$url"; echo ok | sh`, false},
+		{`apt-get install -y curl jq && rm -rf /var/lib/apt/lists/*`, false},
+	} {
+		if got := downloadToShell.MatchString(tc.cmd); got != tc.want {
+			t.Errorf("downloadToShell matches %q = %v, want %v", tc.cmd, got, tc.want)
+		}
 	}
 }
 
@@ -188,6 +273,7 @@ func TestHydraInstallProblems_CatchUnpinnedInstalls(t *testing.T) {
 
 		{"process substitution", from + pinned + `RUN bash -c "bash <(curl https://example.test/get) hydra"` + "\n", inShell},
 		{"pipe into sh", from + pinned + `RUN . scripts/tool-pins.sh; curl -sSf "$HYDRA_URL_AMD64" | sh -s` + "\n", inShell},
+		{"pipe into env sh", from + pinned + `RUN . scripts/tool-pins.sh; curl -sSf "$HYDRA_URL_AMD64" | /usr/bin/env sh` + "\n", inShell},
 		{"command substitution", from + pinned + `RUN . scripts/tool-pins.sh; sh -c "$(curl -sSf "$HYDRA_URL_AMD64")"` + "\n", inShell},
 		{"literal version", from + pinned + `RUN . scripts/tool-pins.sh; curl -o hydra.tgz "$BASE/v2.2.0"` + "\n", `states "v2.2.0"`},
 		{"no pin file", from + pinned + `RUN curl -o hydra.tgz "$HYDRA_URL_AMD64"` + "\n", noSource},
@@ -225,16 +311,11 @@ func TestHydraInstallProblems_CatchUnpinnedInstalls(t *testing.T) {
 	}
 }
 
-// TestOAuthImage_HydraInstallStep runs the image's own install step with stub
-// dpkg and curl commands and a pin file for a local archive.
+// TestOAuthImage_HydraInstallStep runs vettedHydraStep, which
+// TestOAuthImage_HydraIsPinned holds the image to, with stub dpkg and curl
+// commands and a pin file for a local archive.
 func TestOAuthImage_HydraInstallStep(t *testing.T) {
-	dockerfile := readText(t, oauthDockerfile)
-	// The step runs on the host below: a step the static check refuses, such
-	// as one that pipes a download into a shell, must never get that far.
-	if problems := hydraInstallProblems(dockerfile); len(problems) > 0 {
-		t.Fatalf("the hydra install step is not run while the static check reports: %q", problems)
-	}
-	step := hydraInstallSteps(dockerfile)[0]
+	step := parseDockerfile(vettedHydraStep)[0].args
 	const binary = "#!/bin/sh\necho hydra\n"
 	archive := hydraArchive(t, binary)
 	good := fmt.Sprintf("%x", sha256.Sum256(archive))
@@ -253,6 +334,7 @@ func TestOAuthImage_HydraInstallStep(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sb := newHydraStepSandbox(t)
+			sb.serveURL = tc.wantURL
 			sb.write("work/scripts/tool-pins.sh", fmt.Sprintf(
 				"HYDRA_URL_AMD64=https://pins.test/amd64.tgz\nHYDRA_SHA256_AMD64=%s\n"+
 					"HYDRA_URL_ARM64=https://pins.test/arm64.tgz\nHYDRA_SHA256_ARM64=%s\n",
@@ -326,6 +408,8 @@ type hydraStepSandbox struct {
 	t        *testing.T
 	dir, sh  string
 	stubsDir string
+	// serveURL is the one URL the curl stub answers, with archive.tgz.
+	serveURL string
 }
 
 func newHydraStepSandbox(t *testing.T) *hydraStepSandbox {
@@ -355,10 +439,16 @@ func newHydraStepSandbox(t *testing.T) *hydraStepSandbox {
 	// step's PATH need not hold them.
 	sb.write("stubs/curl", `#!/bin/sh
 printf '%s\n' "$@" > "$STUB_DIR/curl.args"
+out= served=
 while [ $# -gt 0 ]; do
-    if [ "$1" = -o ]; then '`+look("cp")+`' "$STUB_DIR/archive.tgz" "$2"; fi
+    case "$1" in
+        -o) out=$2; shift ;;
+        https://*|http://*) if [ "$1" = "$STUB_URL" ]; then served=1; else exit 22; fi ;;
+    esac
     shift
 done
+if [ -z "$served" ] || [ -z "$out" ]; then exit 22; fi
+exec '`+look("cp")+`' "$STUB_DIR/archive.tgz" "$out"
 `, 0o755)
 	sb.write("stubs/tar", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_DIR/tar.calls\"\nexec '"+look("tar")+"' \"$@\"\n", 0o755)
 	if err := os.MkdirAll(filepath.Join(sb.dir, "work"), 0o755); err != nil {
@@ -382,12 +472,12 @@ func (sb *hydraStepSandbox) write(name, content string, mode os.FileMode) {
 func (sb *hydraStepSandbox) run(script string) ([]byte, error) {
 	cmd := exec.Command(sb.sh, "-c", script)
 	cmd.Dir = filepath.Join(sb.dir, "work")
-	cmd.Env = []string{"STUB_DIR=" + sb.dir, "PATH=" + sb.stubsDir}
+	cmd.Env = []string{"STUB_DIR=" + sb.dir, "STUB_URL=" + sb.serveURL, "PATH=" + sb.stubsDir}
 	return cmd.CombinedOutput()
 }
 
-// The sandbox is what keeps a step from reaching the host: a tool outside
-// hydraStepTools is not found, and nothing of the test's environment leaks in.
+// A step that needs a tool outside hydraStepTools or something of the test's
+// environment must fail here, not pass by what the host happens to have.
 func TestHydraStepSandbox_HidesHostToolsAndEnvironment(t *testing.T) {
 	if _, err := exec.LookPath("cat"); err != nil {
 		t.Skipf("no cat on the host to hide: %v", err)
@@ -403,6 +493,28 @@ func TestHydraStepSandbox_HidesHostToolsAndEnvironment(t *testing.T) {
 	out, err = sb.run(`printf '%s' "${HYDRA_STEP_LEAK-}"`)
 	if err != nil || len(out) != 0 {
 		t.Errorf("the test's environment reached the step: %q, %v", out, err)
+	}
+}
+
+func TestHydraStepSandbox_CurlServesOnlyThePinnedURL(t *testing.T) {
+	sb := newHydraStepSandbox(t)
+	sb.serveURL = "https://pins.test/amd64.tgz"
+	sb.write("archive.tgz", "archive", 0o644)
+	for _, tc := range []struct {
+		args string
+		want bool
+	}{
+		{"-o got https://pins.test/amd64.tgz", true},
+		{"-o got https://other.test/amd64.tgz", false},
+		{"-o got https://pins.test/amd64.tgz https://other.test/x", false},
+		{"-o got", false},
+		{"https://pins.test/amd64.tgz", false},
+	} {
+		out, err := sb.run("rm -f got; curl " + tc.args)
+		_, statErr := os.Stat(filepath.Join(sb.dir, "work", "got"))
+		if (err == nil) != tc.want || (statErr == nil) != tc.want {
+			t.Errorf("curl %s: error = %v, file = %v, want served %v\n%s", tc.args, err, statErr, tc.want, out)
+		}
 	}
 }
 
