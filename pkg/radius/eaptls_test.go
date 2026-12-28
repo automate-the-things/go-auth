@@ -1,6 +1,7 @@
 package radius
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -12,6 +13,8 @@ import (
 
 	radiuslib "layeh.com/radius"
 	"layeh.com/radius/rfc2865"
+
+	"github.com/jeremyhahn/go-auth/pkg/radius/internal/tlsio"
 )
 
 func TestAuthenticateEAPTLSSuccess(t *testing.T) {
@@ -361,6 +364,45 @@ const (
 	eapTypeMD5Challenge = 4
 	eapTypeExpanded     = 254
 )
+
+// TestEAPTLSSendsRecordWrittenAsHandshakeEnds covers the moment when the
+// handshake goroutine writes its last record, a Finished or an alert, just
+// after the client found the outbound queue empty, and then returns. The
+// client must send that record, not an empty acknowledgement: the server
+// waits for it and the login would stall until its deadline.
+func TestEAPTLSSendsRecordWrittenAsHandshakeEnds(t *testing.T) {
+	last := []byte{21, 3, 3, 0, 2, 2, 42} // a TLS alert record
+	transport := tlsio.NewConn(8)
+	t.Cleanup(func() { _ = transport.Close() })
+	done := make(chan struct{})
+	session := &eapTLSSession{
+		fragmentSize:    defaultEAPTLSFragmentSize,
+		transport:       transport,
+		handshakeOnce:   true,
+		handshakeDoneCh: done,
+	}
+	session.afterEmptyDrain = func() {
+		session.afterEmptyDrain = nil
+		if _, err := transport.Write(last); err != nil {
+			t.Errorf("write the last record: %v", err)
+		}
+		session.handshakeResult = errors.New("handshake ended")
+		close(done)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	msg, err := session.handleTLSRequest(ctx, &eapMessage{Code: eapCodeRequest, Identifier: 7, Type: eapTypeTLS})
+	if err != nil {
+		t.Fatalf("handleTLSRequest: %v", err)
+	}
+	if session.afterEmptyDrain != nil {
+		t.Fatal("the client did not find the outbound queue empty, so the test did not reach its case")
+	}
+	if !bytes.Equal(msg.Data, last) {
+		t.Fatalf("the client answered with data %x flags 0x%02x, want the last record %x", msg.Data, msg.Flags, last)
+	}
+}
 
 type fakeEAPTLSServer struct {
 	t      testing.TB
