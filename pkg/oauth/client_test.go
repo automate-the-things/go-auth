@@ -559,9 +559,15 @@ func locationReply(location string) http.HandlerFunc {
 	}
 }
 
-// rawReply writes reply to the connection as it is and closes it.
+// rawReply writes reply to the connection as it is and closes it. It reads the
+// request's body first: a client that is still writing it could otherwise
+// report its failed write in place of the reply.
 func rawReply(t *testing.T, reply string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("reading the request failed: %v", err)
+			return
+		}
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			t.Errorf("Hijack() failed: %v", err)
