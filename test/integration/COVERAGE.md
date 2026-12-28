@@ -55,7 +55,7 @@ create. The `make` targets do not use this image.
 |---|---|---|
 | [Service API](#service-api) | PKCS#11 and OAuth backends | Logins through the other backends |
 | [LDAP](#ldap) | LDAP server inside the test | Server certificate verification, a real directory |
-| [OAuth and OIDC](#oauth-and-oidc) | Ory Hydra | User flows, ID tokens, successful UserInfo |
+| [OAuth and OIDC](#oauth-and-oidc) | Ory Hydra | Refresh, `GetIdentityClaims`, the built-in providers |
 | [OTP](#otp) | Nothing external | FIPS refusals |
 | [PAM](#pam) | Linux-PAM with `pam_unix` | Visible and binary prompts, cancellation during a login |
 | [PKCS#11](#pkcs11) | SoftHSM | Cancellation, a hardware token |
@@ -111,7 +111,8 @@ of `pkg/ldap`, which has no search function.
 ## OAuth and OIDC
 
 Files: `oauth/oauth_integration_test.go` (`TestOAuthIntegration_*`) and
-`oauth/oidc_integration_test.go` (`TestOIDC_*`).
+`oauth/oidc_integration_test.go` (`TestOIDC_*`). `oauth/hydra_login_test.go` logs a
+user in at Hydra over HTTP for them.
 
 | Capability | Integration test | Unit test |
 |---|---|---|
@@ -123,27 +124,21 @@ Files: `oauth/oauth_integration_test.go` (`TestOAuthIntegration_*`) and
 | Token validation by JWT alone | none | `TestValidateJWT_ValidToken` |
 | Reuse of a cached validation result | none; `TestOAuthIntegration_TokenCaching` only shows that repeated validation succeeds | `TestLRUCache_SetGet` |
 | OIDC discovery and refresh | `TestOIDC_Discovery` | `TestDiscoveryClient_RefreshDiscovery` |
-| Nonce generation | `TestOIDC_NonceValidation` | `TestOIDCValidator_GenerateNonce` |
-| Nonce check on an ID token | none | `TestOIDCValidator_ValidateNonce` |
+| Nonce generation | `TestOIDC_IDTokenValidation` | `TestOIDCValidator_GenerateNonce` |
+| Nonce check on an ID token: wrong and used nonces refused | `TestOIDC_IDTokenValidation` | `TestOIDCValidator_ValidateNonce` |
 | UserInfo refuses an invalid or missing token | `TestOIDC_UserInfoWithInvalidToken` | |
-| UserInfo returns claims | none | `TestUserInfoClient_GetUserInfo` |
-| ID token validation and claims | none | `TestParseIDTokenClaims` |
+| UserInfo returns the user and the claims given at consent | `TestOIDC_UserInfo` | `TestUserInfoClient_GetUserInfo` |
+| ID token validation and claims | `TestOIDC_IDTokenValidation` | `TestParseIDTokenClaims` |
+| ID token refused for another audience, a changed signature or another access token | `TestOIDC_IDTokenValidation` | |
 | Combined identity claims (`GetIdentityClaims`) | none | `TestMergeIdentityClaims` |
 | Password grant | none | `TestAuthenticatePassword_Success` |
-| Authorization URL | none | `TestBuildAuthURL_Complete` |
-| Authorization code exchange | none | `TestExchangeAuthorizationCode_Success` |
-| PKCE | none | `TestExchangeAuthorizationCodePKCESendsTheVerifier` |
+| Authorization URL | `TestOIDC_IDTokenValidation` with PKCE, `TestOIDC_AuthorizationCodeReuse` without | `TestBuildAuthURL_Complete` |
+| Authorization code exchange, and a used code refused | `TestOIDC_AuthorizationCodeReuse` | `TestExchangeAuthorizationCode_Success` |
+| PKCE, and a wrong verifier refused | `TestOIDC_IDTokenValidation`, `TestOIDC_WrongCodeVerifier` | `TestExchangeAuthorizationCodePKCESendsTheVerifier` |
 | Refresh token | none | `TestRefreshToken_Success` |
 | Google, Microsoft, GitHub, Okta, Auth0 and Keycloak providers | none | `TestGoogleProvider` and its peers in `provider_test.go` |
 
-These tests exist but do not count as proof:
-
-- `TestOAuthIntegration_PasswordFlow` is always skipped.
-- `TestOIDC_IDTokenValidation`, `TestOIDC_IDTokenParsing` and
-  `TestOIDC_ClaimsValidation` skip when the client credentials grant returns no
-  ID token.
-- `TestOIDC_UserInfo` skips when the UserInfo endpoint refuses the client
-  credentials token.
+Hydra has no password grant, so only the unit tests cover it.
 
 ## OTP
 
