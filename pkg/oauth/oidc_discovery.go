@@ -109,7 +109,15 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	// Execute request
 	resp, err := dc.httpClient.Do(req)
 	if err != nil {
-		return nil, transientUnlessEnded(ctx, fmt.Errorf("%w: failed to fetch discovery document: %w", ErrOIDCDiscoveryFailed, err))
+		err = fmt.Errorf("%w: failed to fetch discovery document: %w", ErrOIDCDiscoveryFailed, err)
+		// The network failed after the provider had replied to an earlier
+		// attempt. A refusal (4xx) as the newest reply is not transient,
+		// even though the last attempt failed in the network.
+		var after *afterReplyError
+		if errors.As(err, &after) && after.status >= 400 && after.status < 500 {
+			return nil, err
+		}
+		return nil, transientUnlessEnded(ctx, err)
 	}
 	defer resp.Body.Close()
 
@@ -123,6 +131,9 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 	}
 
 	body, err := readReply(ErrOIDCDiscoveryFailed, resp.StatusCode, resp.Body)
+	if errors.Is(err, errReplyTooLarge) {
+		return nil, err // the provider sent it: not a network failure
+	}
 	if err != nil {
 		return nil, transientUnlessEnded(ctx, err)
 	}
@@ -151,8 +162,10 @@ func (dc *discoveryClient) fetchDiscovery(ctx context.Context, issuer string) (*
 }
 
 // transientDiscoveryError marks a failed fetch that an expired cached document
-// may stand in for: a network failure or a 5xx reply. Its text and errors.Is
-// are those of the error it carries.
+// may stand in for: a 5xx reply, or a network failure that no reply came
+// before or whose newest earlier reply was a 5xx. A 4xx, also one followed by
+// network failures, and an oversized reply are not transient. Its text and
+// errors.Is are those of the error it carries.
 type transientDiscoveryError struct {
 	err error
 }
