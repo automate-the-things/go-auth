@@ -276,13 +276,18 @@ func baseTransport(client HTTPClient) *http.Transport {
 
 // connectInMemory makes client, a default client, reach server, which
 // httptest.NewTestServer made, at every address. A bubble needs it: its clock
-// stands still while a goroutine waits for a real socket.
-func connectInMemory(client HTTPClient, server *httptest.Server) {
+// stands still while a goroutine waits for a real socket. When the test ends,
+// and before the server's Close, it closes the client's idle connections: the
+// server closes only those of its own client, and a connection still open at
+// the end of the bubble makes synctest panic.
+func connectInMemory(t *testing.T, client HTTPClient, server *httptest.Server) {
+	t.Helper()
 	transport := baseTransport(client)
 	// The dial gets the request's host only without a proxy, which the default
 	// transport would take from HTTP_PROXY or HTTPS_PROXY.
 	transport.Proxy = nil
 	transport.DialContext = server.Client().Transport.(*http.Transport).DialContext
+	t.Cleanup(transport.CloseIdleConnections)
 }
 
 // bubbleDiscovery returns, for a test in a synctest bubble, an Authenticator
@@ -300,7 +305,7 @@ func bubbleDiscovery(t *testing.T, steps func(done <-chan struct{}) []http.Handl
 	t.Cleanup(func() { close(done) }) // runs before the server's Close
 	const issuer = "http://127.0.0.1"
 	auth := authenticatorFor(t, issuer, bubbleTimeout)
-	connectInMemory(auth.discoveryClient.httpClient, server)
+	connectInMemory(t, auth.discoveryClient.httpClient, server)
 	return auth, issuer
 }
 

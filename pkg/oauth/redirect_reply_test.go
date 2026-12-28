@@ -104,7 +104,7 @@ func TestDefaultClient_FailureAfterARedirect(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				client := newDefaultHTTPClient(bubbleTimeout, nil, false)
-				connectInMemory(client, redirectServer(t, tt.start, tt.target))
+				connectInMemory(t, client, redirectServer(t, tt.start, tt.target))
 				req, err := http.NewRequest(http.MethodGet, redirectBase+"/start", nil)
 				if err != nil {
 					t.Fatalf("NewRequest() failed: %v", err)
@@ -144,7 +144,7 @@ func TestAuthenticateClientCredentials_FailureAfterARedirect(t *testing.T) {
 					t.Fatalf("NewAuthenticator() failed: %v", err)
 				}
 				t.Cleanup(func() { auth.Close() })
-				connectInMemory(auth.flows.httpClient, redirectServer(t, tt.start, tt.target))
+				connectInMemory(t, auth.flows.httpClient, redirectServer(t, tt.start, tt.target))
 
 				_, err = auth.AuthenticateClientCredentials(context.Background())
 				if !errors.Is(err, ErrTokenExchangeFailed) {
