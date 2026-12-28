@@ -1,6 +1,6 @@
 # PKCS#11 user guide
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Check a user's PIN against a smart card, USB token or HSM.
@@ -103,8 +103,10 @@ each token in turn: every wrong PIN can use up an attempt on that token.
 
 ## Tell a wrong PIN from other failures
 
-With the built-in provider, compare the error with the token's own code. That
-provider never returns `pkcs11.ErrInvalidPIN`.
+A wrong PIN matches `pkcs11.ErrInvalidPIN`. The built-in provider returns it for
+the token's codes `CKR_PIN_INCORRECT`, `CKR_PIN_INVALID` and `CKR_PIN_LEN_RANGE`,
+and the token's own code still matches beside it. For other answers, such as a
+locked PIN, compare the error with the token's code. Use `errors.Is`, not `==`.
 
 ```go
 import p11 "github.com/miekg/pkcs11" // needs cgo
@@ -112,7 +114,7 @@ import p11 "github.com/miekg/pkcs11" // needs cgo
 switch {
 case err == nil:
 	// logged in
-case errors.Is(err, p11.Error(p11.CKR_PIN_INCORRECT)):
+case errors.Is(err, pkcs11.ErrInvalidPIN):
 	// wrong PIN; the token may count this attempt
 case errors.Is(err, p11.Error(p11.CKR_PIN_LOCKED)):
 	// too many failures; the PIN must be reset
@@ -194,7 +196,7 @@ use up the token's attempts.
 | `pkcs11: failed to load module` | Check that the file exists, is readable, is a PKCS#11 library, and matches the program's architecture (`file <path>`). |
 | `pkcs11: token not found` | Insert the token, check that it is initialized, then compare its label with your configuration. |
 | `CKR_SLOT_ID_INVALID`, `CKR_TOKEN_NOT_PRESENT` | Compare `Slot` with the [slot IDs](#choose-the-token), and check that the token is inserted. |
-| `CKR_PIN_INCORRECT` | Check the PIN before trying again. |
+| `pkcs11: invalid PIN: …` (`CKR_PIN_INCORRECT`, `CKR_PIN_INVALID`, `CKR_PIN_LEN_RANGE`) | Check the PIN before trying again. |
 | `CKR_PIN_LOCKED` | Unlock the token with its PUK or SO PIN, using the vendor's tool. Reinitializing a token destroys its keys. |
 | `CKR_CRYPTOKI_ALREADY_INITIALIZED` | Other code in the process is using the library. Do not use it during a login. |
 | `CKR_SESSION_HANDLE_INVALID`, `CKR_DEVICE_REMOVED` | Check that the token stays connected, then log in again. |

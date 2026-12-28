@@ -125,7 +125,7 @@ and the backend's own value still matches:
 | `LDAP` | `ldapauth.ErrInvalidCredentials` |
 | `OAuth` | `oauth.ErrInvalidToken`, `ErrExpiredToken` or `ErrInvalidClaims`, and neither `ErrIntrospectionFailed` nor `ErrJWKSFetchFailed` |
 | `OTP` | `otp.ErrInvalidCode`, with no other cause wrapped beside it |
-| `PKCS11` | `pkcs11.ErrInvalidPIN` |
+| `PKCS11` | `pkcs11.ErrInvalidPIN`, which the native provider returns for `CKR_PIN_INCORRECT`, `CKR_PIN_INVALID` and `CKR_PIN_LEN_RANGE`; not `CKR_PIN_LOCKED` or `CKR_PIN_EXPIRED` |
 | `TPM2` | `tpm2.ErrInvalidPassword` |
 | `YubiKey` | `yubikey.ErrInvalidOTP` |
 
