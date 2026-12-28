@@ -19,10 +19,16 @@ type Provider interface {
 	// JWKSURL returns the JWKS endpoint URL for JWT validation.
 	JWKSURL() string
 
-	// IntrospectionURL returns the token introspection endpoint URL (optional).
+	// IntrospectionURL returns the token introspection endpoint URL (RFC 7662).
+	// Returns empty string if the provider doesn't publish one.
 	IntrospectionURL() string
 
-	// Issuer returns the expected token issuer.
+	// Issuer returns the expected token issuer. Config.Validate uses it as
+	// the default of an empty Validation.Issuer; see that field for which
+	// tokens and introspection replies the issuer refuses.
+	// Returns empty string if the provider has no single issuer; iss is then
+	// not compared unless Validation.Issuer is set, and OIDC discovery needs
+	// Validation.Issuer.
 	Issuer() string
 
 	// UserInfoURL returns the OIDC UserInfo endpoint URL (optional).
@@ -69,7 +75,8 @@ func (p *customProvider) UserInfoURL() string      { return p.config.UserInfoEnd
 
 type googleProvider struct{}
 
-// Google returns a pre-configured Google OAuth provider.
+// Google returns a pre-configured Google OAuth provider. Google publishes no
+// introspection endpoint, so IntrospectionURL is empty.
 func Google() Provider {
 	return &googleProvider{}
 }
@@ -85,7 +92,7 @@ func (p *googleProvider) JWKSURL() string {
 	return "https://www.googleapis.com/oauth2/v3/certs"
 }
 func (p *googleProvider) IntrospectionURL() string {
-	return "https://oauth2.googleapis.com/tokeninfo"
+	return "" // Google's tokeninfo endpoint is not RFC 7662 introspection
 }
 func (p *googleProvider) Issuer() string {
 	return "https://accounts.google.com"
@@ -96,7 +103,14 @@ func (p *googleProvider) UserInfoURL() string {
 
 type microsoftProvider struct{}
 
-// Microsoft returns a pre-configured Microsoft OAuth provider (Azure AD v2).
+// Microsoft returns a pre-configured Microsoft OAuth provider (Azure AD v2)
+// with the endpoints shared by all tenants.
+//
+// Its Issuer is empty: a token carries the issuer of the tenant that issued it,
+// and the shared discovery document gives only a template for it. With OIDC
+// discovery on, NewAuthenticator therefore returns ErrInvalidConfiguration
+// unless Validation.Issuer is set, and without it the iss of a token is not
+// compared. Use MicrosoftTenant for a single tenant.
 func Microsoft() Provider {
 	return &microsoftProvider{}
 }
@@ -115,9 +129,47 @@ func (p *microsoftProvider) IntrospectionURL() string {
 	return "" // Microsoft uses JWT validation
 }
 func (p *microsoftProvider) Issuer() string {
-	return "https://login.microsoftonline.com/common/v2.0"
+	return "" // the published issuer is a template with the tenant's ID
 }
 func (p *microsoftProvider) UserInfoURL() string {
+	return "https://graph.microsoft.com/oidc/userinfo"
+}
+
+type microsoftTenantProvider struct {
+	tenantID string
+}
+
+// MicrosoftTenant returns a pre-configured Microsoft OAuth provider (Azure AD
+// v2) with the endpoints and the issuer of one tenant. The issuer is the
+// default of Validation.Issuer; see that field for what it refuses. Version
+// 1.0 access tokens carry another issuer
+// (https://sts.windows.net/<tenant ID>/); set Validation.Issuer to validate
+// those.
+// tenantID is the tenant's ID, a GUID (e.g.,
+// "9188040d-6c67-4c5b-b112-36a304b66dad"), and is used as it is given. Do not
+// pass a domain name, "common" or "organizations": the issuer in a token always
+// carries the ID.
+func MicrosoftTenant(tenantID string) Provider {
+	return &microsoftTenantProvider{tenantID: tenantID}
+}
+
+func (p *microsoftTenantProvider) Name() string { return "microsoft" }
+func (p *microsoftTenantProvider) AuthURL() string {
+	return fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/authorize", p.tenantID)
+}
+func (p *microsoftTenantProvider) TokenURL() string {
+	return fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", p.tenantID)
+}
+func (p *microsoftTenantProvider) JWKSURL() string {
+	return fmt.Sprintf("https://login.microsoftonline.com/%s/discovery/v2.0/keys", p.tenantID)
+}
+func (p *microsoftTenantProvider) IntrospectionURL() string {
+	return "" // Microsoft uses JWT validation
+}
+func (p *microsoftTenantProvider) Issuer() string {
+	return fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0", p.tenantID)
+}
+func (p *microsoftTenantProvider) UserInfoURL() string {
 	return "https://graph.microsoft.com/oidc/userinfo"
 }
 
@@ -152,7 +204,9 @@ type oktaProvider struct {
 	domain string
 }
 
-// Okta returns a pre-configured Okta OAuth provider.
+// Okta returns a pre-configured Okta OAuth provider for the org authorization
+// server. For a custom authorization server (an issuer such as
+// "https://dev-12345.okta.com/oauth2/default") use CustomProvider.
 // domain should be your Okta domain (e.g., "dev-12345.okta.com").
 func Okta(domain string) Provider {
 	return &oktaProvider{domain: domain}
@@ -182,7 +236,8 @@ type auth0Provider struct {
 	domain string
 }
 
-// Auth0 returns a pre-configured Auth0 OAuth provider.
+// Auth0 returns a pre-configured Auth0 OAuth provider. Auth0 publishes no
+// introspection endpoint, so IntrospectionURL is empty.
 // domain should be your Auth0 domain (e.g., "myapp.us.auth0.com").
 func Auth0(domain string) Provider {
 	return &auth0Provider{domain: domain}
@@ -199,7 +254,7 @@ func (p *auth0Provider) JWKSURL() string {
 	return fmt.Sprintf("https://%s/.well-known/jwks.json", p.domain)
 }
 func (p *auth0Provider) IntrospectionURL() string {
-	return fmt.Sprintf("https://%s/oauth/introspect", p.domain)
+	return "" // Auth0 publishes no introspection endpoint
 }
 func (p *auth0Provider) Issuer() string {
 	return fmt.Sprintf("https://%s/", p.domain)

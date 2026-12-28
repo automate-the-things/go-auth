@@ -1,0 +1,8 @@
+{
+  "issuer": "https://okta.okta.com",
+  "authorization_endpoint": "https://okta.okta.com/oauth2/v1/authorize",
+  "token_endpoint": "https://okta.okta.com/oauth2/v1/token",
+  "userinfo_endpoint": "https://okta.okta.com/oauth2/v1/userinfo",
+  "jwks_uri": "https://okta.okta.com/oauth2/v1/keys",
+  "introspection_endpoint": "https://okta.okta.com/oauth2/v1/introspect"
+}

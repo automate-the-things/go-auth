@@ -1,0 +1,7 @@
+{
+  "issuer": "https://samples.auth0.com/",
+  "authorization_endpoint": "https://samples.auth0.com/authorize",
+  "token_endpoint": "https://samples.auth0.com/oauth/token",
+  "userinfo_endpoint": "https://samples.auth0.com/userinfo",
+  "jwks_uri": "https://samples.auth0.com/.well-known/jwks.json"
+}
