@@ -23,7 +23,7 @@ type nativeProvider struct{}
 // initialization is per process, and so is a token's login state: every session
 // on a token shares it, so overlapping logins could not tell whose PIN the
 // token accepted. The lock covers all modules because two paths can lead to
-// the same library. It is a channel so that waiting can honour the context.
+// the same library. It is a channel so that waiting can honor the context.
 var loginSlot = make(chan struct{}, 1)
 
 // Open waits for the login in progress, if any. A session it returns holds
@@ -109,9 +109,19 @@ func (s *nativeSession) Login(ctx context.Context, pin enclave.ByteAccess) error
 	// with C.CString, which it frees without wiping. The string is wiped here
 	// when Login returns; the C copy and anything the vendor module keeps are
 	// beyond reach.
-	return credential.WithTransientString(pin, func(value string) error {
+	return nativeLoginError(credential.WithTransientString(pin, func(value string) error {
 		return s.module.Login(s.session, pkcs.CKU_USER, value)
-	})
+	}))
+}
+
+// nativeLoginError wraps the module's answer to a wrong PIN with ErrInvalidPIN.
+// The module's own Error still matches.
+func nativeLoginError(err error) error {
+	var code pkcs.Error
+	if errors.As(err, &code) {
+		return pinLoginError(uint(code), err)
+	}
+	return err
 }
 
 func (s *nativeSession) Logout(ctx context.Context) error {

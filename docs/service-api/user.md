@@ -1,6 +1,6 @@
 # Service API user guide
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Use the service API to offer one or more authentication backends through a
@@ -117,9 +117,11 @@ keeps no state. Register this handler in place of `api.OTP(totp)`. It records th
 code itself, because `Login` destroys the code before it returns:
 
 ```go
+// totp is the user's *otp.Authenticator. The adapter marks a wrong code as
+// api.ErrRejected.
+checkCode := api.OTP(totp)
 totpOnce := api.HandlerFunc(func(ctx context.Context, username string, code, _ enclave.ByteAccess) error {
-	// totp is the user's *otp.Authenticator.
-	if err := totp.Authenticate(ctx, code); err != nil {
+	if err := checkCode.Authenticate(ctx, "", nil, code); err != nil {
 		return err
 	}
 	// UseCode is yours to write: it reports false when the code was used before.
@@ -128,7 +130,7 @@ totpOnce := api.HandlerFunc(func(ctx context.Context, username string, code, _ e
 		return err
 	}
 	if !first {
-		return otp.ErrInvalidCode
+		return fmt.Errorf("%w: code already used", api.ErrRejected)
 	}
 	return nil
 })
@@ -164,7 +166,9 @@ shown.
 ## Add your own backend
 
 Any function with the handler signature works. Read the password only inside
-`WithBytes`, and do not keep or destroy it.
+`WithBytes`, and do not keep or destroy it. When the user or the password is not
+accepted, return `api.ErrRejected` or an error that wraps it. Return any other
+error when you could not decide, for example because a database is down.
 
 ```go
 custom := api.HandlerFunc(func(ctx context.Context, username string, password, _ enclave.ByteAccess) error {
@@ -172,7 +176,15 @@ custom := api.HandlerFunc(func(ctx context.Context, username string, password, _
 		return api.ErrMissingCredentials
 	}
 	return password.WithBytes(func(p []byte) error {
-		return checkPassword(ctx, username, p)
+		// checkPassword is yours to write.
+		ok, err := checkPassword(ctx, username, p)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return api.ErrRejected
+		}
+		return nil
 	})
 })
 
@@ -185,24 +197,38 @@ counter. Do not use `api.OTP` for them: it keeps no counter. See
 
 ## Handle failures
 
-A failed login can carry errors from several backends. Test for the ones you
-care about with `errors.Is`:
+`api.ErrRejected` tells a refused login from one that could not be decided. Test
+for it with `errors.Is`:
 
 ```go
 switch {
 case err == nil:
 	// Authenticated.
+case errors.Is(err, api.ErrRejected):
+	// The user or the credential was not accepted. Count the attempt and ask
+	// again.
 case errors.Is(err, context.DeadlineExceeded):
 	// The deadline passed. Some backends, such as PAM and OAuth, can report
 	// another error, or none, when it passes during a call. LDAP reports
 	// this one, unless the directory had already refused the login.
-case errors.Is(err, radius.ErrRejected):
-	// The RADIUS server refused the credentials.
 default:
-	// Show the user a generic message. The error can carry text from a
-	// backend's server.
+	// The login could not be decided: a backend failed, or the request or the
+	// setup is wrong. Record it as a fault.
 }
 ```
+
+Show the user a generic message in every case. The error can carry text from a
+backend's server.
+
+With several backends, the error matches `api.ErrRejected` when at least one
+refused the login and none failed. If one refused and another failed, it does not
+match, because the failed one might have accepted the login. A YubiKey backend
+that was skipped for want of an OTP counts as neither.
+
+To learn which backend answered what, test for its own value, such as
+`radius.ErrRejected`; it matches in every case. The
+[engineering guide](engineering.md#refused-logins) lists the values, and two
+failures that OAuth and YubiKey report as a refusal.
 
 The service does not limit attempts or log them. Do both in your application.
 
@@ -218,5 +244,6 @@ The service does not limit attempts or log them. Do both in your application.
 | `api: invalid backend at index N: duplicate name "..."` | An earlier backend has the same name. Names are free-form, so give each its own. |
 | `api: requested backend not configured` | `Backend` does not match a registered name. |
 | `api: username and password are required` | One is missing, or the password was already used in an earlier `Login`. |
+| `api: login rejected` | A custom handler refused the login and returned `api.ErrRejected` without more text. |
 | `api: otp required` | The YubiKey output belongs in `OTP`, not `Password`. |
 | Build fails on a missing PAM header | `pkg/api` imports `pkg/pam`, which needs the libpam headers when cgo is on. Install them (`libpam0g-dev` on Debian and Ubuntu), or build with `CGO_ENABLED=0` if you need neither the system PAM stack nor the native PKCS #11 provider: both need cgo. |

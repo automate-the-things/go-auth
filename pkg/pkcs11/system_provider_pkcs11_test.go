@@ -8,7 +8,52 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	pkcs "github.com/miekg/pkcs11"
 )
+
+// TestNativeLoginError_WrongPINCodes: the numbers that pin_error.go names are
+// the module's codes for a wrong PIN, and a login's Error for one matches both
+// ErrInvalidPIN and that Error.
+func TestNativeLoginError_WrongPINCodes(t *testing.T) {
+	for _, pair := range [][2]uint{
+		{ckrPINIncorrect, pkcs.CKR_PIN_INCORRECT},
+		{ckrPINInvalid, pkcs.CKR_PIN_INVALID},
+		{ckrPINLenRange, pkcs.CKR_PIN_LEN_RANGE},
+	} {
+		if pair[0] != pair[1] {
+			t.Errorf("code 0x%X, want 0x%X", pair[0], pair[1])
+		}
+	}
+
+	tests := []struct {
+		code  uint
+		wrong bool
+	}{
+		{pkcs.CKR_PIN_INCORRECT, true},
+		{pkcs.CKR_PIN_INVALID, true},
+		{pkcs.CKR_PIN_LEN_RANGE, true},
+		{pkcs.CKR_PIN_EXPIRED, false},
+		{pkcs.CKR_PIN_LOCKED, false},
+		{pkcs.CKR_GENERAL_ERROR, false},
+		{pkcs.CKR_USER_ALREADY_LOGGED_IN, false},
+	}
+	for _, tt := range tests {
+		code := pkcs.Error(tt.code)
+		err := nativeLoginError(code)
+		if !errors.Is(err, code) {
+			t.Errorf("errors.Is(%q, %v) = false, want true", err, code)
+		}
+		if got := errors.Is(err, ErrInvalidPIN); got != tt.wrong {
+			t.Errorf("errors.Is(%q, ErrInvalidPIN) = %v, want %v", err, got, tt.wrong)
+		}
+	}
+
+	other := errors.New("pkcs11: not a module code")
+	if err := nativeLoginError(other); err != other {
+		t.Errorf("nativeLoginError(%v) = %v, want it unchanged", other, err)
+	}
+}
 
 // TestNativeOpenWaitHonorsContext: a login that waits for another one stops
 // waiting when its context ends, with the context's error.
