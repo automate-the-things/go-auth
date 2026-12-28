@@ -623,6 +623,71 @@ func TestStringCredentialScannerShapes(t *testing.T) {
 	}
 }
 
+// TestStringCredentialScannerConstraints holds that a named constraint is read
+// through its type terms, also through a named interface it embeds, an alias
+// and an interface of another package, while a named interface used as an
+// ordinary parameter type keeps its methods to the method scan.
+func TestStringCredentialScannerConstraints(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"../dep/dep.go": "package dep\n\ntype Text interface{ ~string }\n",
+		"g/g.go": `package g
+
+import "example.com/m/dep"
+
+type credential interface{ ~string }
+
+func Login[T credential](password T) {}
+
+type base interface{ ~string | ~[]byte }
+
+type wrapped interface{ base }
+
+func Nested[T wrapped](pin T) {}
+
+type named = credential
+
+func Aliased[T named](code T) {}
+
+func Foreign[T dep.Text](seed T) {}
+
+type number interface{ ~int | ~float64 }
+
+func Sum[T number](v T) {}
+
+func Union[T credential | ~int](token T) {}
+
+type Checker interface{ Check(password string) error }
+
+func Use(c Checker) {}
+`,
+	})
+	got, err := collectStringSignatures(root)
+	if err != nil {
+		t.Fatalf("scan fixture: %v", err)
+	}
+	for _, want := range []string{
+		"pkg/g/g.go:Login param1=password T",
+		"pkg/g/g.go:Login typeparam1=T pkg/g.credential",
+		"pkg/g/g.go:Nested param1=pin T",
+		"pkg/g/g.go:Nested typeparam1=T pkg/g.wrapped",
+		"pkg/g/g.go:Aliased param1=code T",
+		"pkg/g/g.go:Aliased typeparam1=T pkg/g.named",
+		"pkg/g/g.go:Foreign param1=seed T",
+		"pkg/g/g.go:Foreign typeparam1=T dep.Text",
+		"pkg/g/g.go:Union param1=token T",
+		"pkg/g/g.go:Checker.Check param1=password string",
+	} {
+		if got[want] != 1 {
+			t.Errorf("missing %q in %v", want, got)
+		}
+	}
+	for key := range got {
+		if strings.HasPrefix(key, "pkg/g/g.go:Sum ") || strings.HasPrefix(key, "pkg/g/g.go:Use ") {
+			t.Errorf("unexpected %q", key)
+		}
+	}
+}
+
 // TestStringCredentialScannerExpansion holds that a generic type whose methods
 // instantiate it deeper each time ends the scan with an error, whatever kind
 // of type carries the type argument.
@@ -1186,7 +1251,7 @@ func (s *signatureScan) addSignature(function, prefix string, sig *types.Signatu
 func (s *signatureScan) addTypeParams(key string, list *types.TypeParamList) {
 	for i := range list.Len() {
 		tp := list.At(i)
-		if s.hasString(tp.Constraint(), map[types.Type]bool{}) {
+		if s.constraintHasString(tp.Constraint(), map[types.Type]bool{}) {
 			s.found[fmt.Sprintf("%stypeparam%d=%s %s", key, i+1, tp.Obj().Name(), types.TypeString(tp.Constraint(), s.qualifier))]++
 		}
 	}
@@ -1298,7 +1363,7 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 			return false
 		}
 		seen[t] = true
-		return some(t.Constraint())
+		return s.constraintHasString(t.Constraint(), seen)
 	case *types.Pointer:
 		return some(t.Elem())
 	case *types.Slice:
@@ -1310,11 +1375,13 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 	case *types.Chan:
 		return some(t.Elem())
 	case *types.Signature:
-		ts := append(vars(t.Params()), vars(t.Results())...)
+		found := false
 		for i := range t.TypeParams().Len() {
-			ts = append(ts, t.TypeParams().At(i).Constraint())
+			if s.constraintHasString(t.TypeParams().At(i).Constraint(), seen) {
+				found = true
+			}
 		}
-		return some(ts...)
+		return some(append(vars(t.Params()), vars(t.Results())...)...) || found
 	case *types.Struct:
 		var ts []types.Type
 		for i := range t.NumFields() {
@@ -1339,6 +1406,33 @@ func (s *signatureScan) hasString(t types.Type, seen map[types.Type]bool) bool {
 	}
 	s.problems[fmt.Sprintf("%s: a type the scan cannot classify: %v", s.at, t)] = true
 	return false
+}
+
+// constraintHasString reports whether a constraint's type set can hold a
+// string. A named interface, which hasString leaves to the method scan, is
+// read here through its embedded type terms, also through a named interface
+// it embeds, an alias, or an interface of another package. Interfaces cannot
+// embed themselves, so the walk ends.
+func (s *signatureScan) constraintHasString(t types.Type, seen map[types.Type]bool) bool {
+	found := s.hasString(t, seen)
+	if union, ok := t.(*types.Union); ok {
+		for i := range union.Len() {
+			if s.constraintHasString(union.Term(i).Type(), seen) {
+				found = true
+			}
+		}
+		return found
+	}
+	iface, ok := types.Unalias(t).Underlying().(*types.Interface)
+	if !ok {
+		return found
+	}
+	for i := range iface.NumEmbeddeds() {
+		if s.constraintHasString(iface.EmbeddedType(i), seen) {
+			found = true
+		}
+	}
+	return found
 }
 
 // define records the definition of a named type of root that a signature uses,

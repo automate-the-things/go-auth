@@ -50,6 +50,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -92,7 +93,7 @@ func TestCredentialResidueAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the residue register: %v", err)
 	}
-	for _, problem := range checkRegister(string(register), registeredSites(residues)) {
+	for _, problem := range checkRegister(string(register), registeredSites(residues), multiSiteRegisterRows) {
 		t.Error(problem)
 	}
 }
@@ -115,7 +116,7 @@ func TestCredentialResidueRegisterRowDeletion(t *testing.T) {
 	deleted := 0
 	for _, row := range rows {
 		deleted++
-		if problems := checkRegister(strings.Replace(register, row.text+"\n", "", 1), want); len(problems) == 0 {
+		if problems := checkRegister(strings.Replace(register, row.text+"\n", "", 1), want, multiSiteRegisterRows); len(problems) == 0 {
 			t.Errorf("deleting this row of %s goes unnoticed:\n%s", residueRegister, row.text)
 		}
 	}
@@ -165,9 +166,12 @@ func TestCredentialResidueRegisterCheck(t *testing.T) {
 		{"closed row with a stale name", rowA + rowB + "| R4 | `pkg/c` (closed), `pkg/c/c.go:Old` | cause | - | gone |\n", "closed row names"},
 		{"closed row with an unquoted stale name", rowA + rowB + "| R4 | `pkg/c` (closed), pkg/c/c.go:Old | cause | - | gone |\n", "outside backticks"},
 		{"row of a second table", rowA + rowB + closedRow + "\nText.\n\n| R1 | `pkg/b/b.go:B` | cause | bound | fix |\n", "outside the register table"},
+		{"two rows of one ID merged", "| R1 | `pkg/a/a.go:A.Do` and `pkg/b/b.go:B` | cause | bound | fix |\n" + closedRow, "more than one site"},
+		{"empty descriptive cell", rowA + "| R1 | `pkg/b/b.go:B` |  | bound | fix |\n" + closedRow, "empty cell"},
+		{"empty last cell", rowA + "| R1 | `pkg/b/b.go:B` | cause | bound | |\n" + closedRow, "empty cell"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := strings.Join(checkRegister(registerHeader+tc.register, want), "\n")
+			got := strings.Join(checkRegister(registerHeader+tc.register, want, nil), "\n")
 			if tc.problem == "" && got != "" {
 				t.Errorf("unexpected problems:\n%s", got)
 			}
@@ -176,8 +180,38 @@ func TestCredentialResidueRegisterCheck(t *testing.T) {
 			}
 		})
 	}
-	if got := strings.Join(checkRegister(rowA+rowB+closedRow, want), "\n"); !strings.Contains(got, "no register table") {
+	if got := strings.Join(checkRegister(rowA+rowB+closedRow, want, nil), "\n"); !strings.Contains(got, "no register table") {
 		t.Errorf("a register without its table header passes: %q", got)
+	}
+}
+
+// TestCredentialResidueRegisterGroups holds that a row naming more than one
+// site is a reviewed group, one row with exactly its sites.
+func TestCredentialResidueRegisterGroups(t *testing.T) {
+	const registerHeader = "| ID | file:function | Dependency / cause | Bound | Fix |\n|---|---|---|---|---|\n"
+	const (
+		rowA     = "| R1 | `pkg/a/a.go:A` | cause | bound | fix |\n"
+		rowGroup = "| R5 | `pkg/e/e.go:E` and `pkg/f/f.go:F` | cause | bound | fix |\n"
+	)
+	want := map[string]bool{"R1 pkg/a/a.go:A": true, "R5 pkg/e/e.go:E": true, "R5 pkg/f/f.go:F": true}
+	groups := [][]string{{"R5", "pkg/e/e.go:E", "pkg/f/f.go:F"}}
+	for _, tc := range []struct{ name, register, problem string }{
+		{"group in one row", rowA + rowGroup, ""},
+		{"group in the other order", rowA + "| R5 | `pkg/f/f.go:F`, `pkg/e/e.go:E` | cause | bound | fix |\n", ""},
+		{"group split in two rows", rowA + "| R5 | `pkg/e/e.go:E` | cause | bound | fix |\n| R5 | `pkg/f/f.go:F` | cause | bound | fix |\n", "not one row"},
+		{"group with a site more", "| R5 | `pkg/e/e.go:E`, `pkg/f/f.go:F` and `pkg/a/a.go:A` | cause | bound | fix |\n", "more than one site"},
+		{"group under another ID", rowA + strings.Replace(rowGroup, "R5", "R6", 1), "more than one site"},
+		{"single row merged into the group", "| R5 | `pkg/e/e.go:E`, `pkg/f/f.go:F` | cause | bound | fix |\n| R1 | `pkg/a/a.go:A` and `pkg/e/e.go:E` | cause | bound | fix |\n", "more than one site"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Join(checkRegister(registerHeader+tc.register, want, groups), "\n")
+			if tc.problem == "" && got != "" {
+				t.Errorf("unexpected problems:\n%s", got)
+			}
+			if !strings.Contains(got, tc.problem) {
+				t.Errorf("want a problem containing %q, got:\n%s", tc.problem, got)
+			}
+		})
 	}
 }
 
@@ -595,6 +629,10 @@ func parseRegister(register string) ([]registerRow, []string) {
 			problems = append(problems, fmt.Sprintf("%s: the first cell %q of this row is not a residue ID R<n>:\n%s", residueRegister, cells[0], line))
 			continue
 		}
+		if slices.Contains(cells[1:], "") {
+			problems = append(problems, fmt.Sprintf("%s: this row has an empty cell:\n%s", residueRegister, line))
+			continue
+		}
 		row := registerRow{id: cells[0], text: line, closed: strings.Contains(cells[1], "(closed)")}
 		// Every name in the column is read: one that refers to a file under
 		// pkg/ must be quoted, well formed and, below, a listed site.
@@ -687,6 +725,20 @@ var closedResidueRows = []string{
 	"R4 pkg/otp", // pquerna/otp, removed by #46
 }
 
+// multiSiteRegisterRows are the reviewed rows of the register that name more
+// than one site, each as its ID and its sites. Any other row names exactly one
+// site, so two rows cannot be merged into one and lose the text of either.
+var multiSiteRegisterRows = [][]string{
+	// One bind: Authenticate lends the password that ldapConn.Bind passes on.
+	{"R1", "pkg/ldap/authenticator.go:Authenticator.Authenticate", "pkg/ldap/authenticator.go:ldapConn.Bind"},
+	// One code: the plain and the PKCE exchange take it the same way.
+	{"R7", "pkg/oauth/authenticator.go:Authenticator.ExchangeAuthorizationCode", "pkg/oauth/pkce.go:Authenticator.ExchangeAuthorizationCodePKCE"},
+	// One encoded seed: the secret and the provisioning URI that carries it.
+	{"R8", "pkg/otp/seed.go:EncodeSecret", "pkg/otp/authenticator.go:Authenticator.ProvisioningURI"},
+	// One code: derive returns it and Generate hands it out.
+	{"R8", "pkg/otp/authenticator.go:Authenticator.derive", "pkg/otp/authenticator.go:Authenticator.Generate"},
+}
+
 func registeredSites(residues map[string]bool) map[string]bool {
 	want := map[string]bool{}
 	for residue := range residues {
@@ -704,9 +756,14 @@ func registeredSites(residues map[string]bool) map[string]bool {
 // checkRegister compares the register's rows with the "ID path:function" pairs
 // it must name. Each pair needs exactly one row, so no row can be deleted
 // unnoticed, and a row may not name anything else.
-func checkRegister(register string, want map[string]bool) []string {
+func checkRegister(register string, want map[string]bool, groups [][]string) []string {
 	rows, problems := parseRegister(register)
 	named := map[string]int{}
+	// A reviewed group must be one row when its sites are to be named.
+	reviewed, grouped := map[string]bool{}, map[string]int{}
+	for _, group := range groups {
+		reviewed[groupKey(group[0], group[1:])] = true
+	}
 	for _, row := range rows {
 		if row.closed {
 			// A closed row names a site that is gone; it must be a reviewed one.
@@ -725,6 +782,13 @@ func checkRegister(register string, want map[string]bool) []string {
 		if len(row.sites) == 0 {
 			problems = append(problems, fmt.Sprintf("%s: this row names no `pkg/...go:function` and is not (closed):\n%s", residueRegister, row.text))
 		}
+		if len(row.sites) > 1 {
+			key := groupKey(row.id, row.sites)
+			if !reviewed[key] {
+				problems = append(problems, fmt.Sprintf("%s: this row names more than one site and is not a reviewed group of multiSiteRegisterRows:\n%s", residueRegister, row.text))
+			}
+			grouped[key]++
+		}
 		for _, site := range row.sites {
 			named[row.id+" "+site]++
 		}
@@ -738,6 +802,15 @@ func checkRegister(register string, want map[string]bool) []string {
 			problems = append(problems, fmt.Sprintf("%s: more than one %s row names %s", residueRegister, id, site))
 		}
 	}
+	for _, group := range groups {
+		all := true
+		for _, site := range group[1:] {
+			all = all && want[group[0]+" "+site]
+		}
+		if all && grouped[groupKey(group[0], group[1:])] == 0 {
+			problems = append(problems, fmt.Sprintf("%s: the reviewed %s group %s is not one row", residueRegister, group[0], strings.Join(group[1:], ", ")))
+		}
+	}
 	for residue := range want {
 		if named[residue] == 0 {
 			id, site, _ := strings.Cut(residue, " ")
@@ -746,6 +819,12 @@ func checkRegister(register string, want map[string]bool) []string {
 	}
 	sort.Strings(problems)
 	return problems
+}
+
+// groupKey names a row's sites under its ID, in any order.
+func groupKey(id string, sites []string) string {
+	sorted := slices.Sorted(slices.Values(sites))
+	return id + " " + strings.Join(sorted, " ")
 }
 
 // funcName renders a declaration as "Func" or "Recv.Method".
