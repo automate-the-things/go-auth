@@ -481,48 +481,58 @@ func TestExchangeToken_ServerError(t *testing.T) {
 }
 
 // TestExchangeToken_RetrySendsTheFullBody pins the retry of a token request: a
-// 503 followed by a 200 succeeds, and both attempts carry the same form.
+// 429, a 503 or a network error followed by a 200 succeeds, and both attempts
+// carry the same form.
 func TestExchangeToken_RetrySendsTheFullBody(t *testing.T) {
-	bodies := make(chan string, 3)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("reading the request body: %v", err)
-		}
-		bodies <- string(body)
-		if len(bodies) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"access_token":"test-access-token"}`))
-	}))
-	defer server.Close()
+	firstReplies := map[string]http.HandlerFunc{
+		"a 429":           func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTooManyRequests) },
+		"a 503":           func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) },
+		"a network error": hangUp(t),
+	}
+	for name, first := range firstReplies {
+		t.Run(name, func(t *testing.T) {
+			bodies := make(chan string, 3)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("reading the request body: %v", err)
+				}
+				bodies <- string(body)
+				if len(bodies) == 1 {
+					first(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"access_token":"test-access-token"}`))
+			}))
+			defer server.Close()
 
-	config := &Config{
-		Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
-		ClientID:     "test-client",
-		ClientSecret: sealedForTest(t, "test-secret"),
-	}
-	handler := newFlowHandler(config, newDefaultHTTPClient(30*time.Second, nil, false))
+			config := &Config{
+				Provider:     newTestProvider(server.URL+"/auth", server.URL+"/token"),
+				ClientID:     "test-client",
+				ClientSecret: sealedForTest(t, "test-secret"),
+			}
+			handler := newFlowHandler(config, newDefaultHTTPClient(30*time.Second, nil, false))
 
-	token, err := handler.authenticateClientCredentials(context.Background())
-	if err != nil {
-		t.Fatalf("authenticateClientCredentials() failed: %v", err)
-	}
-	if err := token.Destroy(); err != nil {
-		t.Errorf("Destroy: %v", err)
-	}
+			token, err := handler.authenticateClientCredentials(context.Background())
+			if err != nil {
+				t.Fatalf("authenticateClientCredentials() failed: %v", err)
+			}
+			if err := token.Destroy(); err != nil {
+				t.Errorf("Destroy: %v", err)
+			}
 
-	if len(bodies) != 2 {
-		t.Fatalf("the token endpoint got %d requests, want 2", len(bodies))
-	}
-	first, second := <-bodies, <-bodies
-	if first != second {
-		t.Errorf("the retry sent %q, want %q", second, first)
-	}
-	if !strings.Contains(second, "client_secret=test-secret") {
-		t.Errorf("the retry sent %q, want the client secret in it", second)
+			if len(bodies) != 2 {
+				t.Fatalf("the token endpoint got %d requests, want 2", len(bodies))
+			}
+			first, second := <-bodies, <-bodies
+			if first != second {
+				t.Errorf("the retry sent %q, want %q", second, first)
+			}
+			if !strings.Contains(second, "client_secret=test-secret") {
+				t.Errorf("the retry sent %q, want the client secret in it", second)
+			}
+		})
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -398,9 +399,13 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 	largeHeaders := unparsableReply(t, "HTTP/1.1 200 OK\r\nX-Pad: "+malformedReplySecret+strings.Repeat("a", maxHeaders+8<<10)+"\r\n\r\n")
 	unavailable := statusReply(http.StatusServiceUnavailable, `{"error":"server_error"}`)
 	cases := map[string]struct {
-		steps    func(t *testing.T, done <-chan struct{}) []http.HandlerFunc
-		refused  bool // discovery goes to a port that refuses connections
-		wantUsed bool
+		steps   func(t *testing.T, done <-chan struct{}) []http.HandlerFunc
+		refused bool // discovery goes to a port that refuses connections
+		// discoveryURL, when set, is where discovery goes; a dial of its host
+		// fails with dialErr, or reaches the provider when dialErr is nil.
+		discoveryURL string
+		dialErr      error
+		wantUsed     bool
 	}{
 		"malformed status line": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
 			return []http.HandlerFunc{statusLine, notSentAgain(t)}
@@ -417,7 +422,12 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 		"600": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
 			return []http.HandlerFunc{statusReply(600, `{"error":"server_error"}`), notSentAgain(t)}
 		}},
-		"refused connection": {refused: true, wantUsed: true},
+		"999": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{statusReply(999, `{"error":"server_error"}`), notSentAgain(t)}
+		}},
+		"refused connection":                  {refused: true, wantUsed: true},
+		"a host name that cannot be resolved": {discoveryURL: "http://unresolvable.test", dialErr: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "unresolvable.test", IsNotFound: true}}, wantUsed: true},
+		"a TLS failure":                       {discoveryURL: "https://plain-http.test", wantUsed: true}, // the provider speaks plain HTTP
 		"a hang-up": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
 			return []http.HandlerFunc{hangUp(t)}
 		}, wantUsed: true},
@@ -425,6 +435,12 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 			return []http.HandlerFunc{stallUntil(done)}
 		}, wantUsed: true},
 		"503": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc { return []http.HandlerFunc{unavailable} }, wantUsed: true},
+		"500": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{statusReply(http.StatusInternalServerError, `{"error":"server_error"}`)}
+		}, wantUsed: true},
+		"599": {steps: func(*testing.T, <-chan struct{}) []http.HandlerFunc {
+			return []http.HandlerFunc{statusReply(599, `{"error":"server_error"}`)}
+		}, wantUsed: true},
 		"503 then a hang-up": {steps: func(t *testing.T, _ <-chan struct{}) []http.HandlerFunc {
 			return []http.HandlerFunc{unavailable, hangUp(t)}
 		}, wantUsed: true},
@@ -454,7 +470,7 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 						statusReply(http.StatusOK, `{"sub":"u"}`)(w, r)
 					}
 					auth, issuer := bubbleDiscovery(t, func(done <-chan struct{}) []http.HandlerFunc {
-						if tt.refused {
+						if tt.steps == nil {
 							return []http.HandlerFunc{http.NotFound} // gets no request
 						}
 						return tt.steps(t, done)
@@ -468,6 +484,20 @@ func TestDiscoveryExpiredCache_MalformedReply(t *testing.T) {
 						transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 							if "http://"+addr == closed {
 								return new(net.Dialer).DialContext(ctx, network, addr)
+							}
+							return inMemory(ctx, network, addr)
+						}
+					}
+					if tt.discoveryURL != "" {
+						auth.discoveryClient.config.DiscoveryURL = tt.discoveryURL
+						target, err := url.Parse(tt.discoveryURL)
+						if err != nil {
+							t.Fatalf("url.Parse() failed: %v", err)
+						}
+						inMemory := transport.DialContext
+						transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+							if host, _, _ := net.SplitHostPort(addr); host == target.Hostname() && tt.dialErr != nil {
+								return nil, tt.dialErr
 							}
 							return inMemory(ctx, network, addr)
 						}
