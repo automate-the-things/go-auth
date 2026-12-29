@@ -21,6 +21,10 @@ all: test
 # detector requires cgo, so that job installs libpam0g-dev and drops the flag.
 export CGO_ENABLED = 0
 
+# GO_BUILD_TAGS: GO_TAGS_FLAG and LINT_TAGS_FLAG below. The module Makefiles
+# include the same file, so make passing GO_BUILD_TAGS down is all they need.
+include mk/go-tags.mk
+
 .PHONY: fmt
 fmt:
 	gofmt -s -w .
@@ -58,10 +62,10 @@ actionlint:
 
 .PHONY: lint
 lint: fmt-check actionlint
-	$(GO) vet $(shell $(GO) list ./... | grep -v /examples/)
+	$(GO) vet$(GO_TAGS_FLAG) $(shell $(GO) list$(GO_TAGS_FLAG) ./... | grep -v /examples/)
 	@LINTER=$$(command -v golangci-lint 2>/dev/null); \
 	if [ -n "$$LINTER" ]; then \
-		"$$LINTER" run --timeout=5m ./... || exit 1; \
+		"$$LINTER" run --timeout=5m$(LINT_TAGS_FLAG) ./... || exit 1; \
 	else \
 		echo "golangci-lint not installed, skipping the umbrella run"; \
 		echo "  Install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; \
@@ -70,7 +74,7 @@ lint: fmt-check actionlint
 
 .PHONY: build
 build:
-	$(GO) build ./...
+	$(GO) build$(GO_TAGS_FLAG) ./...
 
 .PHONY: test
 test: lint $(MODULES:%=%-test)
@@ -80,7 +84,7 @@ test: lint $(MODULES:%=%-test)
 # job does exactly that. `make test` stays CGO-free so it runs everywhere.
 .PHONY: test-race
 test-race:
-	CGO_ENABLED=1 $(GO) test -race -count=1 ./...
+	CGO_ENABLED=1 $(GO) test -race -count=1$(GO_TAGS_FLAG) ./...
 
 # ---- devops.md §8: the mandatory security-analysis suite ----
 #
@@ -116,7 +120,7 @@ GOSEC_EXTRA ?=
 gosec:
 	@GOSEC=$$(command -v gosec 2>/dev/null); \
 	if [ -n "$$GOSEC" ]; then \
-		"$$GOSEC" -concurrency 4 -exclude-generated -exclude-dir=examples -severity medium -confidence medium $(GOSEC_EXTRA) ./... || exit 1; \
+		"$$GOSEC" -concurrency 4 -exclude-generated -exclude-dir=examples -severity medium -confidence medium$(GO_TAGS_FLAG) $(GOSEC_EXTRA) ./... || exit 1; \
 	else \
 		echo "gosec not installed, skipping"; \
 		echo "  Install: go install github.com/securego/gosec/v2/cmd/gosec@latest"; \
@@ -126,7 +130,7 @@ gosec:
 govulncheck:
 	@GOVULN=$$(command -v govulncheck 2>/dev/null); \
 	if [ -n "$$GOVULN" ]; then \
-		"$$GOVULN" ./... || exit 1; \
+		"$$GOVULN"$(GO_TAGS_FLAG) ./... || exit 1; \
 	else \
 		echo "govulncheck not installed, skipping"; \
 		echo "  Install: go install golang.org/x/vuln/cmd/govulncheck@latest"; \
