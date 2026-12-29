@@ -48,6 +48,6 @@ None.
 
 ## Dependencies
 
-- Up: go-enclave — pinned v0.13.71-alpha
+- Up: go-enclave — pinned v0.13.73-alpha
 - Down: go-quicbaas (`pkg/otp`); go-trusted-platform indirectly
 - Standards watch: none pinned
