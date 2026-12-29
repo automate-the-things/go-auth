@@ -1,6 +1,6 @@
 # PKCS#11 engineering
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Package `github.com/jeremyhahn/go-auth/pkg/pkcs11`.
@@ -114,7 +114,7 @@ is the user PIN and not the SO PIN.
 | `ErrSystemProviderUnavailable` | `NewAuthenticator`: `provider` is nil and there is no system provider |
 | `ErrNilAuthenticator` | `Authenticate` on a nil receiver |
 | `ErrMissingPIN` | The PIN is nil or destroyed; a destroyed one also matches `enclave.ErrEnclaveDestroyed` |
-| `ErrInvalidPIN` | Never by this package. A custom provider can return it for a rejected PIN |
+| `ErrInvalidPIN` | The token refused the PIN as wrong. The native provider wraps the module's code with it; a custom `Session` returns it, bare or wrapped |
 
 The configuration is checked before the provider.
 
@@ -130,9 +130,15 @@ two are joined, so use `errors.Is`. The native provider returns:
 - `enclave.ErrEnclaveDestroyed`, without `ErrMissingPIN`, when the PIN is
   destroyed after `Authenticate` has checked it, for example while the login
   waits;
+- `ErrInvalidPIN` wrapping the module's own code, when the login is refused with
+  `CKR_PIN_INCORRECT`, `CKR_PIN_INVALID` or `CKR_PIN_LEN_RANGE`. `errors.Is`
+  matches both; the text is `pkcs11: invalid PIN: ` followed by the code's text,
+  and never holds the PIN. The choice of codes is in `pin_error.go`, which has no
+  build tag;
 - the module's own code, as `Error` from `github.com/miekg/pkcs11`, for
-  everything else. A rejected PIN is `CKR_PIN_INCORRECT` and a locked one
-  `CKR_PIN_LOCKED`.
+  everything else, without `ErrInvalidPIN`. A locked PIN is `CKR_PIN_LOCKED` and
+  an expired one `CKR_PIN_EXPIRED`: the PIN may be right, and the token needs an
+  administrator.
 
 ## Observability
 
@@ -140,7 +146,7 @@ The package emits no logs or metrics. The returned error is the only signal.
 What the vendor module writes is up to the vendor.
 
 Record the token label or slot, the outcome and the token's own error code.
-Alert on `CKR_PIN_LOCKED`, and watch for repeated `CKR_PIN_INCORRECT`: the token
+Alert on `CKR_PIN_LOCKED`, and watch for repeated `ErrInvalidPIN`: the token
 counts attempts, and go-auth does not. A failed logout also fails the login, so
 an error does not always mean that the PIN was refused.
 

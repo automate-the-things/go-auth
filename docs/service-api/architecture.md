@@ -1,6 +1,6 @@
 # Service API architecture
 
-> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-auth · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem and shape
@@ -21,8 +21,8 @@ that package's own constructor and registers the result.
 
 | Component | Responsibility |
 |---|---|
-| `pkg/api` | Request checks, backend selection, order, error aggregation, and destruction of the request's credentials |
-| Adapters in `pkg/api` | Choose which request fields a backend receives |
+| `pkg/api` | Request checks, backend selection, order, error aggregation, telling a refusal from a failure, and destruction of the request's credentials |
+| Adapters in `pkg/api` | Choose which request fields a backend receives, and mark its refusals with `ErrRejected` |
 | Backend packages | Verify the credential. They do not import `pkg/api`. |
 | `pkg/internal/credential` | The check that a credential is live, and its destruction |
 | Caller | Builds the authenticators, closes those that have a `Close` method, and does everything that follows a login |
@@ -41,6 +41,19 @@ the right `Authenticate` method.
 4. `Login` destroys the credentials and returns nil or the collected errors.
 
 The service persists nothing and opens no connections of its own.
+
+## Refused or undecided
+
+The backends report a refused login with nine different sets of values. The
+adapters map them to one, `ErrRejected`, so a caller can tell a wrong password
+from an outage without knowing which backend answered. The backend's own error
+stays in place beneath it.
+
+A login that one backend refused and another failed to decide does not match
+`ErrRejected`: the failed backend might have accepted it. A backend that was
+skipped, because the request held no input for it, has no say. A custom handler
+takes part by returning or wrapping `ErrRejected`. The
+[engineering guide](engineering.md#refused-logins) has the mapping and the rule.
 
 ## Trust boundaries
 
